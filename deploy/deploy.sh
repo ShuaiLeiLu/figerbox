@@ -2,13 +2,14 @@
 set -Eeuo pipefail
 umask 077
 
-command_pattern='^deploy ([0-9a-f]{40}) ([0-9]{1,3}(\.[0-9]{1,3}){3})$'
+command_pattern='^deploy ([0-9a-f]{40}) ([0-9]{1,3}(\.[0-9]{1,3}){3}) ([0-9]{1,5})$'
 if [[ ! ${SSH_ORIGINAL_COMMAND:-} =~ $command_pattern ]]; then
-  echo 'Expected a deploy command with a commit SHA and a production IP.' >&2
+  echo 'Expected a deploy command with a commit SHA, production IP and HTTPS port.' >&2
   exit 2
 fi
 export RELEASE_SHA=${BASH_REMATCH[1]}
 export PRODUCTION_HOST=${BASH_REMATCH[2]}
+export PRODUCTION_PORT=${BASH_REMATCH[4]}
 
 root=/opt/fingerbox
 releases=$root/releases
@@ -32,7 +33,8 @@ for file in compose.yml Caddyfile; do
     install -m 644 "$staging/$file" "$candidate/$file"
   fi
 done
-printf 'RELEASE_SHA=%s\nPRODUCTION_HOST=%s\n' "$RELEASE_SHA" "$PRODUCTION_HOST" > "$candidate/release.env"
+printf 'RELEASE_SHA=%s\nPRODUCTION_HOST=%s\nPRODUCTION_PORT=%s\n' \
+  "$RELEASE_SHA" "$PRODUCTION_HOST" "$PRODUCTION_PORT" > "$candidate/release.env"
 
 compose() {
   local release_dir=$1
@@ -43,7 +45,7 @@ compose() {
 
 check_https() {
   curl --noproxy '*' --fail --silent --show-error --max-time 6 \
-    --resolve "$PRODUCTION_HOST:443:127.0.0.1" "https://$PRODUCTION_HOST/health" |
+    --resolve "$PRODUCTION_HOST:$PRODUCTION_PORT:127.0.0.1" "https://$PRODUCTION_HOST:$PRODUCTION_PORT/health" |
     grep -q '"service":"bitbrowser-lite-rust"'
 }
 
@@ -68,7 +70,7 @@ fi
 compose "$candidate" logs --tail 45 >&2 || true
 if [[ -n $previous && $previous != "$candidate" ]]; then
   echo "Restoring production release ${previous##*/}." >&2
-  (unset RELEASE_SHA PRODUCTION_HOST; compose "$previous" up --detach --wait --wait-timeout 60)
+  (unset RELEASE_SHA PRODUCTION_HOST PRODUCTION_PORT; compose "$previous" up --detach --wait --wait-timeout 60)
 elif [[ -z $previous ]]; then
   compose "$candidate" down
 fi

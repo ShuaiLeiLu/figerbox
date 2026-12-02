@@ -21,9 +21,9 @@ services:
     restart: unless-stopped
     environment:
       PRODUCTION_HOST: ${PRODUCTION_HOST:?Set PRODUCTION_HOST}
+      PRODUCTION_PORT: ${PRODUCTION_PORT:?Set PRODUCTION_PORT}
     ports:
-      - "80:80"
-      - "443:443"
+      - "${PRODUCTION_PORT}:${PRODUCTION_PORT}"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
@@ -42,4 +42,6 @@ networks:
 volumes:
   backend-data:
   caddy-data:
+    external: true
+    name: zhisuan-production_caddy-data
   caddy-config:

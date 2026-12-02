@@ -1,8 +1,9 @@
 {
 	default_sni {$PRODUCTION_HOST}
+	auto_https disable_redirects
 }
 
-{$PRODUCTION_HOST} {
+https://{$PRODUCTION_HOST}:{$PRODUCTION_PORT} {
 	tls {
 		issuer acme {
 			dir https://acme-v02.api.letsencrypt.org/directory
