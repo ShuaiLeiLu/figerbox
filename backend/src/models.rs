@@ -1,0 +1,509 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiResponse<T: Serialize> {
+    pub success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub msg: Option<String>,
+}
+
+impl<T: Serialize> ApiResponse<T> {
+    pub fn ok(data: T) -> Self {
+        Self {
+            success: true,
+            data: Some(data),
+            msg: None,
+        }
+    }
+
+    pub fn err(msg: impl Into<String>) -> Self {
+        Self {
+            success: false,
+            data: None,
+            msg: Some(msg.into()),
+        }
+    }
+}
+
+impl ApiResponse<Value> {
+    pub fn ok_empty() -> Self {
+        Self {
+            success: true,
+            data: Some(Value::Null),
+            msg: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Group {
+    pub id: String,
+    pub group_name: String,
+    pub sort_num: i64,
+    #[serde(default)]
+    pub remark: String,
+    #[serde(default)]
+    pub profile_count: i64,
+    pub created_time: String,
+    pub updated_time: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    /// http | https | socks5 | ssh
+    #[serde(default = "default_proxy_type")]
+    pub proxy_type: String,
+    pub host: String,
+    pub port: i64,
+    #[serde(default)]
+    pub proxy_user_name: String,
+    #[serde(default)]
+    pub proxy_password: String,
+    #[serde(default)]
+    pub enable_socks5_udp: bool,
+    #[serde(default)]
+    pub last_ip: String,
+    #[serde(default)]
+    pub country_name: String,
+    #[serde(default)]
+    pub country_code: String,
+    #[serde(default)]
+    pub city: String,
+    #[serde(default)]
+    pub time_zone: String,
+    #[serde(default)]
+    pub latitude: Option<f64>,
+    #[serde(default)]
+    pub longitude: Option<f64>,
+    #[serde(default)]
+    pub languages: String,
+    #[serde(default)]
+    pub latency_ms: Option<i64>,
+    /// 0=unchecked, 1=ok, 2=failed
+    #[serde(default)]
+    pub status: i64,
+    #[serde(default)]
+    pub remark: String,
+    #[serde(default)]
+    pub bound_count: i64,
+    #[serde(default)]
+    pub checked_time: String,
+    #[serde(default)]
+    pub created_time: String,
+}
+
+fn default_proxy_type() -> String {
+    "socks5".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpGeoResult {
+    pub ip: String,
+    pub country_name: String,
+    pub country_code: String,
+    pub city: String,
+    pub time_zone: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub languages: String,
+    pub latency_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserFingerPrint {
+    #[serde(default = "default_core_product")]
+    pub core_product: String,
+    #[serde(default = "default_core_version")]
+    pub core_version: String,
+    /// PC | Android | IOS
+    #[serde(default = "default_ostype")]
+    pub ostype: String,
+    /// Win32 | MacIntel | Linux x86_64
+    #[serde(default = "default_os")]
+    pub os: String,
+    /// Windows | macOS | Linux
+    #[serde(default = "default_os_name")]
+    pub os_name: String,
+    #[serde(default = "default_os_version")]
+    pub os_version: String,
+    #[serde(default = "default_platform_version")]
+    pub platform_version: String,
+    #[serde(default = "default_brand")]
+    pub brand: String,
+    #[serde(default = "default_brand_version")]
+    pub brand_version: String,
+    #[serde(default = "default_architecture")]
+    pub architecture: String,
+    #[serde(default = "default_bitness")]
+    pub bitness: i64,
+    #[serde(default)]
+    pub user_agent: String,
+    /// Deterministic C++ fingerprint seed passed to --fingerprint=<seed>
+    #[serde(default = "default_seed")]
+    pub seed: u32,
+    #[serde(default = "default_true")]
+    pub is_ip_create_time_zone: bool,
+    #[serde(default)]
+    pub time_zone: String,
+    /// "0"=replace/proxy, "2"=disabled, "3"=disable_non_proxied_udp
+    #[serde(default = "default_webrtc")]
+    pub web_rtc: String,
+    #[serde(default)]
+    pub ignore_https_errors: bool,
+    /// "0"=ask, "1"=allow, "2"=block
+    #[serde(default = "default_position")]
+    pub position: String,
+    #[serde(default = "default_true")]
+    pub is_ip_create_position: bool,
+    #[serde(default)]
+    pub lat: String,
+    #[serde(default)]
+    pub lng: String,
+    #[serde(default = "default_precision")]
+    pub precision_data: String,
+    #[serde(default = "default_true")]
+    pub is_ip_create_language: bool,
+    #[serde(default = "default_languages")]
+    pub languages: String,
+    #[serde(default)]
+    pub is_ip_create_display_language: bool,
+    #[serde(default = "default_display_lang")]
+    pub display_languages: String,
+    #[serde(default = "default_open_width")]
+    pub open_width: i64,
+    #[serde(default = "default_open_height")]
+    pub open_height: i64,
+    /// "0"=follow system, "1"=custom
+    #[serde(default = "default_zero_str")]
+    pub resolution_type: String,
+    #[serde(default = "default_resolution")]
+    pub resolution: String,
+    #[serde(default = "default_dpr")]
+    pub device_pixel_ratio: f64,
+    /// "0"=noise/spoof, "1"=real
+    #[serde(default = "default_zero_str")]
+    pub font_type: String,
+    /// "0"=noise/spoof, "1"=real
+    #[serde(default = "default_zero_str")]
+    pub canvas: String,
+    /// "0"=noise/spoof, "1"=real
+    #[serde(default = "default_zero_str")]
+    pub web_gl: String,
+    /// "0"=noise/spoof, "1"=real
+    #[serde(default = "default_zero_str")]
+    pub audio_context: String,
+    #[serde(default = "default_true")]
+    pub client_rect_noise_enabled: bool,
+    #[serde(default = "default_hw_concurrency")]
+    pub hardware_concurrency: String,
+    #[serde(default = "default_device_memory")]
+    pub device_memory: String,
+    #[serde(default = "default_zero_str")]
+    pub do_not_track: String,
+    #[serde(default = "default_color_depth")]
+    pub color_depth: String,
+    #[serde(default)]
+    pub disable_gpu: bool,
+    #[serde(default)]
+    pub mute_audio: bool,
+    #[serde(default)]
+    pub disable_notifications: bool,
+    #[serde(default)]
+    pub launch_args: String,
+}
+
+fn default_core_product() -> String { "chrome".into() }
+fn default_core_version() -> String { "148".into() }
+fn default_ostype() -> String { "PC".into() }
+fn default_os() -> String { "Win32".into() }
+fn default_os_name() -> String { "Windows".into() }
+fn default_os_version() -> String { "11".into() }
+fn default_platform_version() -> String { "15.0.0".into() }
+fn default_brand() -> String { "Chrome".into() }
+fn default_brand_version() -> String { "148.0.7778.215".into() }
+fn default_architecture() -> String { "x86".into() }
+fn default_bitness() -> i64 { 64 }
+fn default_seed() -> u32 { rand::random::<u32>() % 899_999_999 + 100_000_000 }
+fn default_true() -> bool { true }
+fn default_webrtc() -> String { "3".into() }
+fn default_position() -> String { "1".into() }
+fn default_precision() -> String { "100".into() }
+fn default_languages() -> String { "en-US,en".into() }
+fn default_display_lang() -> String { "zh-CN".into() }
+fn default_open_width() -> i64 { 1280 }
+fn default_open_height() -> i64 { 720 }
+fn default_zero_str() -> String { "0".into() }
+fn default_resolution() -> String { "1920x1080".into() }
+fn default_dpr() -> f64 { 1.0 }
+fn default_hw_concurrency() -> String { "8".into() }
+fn default_device_memory() -> String { "8".into() }
+fn default_color_depth() -> String { "24".into() }
+
+impl Default for BrowserFingerPrint {
+    fn default() -> Self {
+        Self {
+            core_product: default_core_product(),
+            core_version: default_core_version(),
+            ostype: default_ostype(),
+            os: default_os(),
+            os_name: default_os_name(),
+            os_version: default_os_version(),
+            platform_version: default_platform_version(),
+            brand: default_brand(),
+            brand_version: default_brand_version(),
+            architecture: default_architecture(),
+            bitness: default_bitness(),
+            user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36".into(),
+            seed: default_seed(),
+            is_ip_create_time_zone: true,
+            time_zone: String::new(),
+            web_rtc: default_webrtc(),
+            ignore_https_errors: false,
+            position: default_position(),
+            is_ip_create_position: true,
+            lat: String::new(),
+            lng: String::new(),
+            precision_data: default_precision(),
+            is_ip_create_language: true,
+            languages: default_languages(),
+            is_ip_create_display_language: false,
+            display_languages: default_display_lang(),
+            open_width: default_open_width(),
+            open_height: default_open_height(),
+            resolution_type: default_zero_str(),
+            resolution: default_resolution(),
+            device_pixel_ratio: default_dpr(),
+            font_type: default_zero_str(),
+            canvas: default_zero_str(),
+            web_gl: default_zero_str(),
+            audio_context: default_zero_str(),
+            client_rect_noise_enabled: true,
+            hardware_concurrency: default_hw_concurrency(),
+            device_memory: default_device_memory(),
+            do_not_track: default_zero_str(),
+            color_depth: default_color_depth(),
+            disable_gpu: false,
+            mute_audio: false,
+            disable_notifications: false,
+            launch_args: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserProfile {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub seq: i64,
+    #[serde(default)]
+    pub group_id: String,
+    #[serde(default)]
+    pub group_name: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub tags: String,
+    #[serde(default)]
+    pub remark: String,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub fa_secret_key: String,
+    #[serde(default = "default_true_bool")]
+    pub allow_multi_open: bool,
+    #[serde(default)]
+    pub cookie: String,
+    #[serde(default)]
+    pub url: String,
+    /// 2=custom/direct, 3=proxy pool
+    #[serde(default = "default_proxy_method")]
+    pub proxy_method: i64,
+    #[serde(default)]
+    pub proxy_id: String,
+    /// noproxy | http | https | socks5 | ssh
+    #[serde(default = "default_noproxy")]
+    pub proxy_type: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub port: i64,
+    #[serde(default)]
+    pub proxy_user_name: String,
+    #[serde(default)]
+    pub proxy_password: String,
+    #[serde(default)]
+    pub enable_socks5_udp: bool,
+    #[serde(default)]
+    pub last_ip: String,
+    #[serde(default)]
+    pub last_country: String,
+    #[serde(default)]
+    pub last_country_code: String,
+    #[serde(default)]
+    pub stop_while_net_error: bool,
+    #[serde(default)]
+    pub stop_while_ip_change: bool,
+    #[serde(default)]
+    pub stop_while_country_change: bool,
+    #[serde(default)]
+    pub clear_cache_files_before_launch: bool,
+    #[serde(default)]
+    pub browser_finger_print: BrowserFingerPrint,
+    #[serde(default)]
+    pub status: i64, // runtime: 0=closed, 1=opened, 2=opening
+    #[serde(default)]
+    pub created_time: String,
+    #[serde(default)]
+    pub last_open_time: String,
+    #[serde(default)]
+    pub owner_id: String,
+    #[serde(default)]
+    pub owner_name: String,
+    #[serde(default)]
+    pub is_shared: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Role {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub team_id: String,
+    pub role_name: String,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    #[serde(default)]
+    pub is_system: bool,
+    #[serde(default)]
+    pub user_count: i64,
+    #[serde(default)]
+    pub created_time: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserAccount {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub team_id: String,
+    pub username: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub tel: String,
+    /// 1=主账号(Owner), 2=管理员(Admin), 3=经理(Manager), 4=成员(Member)
+    #[serde(default = "default_member_type")]
+    pub user_type: i64,
+    #[serde(default)]
+    pub role_id: String,
+    #[serde(default)]
+    pub role_name: String,
+    #[serde(default)]
+    pub manager_id: String,
+    #[serde(default)]
+    pub manager_name: String,
+    #[serde(default)]
+    pub authorized_group_ids: Vec<String>,
+    /// 1=enabled, 0=disabled
+    #[serde(default = "default_status_active")]
+    pub status: i64,
+    #[serde(default)]
+    pub profile_count: i64,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    #[serde(default)]
+    pub created_time: String,
+    #[serde(default)]
+    pub last_login_time: String,
+}
+
+fn default_member_type() -> i64 { 4 }
+fn default_status_active() -> i64 { 1 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileShareItem {
+    pub id: String,
+    pub profile_id: String,
+    pub shared_with_user_id: String,
+    pub shared_with_username: String,
+    pub shared_with_name: String,
+    pub remark: String,
+    pub created_time: String,
+}
+
+fn default_proxy_method() -> i64 { 2 }
+fn default_noproxy() -> String { "noproxy".into() }
+fn default_true_bool() -> bool { true }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowBoundsRecord {
+    pub profile_id: String,
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DashboardStats {
+    pub total_profiles: i64,
+    pub total_opens: i64,
+    pub today_opens: i64,
+    pub opened_count: i64,
+    pub total_groups: i64,
+    pub total_proxies: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SseMessage {
+    pub event: String,
+    pub data: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KernelStatus {
+    pub ready: bool,
+    pub version: String,
+    pub executable_path: String,
+    pub downloading: bool,
+    pub download_percent: f64,
+    pub download_message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub cache_dir: String,
+    pub kernel_path: String,
+    pub batch_open_interval_ms: u64,
+    pub perf_guard_enabled: bool,
+    pub max_mem_percent: u32,
+    pub min_free_disk_gb: f64,
+    pub server_port: u16,
+}

@@ -1,0 +1,197 @@
+const { app, BrowserWindow, ipcMain, dialog, screen } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const http = require('http');
+const { HostBrowserManager } = require('./host-browser.cjs');
+
+const APP_ROOT = path.resolve(__dirname, '..');
+const BACKEND_URL = (process.env.BIT_BACKEND_URL || 'http://127.0.0.1:54545').replace(/\/+$/, '');
+const BACKEND_PORT = Number(new URL(BACKEND_URL).port || 54545);
+
+let mainWindow = null;
+let hostBrowser = null;
+let isQuitting = false;
+
+app.setPath('userData', path.join(app.getPath('appData'), 'FingerBox'));
+
+function checkDockerBackendHealth() {
+  return new Promise((resolve) => {
+    const req = http.get(`${BACKEND_URL}/health`, { timeout: 2000 }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        if (res.statusCode !== 200) return resolve(false);
+        try {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          resolve(Boolean(parsed.success && parsed.data && parsed.data.service === 'bitbrowser-lite-rust'));
+        } catch {
+          resolve(false);
+        }
+      });
+    });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
+
+async function waitForDockerBackend(maxWaitMs = 8000) {
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    if (await checkDockerBackendHealth()) return true;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return false;
+}
+
+function createMainWindow() {
+  // Mirror BitBrowser XA() exact window geometry
+  const workArea = screen.getPrimaryDisplay().workAreaSize;
+  const width = Math.min(1360, workArea.width - 80);
+  const height = Math.min(840, workArea.height - 40);
+
+  const iconPath = fs.existsSync(path.join(APP_ROOT, 'build', 'icon.ico'))
+    ? path.join(APP_ROOT, 'build', 'icon.ico')
+    : undefined;
+
+  mainWindow = new BrowserWindow({
+    title: '智纹浏览器',
+    width,
+    height,
+    minWidth: 900,
+    minHeight: 560,
+    useContentSize: true,
+    frame: false,
+    icon: iconPath,
+    backgroundColor: '#f2f5fa',
+    show: false,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      preload: path.join(__dirname, 'preload.cjs'),
+    },
+  });
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    mainWindow.loadURL(devUrl);
+  } else {
+    mainWindow.loadFile(path.join(APP_ROOT, 'dist-renderer', 'index.html'));
+  }
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.show();
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+let currentBackendUrl = BACKEND_URL;
+
+function setupIpc() {
+  ipcMain.handle('get-backend-url', () => currentBackendUrl);
+  ipcMain.handle('get-backend-port', () => Number(new URL(currentBackendUrl).port || 54545));
+  ipcMain.handle('set-backend-url', (_e, url) => {
+    if (url && typeof url === 'string') {
+      currentBackendUrl = url.replace(/\/+$/, '');
+      hostBrowser && hostBrowser.setBackendUrl(currentBackendUrl);
+    }
+    return currentBackendUrl;
+  });
+  ipcMain.handle('set-auth-token', (_e, token) => {
+    hostBrowser && hostBrowser.setAuthToken(token || '');
+    return true;
+  });
+
+  // Window chrome controls
+  ipcMain.on('win-minimize', () => mainWindow && mainWindow.minimize());
+  ipcMain.on('win-toggle-maximize', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    else mainWindow.maximize();
+  });
+  ipcMain.on('win-close', () => {
+    isQuitting = true;
+    app.quit();
+  });
+
+  // File/dir dialogs
+  ipcMain.handle('select-directory', async (_e, defaultPath) => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openDirectory'],
+      defaultPath: defaultPath || undefined,
+    });
+    return res.canceled ? null : res.filePaths[0];
+  });
+  ipcMain.handle('select-file', async (_e, defaultPath) => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openFile'],
+      filters: [{ name: 'Chromium Executable', extensions: ['exe'] }],
+      defaultPath: defaultPath || undefined,
+    });
+    return res.canceled ? null : res.filePaths[0];
+  });
+
+  // Host-side Chromium 148 GUI operations (all data/fingerprint/CRUD lives in Docker Rust backend)
+  ipcMain.handle('host-open-browser', (_e, id, args) => hostBrowser.openBrowser(id, args || []));
+  ipcMain.handle('host-batch-open-browsers', (_e, ids) => hostBrowser.batchOpenBrowsers(ids || []));
+  ipcMain.handle('host-stop-opening-browser', (_e, id) => hostBrowser.stopOpeningBrowser(id));
+  ipcMain.handle('host-close-browser', (_e, id) => hostBrowser.closeBrowser(id));
+  ipcMain.handle('host-close-all-browsers', () => hostBrowser.closeAllBrowsers());
+  ipcMain.handle('host-bring-to-front', (_e, id) => hostBrowser.bringToFront(id));
+  ipcMain.handle('host-clear-cache', (_e, ids, exceptExtensions) =>
+    hostBrowser.clearCache(ids || [], Boolean(exceptExtensions))
+  );
+  ipcMain.handle('host-arrange-flexable', (_e, seqlist, orderBy) =>
+    hostBrowser.arrangeFlexable(seqlist || [], orderBy || 'asc')
+  );
+  ipcMain.handle('host-arrange-custom', (_e, payload) => hostBrowser.arrangeCustom(payload || {}));
+  ipcMain.handle('host-kernel-status', () => hostBrowser.getKernelStatus());
+  ipcMain.handle('host-kernel-set-path', (_e, p) => hostBrowser.setKernelPath(p));
+  ipcMain.handle('host-kernel-download', () => hostBrowser.startDownloadKernel());
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(async () => {
+    hostBrowser = new HostBrowserManager(APP_ROOT, app.getPath('userData'), currentBackendUrl);
+    setupIpc();
+    // Always open main window; Login page lets user verify or switch backend server URL if needed
+    await waitForDockerBackend(2500);
+    createMainWindow();
+  });
+
+  app.on('before-quit', async (e) => {
+    if (hostBrowser && hostBrowser.running.size > 0 && !isQuitting) {
+      e.preventDefault();
+      isQuitting = true;
+      await hostBrowser.closeAllBrowsers().catch(() => {});
+      app.quit();
+    } else if (hostBrowser && hostBrowser.running.size > 0) {
+      e.preventDefault();
+      await hostBrowser.closeAllBrowsers().catch(() => {});
+      app.exit(0);
+    }
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      app.quit();
+    }
+  });
+}

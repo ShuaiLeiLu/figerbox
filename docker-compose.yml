@@ -1,0 +1,27 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: bitbrowser-lite-backend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:54545:54545"
+    environment:
+      - BIT_BIND_HOST=0.0.0.0
+      - BIT_BACKEND_PORT=54545
+      - BIT_DATA_DIR=/data
+      - TZ=Asia/Shanghai
+      - RUST_LOG=info
+    volumes:
+      - bitbrowser_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:54545/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  bitbrowser_data:
+    name: bitbrowser_lite_data

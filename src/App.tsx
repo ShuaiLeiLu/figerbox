@@ -1,0 +1,265 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  api,
+  getAuthToken,
+  getBackendUrl,
+  initBackendUrl,
+  setAuthToken,
+  setOnUnauthorized,
+} from './api';
+import type { Group, KernelStatus, NavTab, ProxyItem, UserAccount } from './types';
+import { TopBar } from './components/TopBar';
+import { Sidebar } from './components/Sidebar';
+import { KernelModal } from './components/KernelModal';
+import { BrowserWindowsPage } from './pages/BrowserWindowsPage';
+import { GroupsPage } from './pages/GroupsPage';
+import { ProxiesPage } from './pages/ProxiesPage';
+import { EmployeesPage } from './pages/EmployeesPage';
+import { LoginPage } from './pages/LoginPage';
+
+interface ToastItem {
+  id: number;
+  msg: string;
+  type: 'success' | 'error' | 'info';
+}
+
+export const App: React.FC = () => {
+  const [booting, setBooting] = useState(true);
+  const [user, setUser] = useState<UserAccount | null>(null);
+  const [activeTab, setActiveTab] = useState<NavTab>('browsers');
+  const [jumpGroupId, setJumpGroupId] = useState('');
+  const [jumpOwnerId, setJumpOwnerId] = useState('');
+
+  const [groups, setGroups] = useState<Group[]>([]);
+  const [proxies, setProxies] = useState<ProxyItem[]>([]);
+  const [teamUsers, setTeamUsers] = useState<UserAccount[]>([]);
+  const [kernel, setKernel] = useState<KernelStatus | null>(null);
+  const [kernelModalOpen, setKernelModalOpen] = useState(false);
+  const [refreshToken, setRefreshToken] = useState(0);
+  const [openingMessages, setOpeningMessages] = useState<Record<string, string>>({});
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const notify = useCallback((msg: string, type: 'success' | 'error' | 'info' = 'info') => {
+    const id = Date.now() + Math.random();
+    setToasts((prev) => [...prev.slice(-3), { id, msg, type }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3600);
+  }, []);
+
+  const loadMeta = useCallback(async () => {
+    try {
+      const [g, p, u, k] = await Promise.all([
+        api.listGroups({ page: 0, pageSize: 200 }).catch(() => ({ list: [] as Group[] })),
+        api.listProxies({ page: 0, pageSize: 500 }).catch(() => ({ list: [] as ProxyItem[] })),
+        api.listUsers('').catch(() => [] as UserAccount[]),
+        api.kernelStatus().catch(() => null),
+      ]);
+      setGroups(g.list || []);
+      setProxies(p.list || []);
+      setTeamUsers(u || []);
+      if (k) setKernel(k);
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
+  useEffect(() => {
+    setOnUnauthorized(() => {
+      setUser(null);
+      notify('登录已失效，请重新登录', 'info');
+    });
+    initBackendUrl().then(async () => {
+      if (getAuthToken()) {
+        try {
+          const me = await api.me();
+          setUser(me);
+        } catch {
+          await setAuthToken('');
+          setUser(null);
+        }
+      }
+      setBooting(false);
+    });
+    return () => setOnUnauthorized(null);
+  }, [notify]);
+
+  useEffect(() => {
+    if (!user) return;
+    let es: EventSource | null = null;
+    loadMeta();
+
+    const token = getAuthToken();
+    es = new EventSource(`${getBackendUrl()}/sse?token=${encodeURIComponent(token)}`);
+    es.addEventListener('browser-opening-msg', (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data);
+        if (data.browserId && data.msg) {
+          setOpeningMessages((prev) => ({ ...prev, [data.browserId]: data.msg }));
+          if (data.type === 'error') {
+            notify(data.msg, 'error');
+          }
+        }
+      } catch {}
+    });
+    es.addEventListener('browser-opened', (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data);
+        setOpeningMessages((prev) => {
+          const copy = { ...prev };
+          delete copy[data.id];
+          return copy;
+        });
+      } catch {}
+      setRefreshToken((n) => n + 1);
+      loadMeta();
+    });
+    es.addEventListener('browser-closed', (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data);
+        setOpeningMessages((prev) => {
+          const copy = { ...prev };
+          delete copy[data.id];
+          return copy;
+        });
+      } catch {}
+      setRefreshToken((n) => n + 1);
+      loadMeta();
+    });
+    es.addEventListener('sync-last-ip', () => {
+      setRefreshToken((n) => n + 1);
+    });
+
+    return () => {
+      es && es.close();
+    };
+  }, [user, loadMeta, notify]);
+
+  const handleRefreshAll = () => {
+    loadMeta();
+    setRefreshToken((n) => n + 1);
+    notify('数据已刷新', 'info');
+  };
+
+  const handleLogout = async () => {
+    await api.logout().catch(() => {});
+    await setAuthToken('');
+    setUser(null);
+    setActiveTab('browsers');
+  };
+
+  if (booting) {
+    return (
+      <div className="w-full h-full flex items-center justify-center app-shell-bg text-[#475569] text-[13px]">
+        正在初始化智纹浏览器...
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <LoginPage
+        onSuccess={(u) => {
+          setUser(u);
+          setActiveTab('browsers');
+          notify(`欢迎回来，${u.name || u.username}`, 'success');
+        }}
+      />
+    );
+  }
+
+  return (
+    <div className="w-full h-full flex flex-col app-shell-bg overflow-hidden">
+      <TopBar
+        user={user}
+        kernel={kernel}
+        onRefreshAll={handleRefreshAll}
+        onOpenKernelModal={() => setKernelModalOpen(true)}
+        onLogout={handleLogout}
+        onNotify={notify}
+      />
+
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        <Sidebar activeTab={activeTab} onSelectTab={setActiveTab} user={user} />
+
+        <main className="flex-1 min-w-0 pr-3 pb-3 pt-0.5 overflow-hidden">
+          {activeTab === 'browsers' && (
+            <BrowserWindowsPage
+              currentUser={user}
+              teamUsers={teamUsers}
+              groups={groups}
+              proxies={proxies}
+              initialGroupFilter={jumpGroupId}
+              initialOwnerFilter={jumpOwnerId}
+              refreshToken={refreshToken}
+              openingMessages={openingMessages}
+              onStatsChange={loadMeta}
+              onNotify={notify}
+            />
+          )}
+          {activeTab === 'groups' && (
+            <GroupsPage
+              refreshToken={refreshToken}
+              onJumpToGroup={(gid) => {
+                setJumpGroupId(gid);
+                setActiveTab('browsers');
+              }}
+              onChanged={() => {
+                loadMeta();
+                setRefreshToken((n) => n + 1);
+              }}
+              onNotify={notify}
+            />
+          )}
+          {activeTab === 'proxies' && (
+            <ProxiesPage
+              refreshToken={refreshToken}
+              onChanged={() => {
+                loadMeta();
+                setRefreshToken((n) => n + 1);
+              }}
+              onNotify={notify}
+            />
+          )}
+          {activeTab === 'employees' && (
+            <EmployeesPage
+              currentUser={user}
+              groups={groups}
+              onJumpToEmployee={(oid) => {
+                setJumpOwnerId(oid);
+                setActiveTab('browsers');
+              }}
+              onNotify={notify}
+            />
+          )}
+        </main>
+      </div>
+
+      <KernelModal
+        open={kernelModalOpen}
+        kernel={kernel}
+        onClose={() => setKernelModalOpen(false)}
+        onChanged={handleRefreshAll}
+        onNotify={notify}
+      />
+
+      {/* Toast stack */}
+      <div className="fixed top-14 right-4 z-[60] space-y-2 pointer-events-none">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`px-3.5 py-2 rounded-lg shadow-lg text-[12.5px] border pointer-events-auto ${
+              t.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                : t.type === 'error'
+                ? 'bg-red-50 border-red-200 text-red-700'
+                : 'bg-white border-[#dce4f2] text-[#334155]'
+            }`}
+          >
+            {t.msg}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
