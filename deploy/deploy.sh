@@ -67,7 +67,9 @@ if compose "$candidate" up --detach --wait --wait-timeout 60; then
   done
 fi
 
-compose "$candidate" logs --tail 45 >&2 || true
+compose "$candidate" logs --tail 45 > "$root/failed-deployment.log" 2>&1 || true
+compose "$candidate" ps --all >&2 || true
+echo 'Deployment logs are available on the server in /opt/fingerbox/failed-deployment.log.' >&2
 if [[ -n $previous && $previous != "$candidate" ]]; then
   echo "Restoring production release ${previous##*/}." >&2
   (unset RELEASE_SHA PRODUCTION_HOST PRODUCTION_PORT; compose "$previous" up --detach --wait --wait-timeout 60)
