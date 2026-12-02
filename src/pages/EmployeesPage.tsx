@@ -37,10 +37,40 @@ const PERMISSION_TREE: { group: string; items: { code: string; label: string }[]
       { code: 'browser:open', label: '打开 / 启动窗口' },
       { code: 'browser:create:single', label: '创建窗口' },
       { code: 'browser:update:single', label: '编辑窗口配置' },
-      { code: 'browser:delete:forever', label: '删除窗口' },
+      { code: 'browser:delete:recycle', label: '删除窗口至回收站' },
+      { code: 'browser:delete:forever', label: '彻底删除窗口' },
       { code: 'browser:share', label: '分享窗口给他人' },
       { code: 'browser:transform', label: '转移窗口给他人' },
-      { code: 'browser:clear:cache', label: '清空窗口缓存' },
+      { code: 'browser:clear:cache', label: '清空窗口缓存/Cookie' },
+    ],
+  },
+  {
+    group: '窗口回收站',
+    items: [
+      { code: 'recycle:list', label: '查看回收站' },
+      { code: 'recycle:recover:selection', label: '恢复选中窗口' },
+      { code: 'recycle:recover:all', label: '恢复全部窗口' },
+      { code: 'recycle:delete:selection', label: '彻底删除选中' },
+      { code: 'recycle:delete:all', label: '删除全部/清空回收站' },
+    ],
+  },
+  {
+    group: '操作日志',
+    items: [
+      { code: 'logs:list', label: '查看操作与登录日志' },
+    ],
+  },
+  {
+    group: '扩展中心',
+    items: [
+      { code: 'extensions:index', label: '查看扩展中心' },
+      { code: 'extensions:manage', label: '上传 / 设置 / 删改扩展' },
+    ],
+  },
+  {
+    group: '系统设置',
+    items: [
+      { code: 'setting:manage', label: '修改系统全局设置与API鉴权' },
     ],
   },
   {
@@ -381,14 +411,41 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
                         : '仅自建'}
                     </td>
                     <td className="py-3 px-2">
-                      <button
-                        onClick={() => onJumpToEmployee(u.id)}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#eef4ff] text-[#2563eb] text-[12px] font-medium hover:bg-[#dce8ff]"
-                        title="点击查看该员工名下窗口"
-                      >
-                        <span>{u.profileCount}</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </button>
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          onClick={() => onJumpToEmployee(u.id)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#eef4ff] text-[#2563eb] text-[12px] font-medium hover:bg-[#dce8ff]"
+                          title="点击查看该员工名下窗口"
+                        >
+                          <span>
+                            {u.profileCount}
+                            {u.userType !== 1 ? ` / ${u.maxBrowsers && u.maxBrowsers > 0 ? u.maxBrowsers : '不限'}` : ''}
+                          </span>
+                          <ExternalLink className="w-3 h-3" />
+                        </button>
+                        {currentUser.userType === 1 && u.userType !== 1 && (
+                          <button
+                            onClick={async () => {
+                              const raw = window.prompt(
+                                `设置员工「${u.username}」可创建浏览器窗口额度（输入 0 表示不限制）：`,
+                                String(u.maxBrowsers || 0)
+                              );
+                              if (raw === null) return;
+                              const n = Math.max(0, parseInt(raw, 10) || 0);
+                              try {
+                                await api.setUserQuota(u.id, n);
+                                onNotify('窗口额度设置成功', 'success');
+                                await loadData();
+                              } catch (err: unknown) {
+                                onNotify(String((err as Error).message || err), 'error');
+                              }
+                            }}
+                            className="text-[11px] text-[#64748b] hover:text-[#2563eb] underline"
+                          >
+                            额度
+                          </button>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3 px-2">
                       {u.userType === 1 || !canManage ? (

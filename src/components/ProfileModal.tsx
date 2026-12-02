@@ -435,6 +435,18 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     e.preventDefault();
     setSaving(true);
     try {
+      if (checkDupByUser && form.platform?.trim() && form.username?.trim()) {
+        const dupRes = await api.checkDuplicateUsername(
+          form.platform.trim(),
+          form.username.trim(),
+          editing?.id || ''
+        );
+        if (dupRes.duplicate) {
+          onNotify('检测到相同平台与用户名的重复窗口，已阻止创建！', 'error');
+          setSaving(false);
+          return;
+        }
+      }
       // Combine chip URLs + any pending textarea lines
       const draftLines = urlDraft
         .split(/[\n,]/)
@@ -617,12 +629,31 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 <div className="grid grid-cols-2 gap-4 items-start">
                   <div>
                     <label className="block text-[12.5px] font-medium text-[#334155] mb-1.5">2FA秘钥</label>
-                    <input
-                      value={form.faSecretKey || ''}
-                      onChange={(e) => setForm({ ...form, faSecretKey: e.target.value })}
-                      placeholder="请输入秘钥"
-                      className="w-full h-[36px] px-3 rounded-[8px] border border-[#dce4f2] text-[13px] placeholder:text-[#94a3b8] focus:outline-none focus:border-[#2563eb]"
-                    />
+                    <div className="flex gap-1.5">
+                      <input
+                        value={form.faSecretKey || ''}
+                        onChange={(e) => setForm({ ...form, faSecretKey: e.target.value })}
+                        placeholder="请输入 Base32 秘钥"
+                        className="flex-1 h-[36px] px-3 rounded-[8px] border border-[#dce4f2] text-[13px] placeholder:text-[#94a3b8] focus:outline-none focus:border-[#2563eb]"
+                      />
+                      {form.faSecretKey?.trim() && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const r = await api.generateTotp(form.faSecretKey!.trim());
+                              navigator.clipboard?.writeText(r.code);
+                              onNotify(`2FA 验证码：${r.code}（剩余 ${r.remainingSeconds}s，已复制）`, 'success');
+                            } catch (err: unknown) {
+                              onNotify(String((err as Error).message || err), 'error');
+                            }
+                          }}
+                          className="h-[36px] px-2.5 rounded-[8px] bg-[#eff5ff] text-[#2563eb] text-[12px] font-medium hover:bg-[#e0ecff] shrink-0"
+                        >
+                          获取验证码
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div>
                     <label className="block text-[12.5px] font-medium text-[#334155] mb-1.5">多开设置</label>
@@ -730,6 +761,39 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                     <ClipboardPaste className="w-3.5 h-3.5" />
                     <span>粘贴</span>
                   </button>
+                  {editing?.id && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await api.backupBrowserCookie(editing.id, form.cookie || '');
+                            onNotify('Cookie 已备份至服务端', 'success');
+                          } catch (err: unknown) {
+                            onNotify(String((err as Error).message || err), 'error');
+                          }
+                        }}
+                        className="text-[12px] text-[#2563eb] hover:underline"
+                      >
+                        备份
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const res = await api.restoreBrowserCookie(editing.id);
+                            setForm((prev) => ({ ...prev, cookie: res.cookiesJson || '' }));
+                            onNotify(`还原成功（备份时间：${res.createdTime}）`, 'success');
+                          } catch (err: unknown) {
+                            onNotify(String((err as Error).message || err), 'error');
+                          }
+                        }}
+                        className="text-[12px] text-emerald-600 hover:underline"
+                      >
+                        还原
+                      </button>
+                    </>
+                  )}
                   {form.cookie && (
                     <button
                       type="button"
@@ -958,6 +1022,66 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   desc="自签名或异常证书页面直接打开"
                   checked={!!fp.ignoreHttpsErrors}
                   onChange={(v) => updateFp({ ignoreHttpsErrors: v })}
+                />
+                <ToggleRow
+                  label="禁止加载图片"
+                  desc="节省代理流量（0KB 表示屏蔽全部图片）"
+                  checked={!!fp.abortImage}
+                  onChange={(v) => updateFp({ abortImage: v, abortImageMaxSize: v ? (fp.abortImageMaxSize ?? 0) : 10 })}
+                />
+                <ToggleRow
+                  label="禁止视频自动播放"
+                  desc="禁止视频自动播放与预加载"
+                  checked={!!fp.abortMedia}
+                  onChange={(v) => updateFp({ abortMedia: v })}
+                />
+                <ToggleRow
+                  label="禁止弹出谷歌翻译"
+                  desc="关闭浏览器自动弹出谷歌翻译浮窗"
+                  checked={!!fp.disableTranslatePopup}
+                  onChange={(v) => updateFp({ disableTranslatePopup: v })}
+                />
+                <ToggleRow
+                  label="禁止保存密码弹窗"
+                  desc="不再弹出浏览器保存密码提示框"
+                  checked={!!fp.credentialsEnableService}
+                  onChange={(v) => updateFp({ credentialsEnableService: v })}
+                />
+                <ToggleRow
+                  label="禁止网站读取剪贴板"
+                  desc="拦截网页默认读取剪贴板内容"
+                  checked={!!fp.disableClipboard}
+                  onChange={(v) => updateFp({ disableClipboard: v })}
+                />
+                <ToggleRow
+                  label="省内存模式"
+                  desc="自动释放闲置标签页内存占用"
+                  checked={!!fp.memorySaver}
+                  onChange={(v) => updateFp({ memorySaver: v })}
+                />
+                <ToggleRow
+                  label="启动前删除 Cookie"
+                  desc="每次打开窗口前自动清空本地 Cookie"
+                  checked={!!fp.clearCookiesBeforeLaunch}
+                  onChange={(v) => updateFp({ clearCookiesBeforeLaunch: v })}
+                />
+                <ToggleRow
+                  label="启动前删除历史记录"
+                  desc="每次打开窗口前自动清空浏览历史"
+                  checked={!!fp.clearHistoriesBeforeLaunch}
+                  onChange={(v) => updateFp({ clearHistoriesBeforeLaunch: v })}
+                />
+                <ToggleRow
+                  label="启动时随机指纹"
+                  desc="每次启动该窗口均重新随机生成指纹"
+                  checked={!!fp.randomFingerprintOnLaunch}
+                  onChange={(v) => updateFp({ randomFingerprintOnLaunch: v })}
+                />
+                <ToggleRow
+                  label="关闭后继续运行后台应用"
+                  desc="关闭浏览器后允许后台应用常驻"
+                  checked={!!fp.enableBackgroundMode}
+                  onChange={(v) => updateFp({ enableBackgroundMode: v })}
                 />
               </div>
             </div>
@@ -1216,6 +1340,57 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       </select>
                     </div>
                   </div>
+                  <div className="grid grid-cols-3 gap-3 pt-1">
+                    <div>
+                      <label className="block text-[12px] text-[#64748b] mb-1">设备类型 (PC / 移动端)</label>
+                      <select
+                        value={fp.ostype || 'PC'}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v === 'Android') {
+                            updateFp({
+                              ostype: 'Android',
+                              resolution: '412x915',
+                              devicePixelRatio: 2.625,
+                              userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Mobile Safari/537.36',
+                            });
+                          } else if (v === 'iOS') {
+                            updateFp({
+                              ostype: 'iOS',
+                              resolution: '390x844',
+                              devicePixelRatio: 3.0,
+                              userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+                            });
+                          } else {
+                            updateFp({ ostype: 'PC', resolution: '1920x1080', devicePixelRatio: 1.0 });
+                          }
+                        }}
+                        className="w-full h-[34px] px-2.5 rounded-[7px] border border-[#dce4f2] bg-white text-[12.5px]"
+                      >
+                        <option value="PC">PC 电脑端</option>
+                        <option value="Android">Android 手机端</option>
+                        <option value="iOS">iOS 苹果手机端</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[12px] text-[#64748b] mb-1">WebGL 厂商 (Vendor)</label>
+                      <input
+                        value={fp.webglVendor || ''}
+                        onChange={(e) => updateFp({ webglMetaMode: '1', webglVendor: e.target.value })}
+                        placeholder="Google Inc. (NVIDIA)"
+                        className="w-full h-[34px] px-2.5 rounded-[7px] border border-[#dce4f2] bg-white text-[12px]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[12px] text-[#64748b] mb-1">WebGL 渲染器 (Renderer)</label>
+                      <input
+                        value={fp.webglRenderer || ''}
+                        onChange={(e) => updateFp({ webglMetaMode: '1', webglRenderer: e.target.value })}
+                        placeholder="ANGLE (NVIDIA, RTX 3060...)"
+                        className="w-full h-[34px] px-2.5 rounded-[7px] border border-[#dce4f2] bg-white text-[12px]"
+                      />
+                    </div>
+                  </div>
                 </div>
 
                 {/* 5.4 媒体与设备 + 5.5 安全与隐私 */}
@@ -1234,6 +1409,55 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       </select>
                     </div>
                     <div>
+                      <label className="block text-[12px] text-[#64748b] mb-1">媒体设备 ID</label>
+                      <select
+                        value={fp.mediaDevice || '0'}
+                        onChange={(e) => updateFp({ mediaDevice: e.target.value })}
+                        className="w-full h-[34px] px-2.5 rounded-[7px] border border-[#dce4f2] bg-white text-[12.5px]"
+                      >
+                        <option value="0">随机匹配</option>
+                        <option value="1">真实设备</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[12px] text-[#64748b] mb-1">Speech Voices</label>
+                      <select
+                        value={fp.speechVoices || '0'}
+                        onChange={(e) => updateFp({ speechVoices: e.target.value })}
+                        className="w-full h-[34px] px-2.5 rounded-[7px] border border-[#dce4f2] bg-white text-[12.5px]"
+                      >
+                        <option value="0">随机匹配</option>
+                        <option value="1">真实</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[12px] text-[#64748b] mb-1">设备名称 (ComputerName)</label>
+                      <input
+                        value={fp.computerName || ''}
+                        onChange={(e) => updateFp({ computerName: e.target.value })}
+                        placeholder="DESKTOP-XXXXXX"
+                        className="w-full h-[34px] px-2.5 rounded-[7px] border border-[#dce4f2] bg-white text-[12px] font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[12px] text-[#64748b] mb-1">MAC 地址</label>
+                      <input
+                        value={fp.macAddress || ''}
+                        onChange={(e) => updateFp({ macAddress: e.target.value })}
+                        placeholder="AA-BB-CC-DD-EE-FF"
+                        className="w-full h-[34px] px-2.5 rounded-[7px] border border-[#dce4f2] bg-white text-[12px] font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[12px] text-[#64748b] mb-1">端口扫描保护白名单</label>
+                      <input
+                        value={fp.portScanWhitelist || ''}
+                        onChange={(e) => updateFp({ portScanProtect: true, portScanWhitelist: e.target.value })}
+                        placeholder="如 80,443 (留空拦截全部)"
+                        className="w-full h-[34px] px-2.5 rounded-[7px] border border-[#dce4f2] bg-white text-[12px]"
+                      />
+                    </div>
+                    <div>
                       <label className="block text-[12px] text-[#64748b] mb-1">字体</label>
                       <select
                         value={fp.fontType}
@@ -1243,6 +1467,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                         <option value="0">随机替换</option>
                         <option value="1">真实</option>
                       </select>
+                    </div>
+                    <div>
+                      <label className="block text-[12px] text-[#64748b] mb-1">SSL 禁用特性</label>
+                      <input
+                        value={fp.sslDisableFeatures || ''}
+                        onChange={(e) => updateFp({ sslDisableFeatures: e.target.value })}
+                        placeholder="选填（十六进制套件）"
+                        className="w-full h-[34px] px-2.5 rounded-[7px] border border-[#dce4f2] bg-white text-[12px]"
+                      />
                     </div>
                     <div>
                       <label className="block text-[12px] text-[#64748b] mb-1">Do Not Track</label>

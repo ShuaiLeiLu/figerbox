@@ -24,6 +24,34 @@ export const GroupsPage: React.FC<GroupsPageProps> = ({
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Group | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+
+  const handleBatchDelete = async () => {
+    if (!selectedIds.length) return onNotify('请先勾选分组', 'info');
+    if (!window.confirm(`确定批量删除选中的 ${selectedIds.length} 个分组吗？分组删除后不可恢复！`)) return;
+    try {
+      await api.batchDeleteGroups(selectedIds);
+      setSelectedIds([]);
+      onNotify('分组删除成功', 'success');
+      onChanged();
+      await loadList();
+    } catch (e: unknown) {
+      onNotify(String((e as Error).message || e), 'error');
+    }
+  };
+
+  const handleTransferGroup = async (g: Group) => {
+    const uname = window.prompt(`修改分组「${g.groupName}」归属用户（该分组及分组下窗口将一并转移）\n请输入目标成员用户名：`);
+    if (!uname || !uname.trim()) return;
+    try {
+      await api.transferGroup(g.id, uname.trim());
+      onNotify('分组归属转移成功', 'success');
+      onChanged();
+      await loadList();
+    } catch (e: unknown) {
+      onNotify(String((e as Error).message || e), 'error');
+    }
+  };
 
   const loadList = async () => {
     setLoading(true);
@@ -69,6 +97,15 @@ export const GroupsPage: React.FC<GroupsPageProps> = ({
             <Plus className="w-4 h-4" />
             <span>创建分组</span>
           </button>
+          {selectedIds.length > 0 && (
+            <button
+              onClick={handleBatchDelete}
+              className="inline-flex items-center gap-1.5 h-[34px] px-3 rounded-[8px] border border-red-200 bg-red-50 text-red-600 text-[12.5px] hover:bg-red-100 transition"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>批量删除 ({selectedIds.length})</span>
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2.5">
@@ -99,7 +136,17 @@ export const GroupsPage: React.FC<GroupsPageProps> = ({
         <table className="w-full border-collapse text-left">
           <thead className="sticky top-0 z-10 bg-[#f5f7fb] text-[#606a7c] text-[12px] border-b border-[#edf2fa]">
             <tr>
-              <th className="w-20 py-2.5 pl-5 pr-2 font-medium">排序号</th>
+              <th className="w-10 py-2.5 pl-5 pr-2">
+                <input
+                  type="checkbox"
+                  checked={list.length > 0 && selectedIds.length === list.length}
+                  onChange={() =>
+                    setSelectedIds(selectedIds.length === list.length ? [] : list.map((x) => x.id))
+                  }
+                  className="rounded border-[#cbd5e1] accent-[#2563eb] cursor-pointer"
+                />
+              </th>
+              <th className="w-20 py-2.5 px-2 font-medium">排序号</th>
               <th className="min-w-[180px] py-2.5 px-2 font-medium">分组名称</th>
               <th className="w-28 py-2.5 px-2 font-medium">窗口数量</th>
               <th className="min-w-[180px] py-2.5 px-2 font-medium">备注</th>
@@ -117,7 +164,19 @@ export const GroupsPage: React.FC<GroupsPageProps> = ({
             ) : (
               list.map((g) => (
                 <tr key={g.id} className="hover:bg-[#f7faff] transition">
-                  <td className="py-2.5 pl-5 pr-2 font-mono text-[#64748b]">{g.sortNum}</td>
+                  <td className="py-2.5 pl-5 pr-2">
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.includes(g.id)}
+                      onChange={() =>
+                        setSelectedIds((prev) =>
+                          prev.includes(g.id) ? prev.filter((x) => x !== g.id) : [...prev, g.id]
+                        )
+                      }
+                      className="rounded border-[#cbd5e1] accent-[#2563eb] cursor-pointer"
+                    />
+                  </td>
+                  <td className="py-2.5 px-2 font-mono text-[#64748b]">{g.sortNum}</td>
                   <td className="py-2.5 px-2 font-medium text-[#1f2937]">{g.groupName}</td>
                   <td className="py-2.5 px-2">
                     <span className="px-2 py-0.5 rounded-full bg-[#edf3ff] text-[#2468f2] text-[12px] font-medium">
@@ -144,6 +203,12 @@ export const GroupsPage: React.FC<GroupsPageProps> = ({
                       >
                         <Edit3 className="w-3.5 h-3.5 shrink-0" />
                         编辑
+                      </button>
+                      <button
+                        onClick={() => handleTransferGroup(g)}
+                        className="inline-flex items-center gap-1 text-[#475569] hover:text-[#2468f2] whitespace-nowrap"
+                      >
+                        转移归属
                       </button>
                       <button
                         onClick={() => handleDelete(g)}

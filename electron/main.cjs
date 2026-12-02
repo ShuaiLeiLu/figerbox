@@ -1,22 +1,64 @@
-const { app, BrowserWindow, ipcMain, dialog, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, Tray, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
+const https = require('https');
 const { HostBrowserManager } = require('./host-browser.cjs');
+const { DesktopBridge } = require('./desktop-bridge.cjs');
+const production = require('../config/production.json');
 
 const APP_ROOT = path.resolve(__dirname, '..');
-const BACKEND_URL = (process.env.BIT_BACKEND_URL || 'http://127.0.0.1:54545').replace(/\/+$/, '');
-const BACKEND_PORT = Number(new URL(BACKEND_URL).port || 54545);
+const BACKEND_URL = app.isPackaged
+  ? production.backendUrl
+  : (process.env.BIT_BACKEND_URL || 'http://127.0.0.1:54545').replace(/\/+$/, '');
 
 let mainWindow = null;
+let tray = null;
+let closeAction = 'exit'; // 'exit' | 'tray'
 let hostBrowser = null;
+let desktopBridge = null;
 let isQuitting = false;
 
-app.setPath('userData', path.join(app.getPath('appData'), 'FingerBox'));
+function ensureTray() {
+  if (tray || process.platform !== 'win32') return;
+  const iconPath = path.join(APP_ROOT, 'build', 'icon.ico');
+  if (!fs.existsSync(iconPath)) return;
+  tray = new Tray(iconPath);
+  tray.setToolTip('智纹浏览器 FingerBox');
+  const menu = Menu.buildFromTemplate([
+    {
+      label: '显示主窗口',
+      click: () => {
+        if (mainWindow) {
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      },
+    },
+    {
+      label: '退出',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+  tray.on('double-click', () => {
+    if (mainWindow) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
+const userDataDir = app.commandLine.getSwitchValue('user-data-dir');
+app.setPath('userData', userDataDir ? path.resolve(userDataDir) : path.join(app.getPath('appData'), 'FingerBox'));
 
 function checkDockerBackendHealth() {
   return new Promise((resolve) => {
-    const req = http.get(`${BACKEND_URL}/health`, { timeout: 2000 }, (res) => {
+    const transport = BACKEND_URL.startsWith('https:') ? https : http;
+    const req = transport.get(`${BACKEND_URL}/health`, { timeout: 2000 }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => {
@@ -75,7 +117,7 @@ function createMainWindow() {
     },
   });
 
-  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  const devUrl = app.isPackaged ? undefined : process.env.VITE_DEV_SERVER_URL;
   if (devUrl) {
     mainWindow.loadURL(devUrl);
   } else {
@@ -95,16 +137,22 @@ let currentBackendUrl = BACKEND_URL;
 
 function setupIpc() {
   ipcMain.handle('get-backend-url', () => currentBackendUrl);
-  ipcMain.handle('get-backend-port', () => Number(new URL(currentBackendUrl).port || 54545));
+  ipcMain.handle('get-backend-port', () => {
+    const { port, protocol } = new URL(currentBackendUrl);
+    return Number(port || (protocol === 'https:' ? 443 : 80));
+  });
   ipcMain.handle('set-backend-url', (_e, url) => {
-    if (url && typeof url === 'string') {
-      currentBackendUrl = url.replace(/\/+$/, '');
+    if (!app.isPackaged && url && typeof url === 'string') {
+      const nextUrl = url.replace(/\/+$/, '');
+      if (nextUrl !== currentBackendUrl) desktopBridge?.stop();
+      currentBackendUrl = nextUrl;
       hostBrowser && hostBrowser.setBackendUrl(currentBackendUrl);
     }
     return currentBackendUrl;
   });
   ipcMain.handle('set-auth-token', (_e, token) => {
     hostBrowser && hostBrowser.setAuthToken(token || '');
+    desktopBridge?.update(currentBackendUrl, hostBrowser.authToken);
     return true;
   });
 
@@ -116,8 +164,13 @@ function setupIpc() {
     else mainWindow.maximize();
   });
   ipcMain.on('win-close', () => {
-    isQuitting = true;
-    app.quit();
+    if (closeAction === 'tray' && mainWindow) {
+      ensureTray();
+      mainWindow.hide();
+    } else {
+      isQuitting = true;
+      app.quit();
+    }
   });
 
   // File/dir dialogs
@@ -147,6 +200,7 @@ function setupIpc() {
   ipcMain.handle('host-clear-cache', (_e, ids, exceptExtensions) =>
     hostBrowser.clearCache(ids || [], Boolean(exceptExtensions))
   );
+  ipcMain.handle('host-clear-cookies', (_e, ids) => hostBrowser.clearCookies(ids || []));
   ipcMain.handle('host-arrange-flexable', (_e, seqlist, orderBy) =>
     hostBrowser.arrangeFlexable(seqlist || [], orderBy || 'asc')
   );
@@ -154,6 +208,38 @@ function setupIpc() {
   ipcMain.handle('host-kernel-status', () => hostBrowser.getKernelStatus());
   ipcMain.handle('host-kernel-set-path', (_e, p) => hostBrowser.setKernelPath(p));
   ipcMain.handle('host-kernel-download', () => hostBrowser.startDownloadKernel());
+  ipcMain.handle('host-inspect-extension-dir', (_e, dirPath) => hostBrowser.inspectLocalExtensionDir(dirPath));
+  ipcMain.handle('host-fetch-store-extension', (_e, url) => hostBrowser.fetchChromeStoreExtension(url));
+  ipcMain.handle('apply-app-settings', (_e, cfg) => {
+    if (cfg && typeof cfg.openAtLogin === 'boolean') {
+      try {
+        app.setLoginItemSettings({ openAtLogin: cfg.openAtLogin });
+      } catch {}
+    }
+    if (cfg && (cfg.closeAction === 'tray' || cfg.closeAction === 'exit')) {
+      closeAction = cfg.closeAction;
+      if (closeAction === 'tray') ensureTray();
+    }
+    return true;
+  });
+  ipcMain.handle('host-clear-all-cache', () => hostBrowser.clearAllLocalCache());
+  ipcMain.handle('host-auto-clean-cache', (_e, days) => hostBrowser.autoCleanOldCache(Number(days) || 0));
+  // 1-to-N Window Synchronizer IPC
+  ipcMain.handle('sync-opened-windows', () => hostBrowser.getOpenedWindows());
+  ipcMain.handle('sync-status', () => hostBrowser.getSyncStatus());
+  ipcMain.handle('sync-start', (_e, opts) => hostBrowser.startSync(opts || {}));
+  ipcMain.handle('sync-stop', () => hostBrowser.stopSync());
+  ipcMain.handle('sync-pause', (_e, paused) => hostBrowser.togglePauseSync(Boolean(paused)));
+  ipcMain.handle('sync-input-text', (_e, opts) => hostBrowser.syncInputText(opts || {}));
+  ipcMain.handle('sync-tabs-action', (_e, opts) => hostBrowser.syncTabsAction(opts || {}));
+  // Step 10: RPA & Profile Cloud Sync IPC
+  ipcMain.handle('rpa-run-task', (_e, task) => hostBrowser.runRpaTask(task));
+  ipcMain.handle('rpa-stop-task', (_e, taskId) => hostBrowser.stopRpaTask(taskId));
+  ipcMain.handle('cloud-sync-push', (_e, profileId) => hostBrowser.pushProfileSync(profileId));
+  ipcMain.handle('cloud-sync-pull', (_e, profileId) => hostBrowser.pullProfileSync(profileId));
+  // Host-side proxy connectivity & GeoIP check (supports local 127.0.0.1:7890 / Clash / LAN proxies)
+  ipcMain.handle('host-check-agent', (_e, payload) => hostBrowser.checkProxyHost(payload || {}));
+  ipcMain.handle('host-check-proxy-by-id', (_e, id) => hostBrowser.checkProxyByIdHost(id));
 }
 
 const gotLock = app.requestSingleInstanceLock();
@@ -170,19 +256,22 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     hostBrowser = new HostBrowserManager(APP_ROOT, app.getPath('userData'), currentBackendUrl);
+    desktopBridge = new DesktopBridge(hostBrowser);
     setupIpc();
-    // Always open main window; Login page lets user verify or switch backend server URL if needed
+    // Open the login screen even if the API is still starting.
     await waitForDockerBackend(2500);
     createMainWindow();
   });
 
   app.on('before-quit', async (e) => {
-    if (hostBrowser && hostBrowser.running.size > 0 && !isQuitting) {
+    desktopBridge?.stop();
+    const hasWindows = hostBrowser && (hostBrowser.running.size > 0 || hostBrowser.opening.size > 0);
+    if (hasWindows && !isQuitting) {
       e.preventDefault();
       isQuitting = true;
       await hostBrowser.closeAllBrowsers().catch(() => {});
       app.quit();
-    } else if (hostBrowser && hostBrowser.running.size > 0) {
+    } else if (hasWindows) {
       e.preventDefault();
       await hostBrowser.closeAllBrowsers().catch(() => {});
       app.exit(0);

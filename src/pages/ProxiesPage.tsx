@@ -137,6 +137,54 @@ export const ProxiesPage: React.FC<ProxiesPageProps> = ({
             <Upload className="w-3.5 h-3.5" />
             <span>批量导入</span>
           </button>
+          <button
+            onClick={async () => {
+              if (!selectedIds.length) return onNotify('请先勾选代理', 'info');
+              await api.publishProxies(selectedIds, true, false);
+              onNotify('已公开选中代理给员工账号', 'success');
+              await loadList();
+            }}
+            className="h-[34px] px-3 rounded-[8px] border border-[#dce5f4] bg-white text-[#475569] text-[12px] hover:border-[#2563eb] hover:text-[#2563eb] transition"
+          >
+            公开给员工
+          </button>
+          <button
+            onClick={async () => {
+              if (!selectedIds.length) return onNotify('请先勾选代理', 'info');
+              if (!window.confirm('取消公开后，员工账号中绑定该代理的窗口将切换为直连模式，确定继续？')) return;
+              await api.publishProxies(selectedIds, false, false);
+              onNotify('已取消公开选中代理', 'success');
+              await loadList();
+            }}
+            className="h-[34px] px-3 rounded-[8px] border border-[#dce5f4] bg-white text-[#475569] text-[12px] hover:border-amber-400 hover:text-amber-600 transition"
+          >
+            取消公开
+          </button>
+          <button
+            onClick={() => {
+              const rows = (selectedIds.length ? list.filter((x) => selectedIds.includes(x.id)) : list);
+              if (!rows.length) return onNotify('暂无可导出的代理', 'info');
+              const csv = [
+                'proxyType,host,port,proxyUserName,proxyPassword,remark,lastIp,countryName',
+                ...rows.map((p) =>
+                  [p.proxyType, p.host, p.port, p.proxyUserName, p.proxyPassword, p.remark, p.lastIp, p.countryName]
+                    .map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`)
+                    .join(',')
+                ),
+              ].join('\n');
+              const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
+              const u = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = u;
+              a.download = `导出代理IP_${rows.length}条.csv`;
+              a.click();
+              URL.revokeObjectURL(u);
+              onNotify(`已导出 ${rows.length} 条代理`, 'success');
+            }}
+            className="h-[34px] px-3 rounded-[8px] border border-[#dce5f4] bg-white text-[#475569] text-[12px] hover:border-[#2563eb] hover:text-[#2563eb] transition"
+          >
+            导出 CSV
+          </button>
         </div>
 
         <div className="flex items-center gap-2.5">

@@ -17,6 +17,10 @@ pub struct AuthUser {
 }
 
 impl AuthUser {
+    pub fn is_api_key(&self) -> bool {
+        self.token.starts_with("apikey:")
+    }
+
     pub fn has_perm(&self, perm: &str) -> bool {
         self.user.user_type == 1 || self.user.permissions.iter().any(|p| p == perm)
     }
@@ -66,6 +70,20 @@ impl FromRequestParts<AppState> for AuthUser {
         }
 
         if token.is_empty() {
+            if let Some(api_key) = parts
+                .headers
+                .get("x-api-key")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
+                if let Ok(Some(user)) = state.db.authenticate_api_key(api_key) {
+                    return Ok(AuthUser {
+                        token: format!("apikey:{}", api_key),
+                        user,
+                    });
+                }
+            }
             return Err(AuthRejection);
         }
 
@@ -83,6 +101,8 @@ impl FromRequestParts<AppState> for AuthUser {
 pub struct LoginReq {
     pub username: String,
     pub password: String,
+    #[serde(default)]
+    pub totp_code: Option<String>,
 }
 
 pub async fn auth_login(
@@ -90,10 +110,37 @@ pub async fn auth_login(
     Json(req): Json<LoginReq>,
 ) -> Json<ApiResponse<Value>> {
     match st.db.login(&req.username, &req.password) {
-        Ok((token, user)) => Json(ApiResponse::ok(json!({
-            "token": token,
-            "user": user
-        }))),
+        Ok((token, user)) => {
+            match st.db.check_login_2fa(&user.id, req.totp_code.as_deref()) {
+                Ok(true) => {}
+                Ok(false) => {
+                    let _ = st.db.logout(&token);
+                    return Json(ApiResponse::ok(json!({
+                        "require2fa": true,
+                        "username": user.username
+                    })));
+                }
+                Err(e) => {
+                    let _ = st.db.logout(&token);
+                    return Json(ApiResponse::err(e.to_string()));
+                }
+            }
+            st.db.record_log(
+                &user.team_id,
+                &user.id,
+                &user.username,
+                "login",
+                "app",
+                "登录",
+                &user.id,
+                "用户登录客户端",
+                "127.0.0.1",
+            );
+            Json(ApiResponse::ok(json!({
+                "token": token,
+                "user": user
+            })))
+        }
         Err(e) => Json(ApiResponse::err(e.to_string())),
     }
 }
@@ -129,6 +176,17 @@ pub async fn auth_logout(
     auth: AuthUser,
 ) -> Json<ApiResponse<Value>> {
     let _ = st.db.logout(&auth.token);
+    st.db.record_log(
+        &auth.user.team_id,
+        &auth.user.id,
+        &auth.user.username,
+        "login",
+        "app",
+        "退出",
+        &auth.user.id,
+        "用户退出登录",
+        "127.0.0.1",
+    );
     Json(ApiResponse::ok_empty())
 }
 
@@ -148,7 +206,20 @@ pub async fn auth_change_password(
         .db
         .change_password(&auth.user.id, &req.old_password, &req.new_password)
     {
-        Ok(_) => Json(ApiResponse::ok_empty()),
+        Ok(_) => {
+            st.db.record_log(
+                &auth.user.team_id,
+                &auth.user.id,
+                &auth.user.username,
+                "login",
+                "users",
+                "修改密码",
+                &auth.user.id,
+                "修改登录密码",
+                "127.0.0.1",
+            );
+            Json(ApiResponse::ok_empty())
+        }
         Err(e) => Json(ApiResponse::err(e.to_string())),
     }
 }

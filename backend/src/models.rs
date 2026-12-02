@@ -99,6 +99,12 @@ pub struct ProxyItem {
     pub checked_time: String,
     #[serde(default)]
     pub created_time: String,
+    #[serde(default = "default_true_bool")]
+    pub is_public: bool,
+    #[serde(default)]
+    pub allow_member_edit: bool,
+    #[serde(default)]
+    pub tags: String,
 }
 
 fn default_proxy_type() -> String {
@@ -220,6 +226,55 @@ pub struct BrowserFingerPrint {
     #[serde(default)]
     pub disable_notifications: bool,
     #[serde(default)]
+    pub abort_image: bool,
+    #[serde(default)]
+    pub abort_image_max_size: i64,
+    #[serde(default)]
+    pub abort_media: bool,
+    #[serde(default)]
+    pub disable_translate_popup: bool,
+    #[serde(default)]
+    pub credentials_enable_service: bool,
+    #[serde(default)]
+    pub disable_clipboard: bool,
+    #[serde(default)]
+    pub memory_saver: bool,
+    #[serde(default)]
+    pub enable_background_mode: bool,
+    #[serde(default)]
+    pub clear_cookies_before_launch: bool,
+    #[serde(default)]
+    pub clear_histories_before_launch: bool,
+    #[serde(default)]
+    pub random_fingerprint_on_launch: bool,
+    // Step 8: Advanced Fingerprint 1:1 BitBrowser fields
+    #[serde(default = "default_zero_str")]
+    pub webgl_meta_mode: String, // "0"=random/default, "1"=custom
+    #[serde(default)]
+    pub webgl_vendor: String,
+    #[serde(default)]
+    pub webgl_renderer: String,
+    #[serde(default = "default_zero_str")]
+    pub media_device: String, // "0"=spoof, "1"=real
+    #[serde(default = "default_zero_str")]
+    pub speech_voices: String, // "0"=spoof, "1"=real
+    #[serde(default = "default_zero_str")]
+    pub device_info_mode: String, // "0"=spoof, "1"=real
+    #[serde(default)]
+    pub computer_name: String,
+    #[serde(default)]
+    pub mac_address: String,
+    #[serde(default = "default_true")]
+    pub port_scan_protect: bool,
+    #[serde(default)]
+    pub port_scan_whitelist: String,
+    #[serde(default)]
+    pub ssl_disable_features: String,
+    #[serde(default)]
+    pub custom_fonts: String,
+    #[serde(default)]
+    pub custom_plugins: String,
+    #[serde(default)]
     pub launch_args: String,
 }
 
@@ -296,6 +351,30 @@ impl Default for BrowserFingerPrint {
             disable_gpu: false,
             mute_audio: false,
             disable_notifications: false,
+            abort_image: false,
+            abort_image_max_size: 10,
+            abort_media: false,
+            disable_translate_popup: false,
+            credentials_enable_service: false,
+            disable_clipboard: false,
+            memory_saver: false,
+            enable_background_mode: false,
+            clear_cookies_before_launch: false,
+            clear_histories_before_launch: false,
+            random_fingerprint_on_launch: false,
+            webgl_meta_mode: default_zero_str(),
+            webgl_vendor: String::new(),
+            webgl_renderer: String::new(),
+            media_device: default_zero_str(),
+            speech_voices: default_zero_str(),
+            device_info_mode: default_zero_str(),
+            computer_name: String::new(),
+            mac_address: String::new(),
+            port_scan_protect: true,
+            port_scan_whitelist: String::new(),
+            ssl_disable_features: String::new(),
+            custom_fonts: String::new(),
+            custom_plugins: String::new(),
             launch_args: String::new(),
         }
     }
@@ -378,6 +457,46 @@ pub struct BrowserProfile {
     pub owner_name: String,
     #[serde(default)]
     pub is_shared: bool,
+    #[serde(default)]
+    pub is_favorite: bool,
+    #[serde(default)]
+    pub sort_num: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowTag {
+    pub id: String,
+    pub team_id: String,
+    pub name: String,
+    pub color: String,
+    pub created_time: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CookieBackupItem {
+    pub id: String,
+    pub profile_id: String,
+    pub cookies_json: String,
+    pub created_by: String,
+    pub created_time: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowTodo {
+    pub id: String,
+    pub team_id: String,
+    pub browser_id: String,
+    pub browser_name: String,
+    pub browser_seq: i64,
+    pub title: String,
+    pub description: String,
+    pub priority: String,
+    pub status: String,
+    pub created_by: String,
+    pub created_time: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -431,6 +550,8 @@ pub struct UserAccount {
     #[serde(default)]
     pub profile_count: i64,
     #[serde(default)]
+    pub max_browsers: i64,
+    #[serde(default)]
     pub permissions: Vec<String>,
     #[serde(default)]
     pub created_time: String,
@@ -451,6 +572,69 @@ pub struct ProfileShareItem {
     pub shared_with_name: String,
     pub remark: String,
     pub created_time: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecycledProfile {
+    pub id: String,
+    pub seq: i64,
+    pub group_id: String,
+    pub group_name: String,
+    pub name: String,
+    pub remark: String,
+    pub owner_id: String,
+    pub owner_name: String,
+    pub deleted_by: String,
+    pub deleted_by_name: String,
+    pub deleted_time: String,
+    pub created_time: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperationLogItem {
+    pub id: i64,
+    pub team_id: String,
+    pub user_id: String,
+    pub username: String,
+    /// "action" | "login"
+    pub log_kind: String,
+    /// "browsers" | "groups" | "proxies" | "extensions" | "users" | "roles" | "setting" | "app"
+    pub category: String,
+    pub action: String,
+    pub target_id: String,
+    pub content: String,
+    pub ip_addr: String,
+    pub created_time: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionItem {
+    pub id: String,
+    pub team_id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub icon_data: String,
+    /// "local" | "store"
+    pub source_type: String,
+    pub store_url: String,
+    pub chrome_ext_id: String,
+    pub local_path: String,
+    pub has_package: bool,
+    pub enabled: bool,
+    /// "all" | "selected"
+    pub scope: String,
+    /// 0=browser default, 1=always pin, 2=never pin
+    pub pin_mode: i64,
+    pub target_browser_ids: Vec<String>,
+    pub target_group_ids: Vec<String>,
+    pub uploader_id: String,
+    pub uploader_name: String,
+    pub created_time: String,
+    pub updated_time: String,
 }
 
 fn default_proxy_method() -> i64 { 2 }

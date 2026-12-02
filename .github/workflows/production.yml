@@ -1,0 +1,188 @@
+name: Production deployment and release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  backend:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      production_url: ${{ steps.config.outputs.production_url }}
+      production_host: ${{ steps.config.outputs.production_host }}
+      version: ${{ steps.config.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Read production configuration
+        id: config
+        run: |
+          node <<'NODE'
+          const { appendFileSync } = require('node:fs');
+          const { isIPv4 } = require('node:net');
+          const { backendUrl } = require('./config/production.json');
+          const url = new URL(backendUrl);
+          if (!isIPv4(url.hostname) || url.hostname.startsWith('127.') || backendUrl !== `https://${url.hostname}`) {
+            throw new Error('The production backend must use the server IPv4 address over HTTPS');
+          }
+          const [major, minor, patch] = require('./package.json').version.split('.').map(Number);
+          const version = `${major}.${minor}.${patch + Number(process.env.GITHUB_RUN_NUMBER)}`;
+          appendFileSync(process.env.GITHUB_OUTPUT, `production_url=${backendUrl}\nproduction_host=${url.hostname}\nversion=${version}\n`);
+          NODE
+      - name: Build and smoke-test the production backend
+        env:
+          PRODUCTION_HOST: ${{ steps.config.outputs.production_host }}
+        run: |
+          image="fingerbox-production-backend:$GITHUB_SHA"
+          docker build --platform linux/amd64 --tag "$image" ./backend
+          docker run --detach --name backend-check --env BIT_ENV=production --publish 127.0.0.1:54545:54545 "$image"
+          trap 'docker logs --tail 30 backend-check; docker rm --force --volumes backend-check' EXIT
+          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:54545/health |
+            jq -e '.success and (.data.service == "bitbrowser-lite-rust")'
+          curl --fail --silent --show-error --json '{"username":"admin","password":"admin123"}' http://127.0.0.1:54545/auth/login |
+            jq -e '.success == false'
+          proxy_image=$(sed -n 's/^    image: \(caddy:.*\)$/\1/p' deploy/compose.yml)
+          docker pull --platform linux/amd64 "$proxy_image"
+          docker run --rm --env PRODUCTION_HOST --volume "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" "$proxy_image" \
+            caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile
+          docker save "$image" "$proxy_image" | gzip -1 > FingerBox-Docker-linux-amd64.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: docker-production
+          path: FingerBox-Docker-linux-amd64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  windows:
+    needs: backend
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      RELEASE_VERSION: ${{ needs.backend.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Download and verify the Chromium runtime
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $asset = 'ungoogled-chromium_148.0.7778.215-1.1_windows_x64.zip'
+          gh release download 148.0.7778.215 --repo adryfish/fingerprint-chromium --pattern $asset --dir $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $archive = Join-Path $env:RUNNER_TEMP $asset
+          $checksum = '9ef3f471b7a6641b4224532522b29141ce3746e27d55788d88e2fd951f362579'
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $checksum) { throw 'Chromium checksum mismatch' }
+          $runtime = 'runtime/chrome-bin/148'
+          New-Item -ItemType Directory -Path $runtime -Force | Out-Null
+          tar.exe -xf $archive -C $runtime
+          if ($LASTEXITCODE -or !(Get-ChildItem $runtime -Recurse -Filter chrome.exe)) { throw 'Chromium runtime is incomplete' }
+      - name: Build the production Windows installer
+        shell: pwsh
+        run: |
+          npm version $env:RELEASE_VERSION --no-git-tag-version --ignore-scripts
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run dist:win
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-production
+          path: release/FingerBox-Setup-${{ env.RELEASE_VERSION }}-x64.exe
+          if-no-files-found: error
+          compression-level: 0
+
+  deploy:
+    needs: [backend, windows]
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ needs.backend.outputs.production_url }}
+    concurrency:
+      group: fingerbox-production-deploy
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    outputs:
+      deployed: ${{ steps.deploy.outputs.deployed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: docker-production
+          path: deploy
+      - name: Deploy and verify production
+        id: deploy
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PRODUCTION_HOST: ${{ needs.backend.outputs.production_host }}
+          PRODUCTION_URL: ${{ needs.backend.outputs.production_url }}
+          SSH_PRIVATE_KEY: ${{ secrets.PRODUCTION_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.PRODUCTION_SSH_KNOWN_HOSTS }}
+        working-directory: deploy
+        run: |
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            echo "A later commit is already on main. Skipping deployment of $GITHUB_SHA."
+            exit 0
+          fi
+          : "${SSH_PRIVATE_KEY:?Production SSH key is missing}"
+          : "${SSH_KNOWN_HOSTS:?Production SSH host key is missing}"
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          chmod 700 "$ssh_dir"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          chmod 600 "$ssh_dir/key" "$ssh_dir/known_hosts"
+          tar -cf - compose.yml Caddyfile FingerBox-Docker-linux-amd64.tar.gz |
+            ssh -T -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o IdentitiesOnly=yes \
+              -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -i "$ssh_dir/key" \
+              "root@$PRODUCTION_HOST" "deploy $GITHUB_SHA $PRODUCTION_HOST"
+          curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 3 --max-time 10 "$PRODUCTION_URL/health" |
+            jq -e '.success and (.data.service == "bitbrowser-lite-rust")'
+          echo 'deployed=true' >> "$GITHUB_OUTPUT"
+
+  release:
+    if: needs.deploy.outputs.deployed == 'true'
+    needs: [backend, windows, deploy]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: v${{ needs.backend.outputs.version }}
+      PRODUCTION_URL: ${{ needs.backend.outputs.production_url }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-production
+      - uses: actions/download-artifact@v8
+        with:
+          name: docker-production
+      - name: Publish the GitHub Release
+        run: |
+          shopt -s nullglob
+          assets=(FingerBox-Setup-*-x64.exe FingerBox-Docker-linux-amd64.tar.gz)
+          sha256sum "${assets[@]}" > SHA256SUMS.txt
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${assets[@]}" SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$RELEASE_TAG" --draft=false --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$RELEASE_TAG" "${assets[@]}" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --title "FingerBox $RELEASE_TAG" --generate-notes \
+              --notes "Production API: $PRODUCTION_URL"
+          fi

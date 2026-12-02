@@ -1,5 +1,11 @@
 pub mod sqlite_ffi;
+mod batch;
+mod extensions;
+mod logs;
+mod recycle;
 mod team;
+mod todos;
+mod v2;
 
 use crate::models::*;
 use anyhow::Result;
@@ -117,11 +123,25 @@ impl Database {
             );
             "#,
         )?;
-        // Safe additive migration for extra profile fields
-        let _ = self
-            .conn
-            .exec_batch("ALTER TABLE profiles ADD COLUMN extra_json TEXT NOT NULL DEFAULT '{}';");
+        // Safe additive migrations for extra profile fields, recycle bin, favorites, sort, proxy & user quotas
+        for stmt in [
+            "ALTER TABLE profiles ADD COLUMN extra_json TEXT NOT NULL DEFAULT '{}';",
+            "ALTER TABLE profiles ADD COLUMN deleted_at TEXT NOT NULL DEFAULT '';",
+            "ALTER TABLE profiles ADD COLUMN deleted_by TEXT NOT NULL DEFAULT '';",
+            "ALTER TABLE profiles ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0;",
+            "ALTER TABLE profiles ADD COLUMN sort_num INTEGER NOT NULL DEFAULT 0;",
+            "ALTER TABLE proxies ADD COLUMN is_public INTEGER NOT NULL DEFAULT 1;",
+            "ALTER TABLE proxies ADD COLUMN allow_member_edit INTEGER NOT NULL DEFAULT 0;",
+            "ALTER TABLE proxies ADD COLUMN tags TEXT NOT NULL DEFAULT '';",
+        ] {
+            let _ = self.conn.exec_batch(stmt);
+        }
         self.init_team_schema()?;
+        self.init_logs_schema()?;
+        self.init_extensions_schema()?;
+        self.init_batch_schema()?;
+        self.init_todos_schema()?;
+        self.init_v2_schema()?;
         Ok(())
     }
 
@@ -157,34 +177,57 @@ impl Database {
         Ok(map)
     }
 
+    pub fn get_scoped_setting(&self, team: Option<&str>, key: &str) -> Option<String> {
+        match team {
+            Some(team_id) => self.get_setting(&format!("team:{team_id}:{key}")),
+            None => self.get_setting(key),
+        }
+    }
+
+    pub fn set_scoped_setting(&self, team: Option<&str>, key: &str, value: &str) -> Result<()> {
+        match team {
+            Some(team_id) => self.set_setting(&format!("team:{team_id}:{key}"), value),
+            None => self.set_setting(key, value),
+        }
+    }
+
     pub fn get_app_settings(&self, default_cache_dir: &str, default_kernel_path: &str) -> AppSettings {
+        self.get_scoped_app_settings(None, default_cache_dir, default_kernel_path)
+    }
+
+    pub fn get_scoped_app_settings(
+        &self,
+        team: Option<&str>,
+        default_cache_dir: &str,
+        default_kernel_path: &str,
+    ) -> AppSettings {
         AppSettings {
             cache_dir: self
-                .get_setting("cache_dir")
+                .get_scoped_setting(team, "cache_dir")
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| default_cache_dir.to_string()),
             kernel_path: self
-                .get_setting("kernel_path")
+                .get_scoped_setting(team, "kernel_path")
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| default_kernel_path.to_string()),
             batch_open_interval_ms: self
-                .get_setting("batch_open_interval_ms")
+                .get_scoped_setting(team, "batch_open_interval_ms")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(1000),
             perf_guard_enabled: self
-                .get_setting("perf_guard_enabled")
+                .get_scoped_setting(team, "perf_guard_enabled")
                 .map(|s| s != "false" && s != "0")
                 .unwrap_or(true),
             max_mem_percent: self
-                .get_setting("max_mem_percent")
+                .get_scoped_setting(team, "max_mem_percent")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(95),
             min_free_disk_gb: self
-                .get_setting("min_free_disk_gb")
+                .get_scoped_setting(team, "min_free_disk_gb")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(1.0),
             server_port: self
-                .get_setting("server_port")
+                .get_scoped_setting(team, "server_port")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(54345),
         }
@@ -320,6 +363,9 @@ impl Database {
             checked_time: r.get_str(19),
             created_time: r.get_str(20),
             bound_count: r.get_i64(21),
+            is_public: true,
+            allow_member_edit: false,
+            tags: String::new(),
         }
     }
 
@@ -547,6 +593,8 @@ impl Database {
             owner_id: String::new(),
             owner_name: String::new(),
             is_shared: false,
+            is_favorite: false,
+            sort_num: 0,
         }
     }
 
@@ -906,7 +954,11 @@ impl Database {
     // ==================== STATS ====================
 
     pub fn get_stats(&self, opened_count: i64) -> Result<DashboardStats> {
-        let total_profiles = self.conn.query_one("SELECT COUNT(*) FROM profiles", &[])?.map(|r| r.get_i64(0)).unwrap_or(0);
+        let total_profiles = self
+            .conn
+            .query_one("SELECT COUNT(*) FROM profiles WHERE deleted_at = ''", &[])?
+            .map(|r| r.get_i64(0))
+            .unwrap_or(0);
         let total_opens = self.conn.query_one("SELECT COUNT(*) FROM open_logs", &[])?.map(|r| r.get_i64(0)).unwrap_or(0);
         let today = format!("{}%", today_prefix());
         let today_opens = self

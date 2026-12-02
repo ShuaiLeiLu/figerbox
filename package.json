@@ -8,7 +8,7 @@
     "dev:renderer": "vite",
     "build:renderer": "tsc --noEmit && vite build",
     "build:backend": "docker compose up -d --build",
-    "dist:win": "npm run build:renderer && electron-builder --win nsis --x64",
+    "dist:win": "tsc --noEmit && vite build --mode release && electron-builder --win nsis --x64 --publish never",
     "start": "electron ."
   },
   "build": {
@@ -22,6 +22,7 @@
     "files": [
       "dist-renderer/**/*",
       "electron/**/*",
+      "config/production.json",
       "build/icon.ico",
       "package.json"
     ],

@@ -524,7 +524,18 @@ pub async fn check_proxy_and_geo(cfg: &ProxyConfig) -> Result<IpGeoResult> {
 }
 
 fn build_reqwest_proxy(scheme: &str, cfg: &ProxyConfig) -> Result<reqwest::Proxy> {
-    let url = format!("{}://{}:{}", scheme, cfg.host.trim(), cfg.port);
+    let raw_host = cfg.host.trim();
+    let effective_host = if raw_host == "127.0.0.1" || raw_host.eq_ignore_ascii_case("localhost") {
+        // Inside Docker container, 127.0.0.1 points to the container itself; route to host gateway
+        if std::path::Path::new("/.dockerenv").exists() {
+            "host.docker.internal"
+        } else {
+            raw_host
+        }
+    } else {
+        raw_host
+    };
+    let url = format!("{}://{}:{}", scheme, effective_host, cfg.port);
     let mut proxy = reqwest::Proxy::all(&url)?;
     if !cfg.username.is_empty() || !cfg.password.is_empty() {
         proxy = proxy.basic_auth(&cfg.username, &cfg.password);

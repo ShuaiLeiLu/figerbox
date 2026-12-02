@@ -20,6 +20,10 @@ use std::sync::Arc;
 use tokio::sync::broadcast;
 use tracing::{error, info};
 
+fn is_production() -> bool {
+    std::env::var("BIT_ENV").as_deref() == Ok("production")
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -111,6 +115,7 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState {
         db,
         browser: browser.clone(),
+        desktop: Default::default(),
         kernel,
         sse_tx,
         default_cache_dir: default_cache_dir.to_string_lossy().into_owned(),

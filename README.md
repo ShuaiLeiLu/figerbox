@@ -11,7 +11,14 @@
 - **Electron 桌面端（Windows 宿主机）**：`electron/main.cjs` + `electron/host-browser.cjs` + React 18 / Tailwind CSS
   - 仅连接 Docker 后端（`http://127.0.0.1:54545`），只负责宿主机桌面 GUI 能力：拉起本地 C++ 指纹内核 `adryfish/fingerprint-chromium 148.0.7778.215`、宿主机本地回环代理账密桥接（HTTP Basic / SOCKS5 RFC 1929 / SSH `-D`）、CDP 窗口宫格平铺/地理定位/优雅关闭、以及本地 `BrowserCache/<id>` 管理。
 
-## 快速启动
+## 正式环境与发布
+
+- 正式 API 使用 `https://47.102.96.126`。生产地址由 `config/production.json` 管理，GitHub 构建的 Windows 安装包直接使用该地址。
+- 推送至 `main` 会触发 GitHub Actions。工作流构建 Linux Docker 镜像和 Windows x64 安装包，经 SSH 上传镜像，核验 HTTPS 后创建 GitHub Release。Release 附带安装包、Docker 镜像归档和 SHA-256 校验文件。
+- 服务器通过 Docker Compose 运行 Rust 后端和 Caddy，SQLite 和 TLS 证书分别存放在持久卷中。新建生产数据库通过登录页注册团队主账号。
+- 生产部署使用 GitHub `production` 环境中的 `PRODUCTION_SSH_PRIVATE_KEY` 和 `PRODUCTION_SSH_KNOWN_HOSTS`。服务器上的受限 SSH 密钥调用 `/opt/fingerbox/deploy.sh`，健康检查失败时恢复到上一个可用版本。
+
+## 本地开发
 
 ```powershell
 # 1. 启动 Docker 中的 Rust 后端（首次会自动构建镜像）
@@ -37,12 +44,18 @@ npm run build:renderer
 
 ## 本地自动化 API（Docker 后端 `http://127.0.0.1:54545`）
 
+在同一台 Windows 电脑启动 FingerBox 并登录。主账号可在「系统设置 → 网络与 Local API」启用 Local API Token，然后在脚本的 HTTP 请求中通过 `X-API-KEY` 传入 Token。关闭 Token 后，窗口操作和运行状态接口仍接受有效的 `Authorization: Bearer <登录会话>`。使用 Token 时，桌面客户端需以主账号登录。Token 重置后旧 Token 即失效。
+
+向 `POST /browser/open` 发送 `{"id":"窗口ID"}`。响应提供桌面窗口的 `id`、`pid`、Chromium 主版本 `coreVersion` 和本机 CDP 地址 `http`、`ws`。脚本连接该 CDP 地址即可控制已打开的窗口。再次打开同一窗口会返回现有进程及连接地址。使用相同 ID 调用 `POST /browser/close` 关闭窗口。没有当前账号的桌面连接时，开关窗请求返回 HTTP 503。
+
 | 接口 | 说明 |
 | :--- | :--- |
 | `GET /health` | 容器健康检查 |
 | `GET /sse` | 实时事件流（`browser-opening-msg` / `browser-opened` / `browser-closed` / `sync-last-ip`） |
 | `POST /browser/list` | 分页/分组/关键字/运行状态筛选窗口列表 |
 | `POST /browser/add` / `/browser/update` | 创建或更新窗口与指纹配置 |
+| `POST /browser/open` / `/browser/close` | 通过桌面端打开或关闭指定窗口 |
+| `GET /browser/opened/list` | 查询当前账号有权操作的运行中窗口及本机 CDP 地址 |
 | `POST /browser/build-args` | Rust 后端生成 C++ `fingerprint-chromium` 启动参数与 `Preferences` 补丁 |
 | `POST /browser/fingerprint/random` | 生成自洽随机指纹配置 |
 | `POST /group/list` / `/group/add` / `/group/edit` / `/group/delete` | 分组管理 |

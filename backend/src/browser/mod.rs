@@ -35,6 +35,7 @@ struct BrowserStateStore {
     closing_ids: HashSet<String>,
     stop_requested_ids: HashSet<String>,
     opened: HashMap<String, RunningBrowser>,
+    external_owners: HashMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -156,48 +157,75 @@ impl BrowserManager {
         self.emit_opening_msg(id, msg, msg_type);
     }
 
-    pub async fn record_external_opened(
-        &self,
-        id: &str,
-        seq: i64,
-        pid: u32,
-        ws_endpoint: String,
-        http_endpoint: String,
-    ) {
-        let running = RunningBrowser {
-            id: id.to_string(),
-            seq,
-            pid,
-            debug_port: 0,
-            ws_endpoint: ws_endpoint.clone(),
-            http_endpoint: http_endpoint.clone(),
-            proxy_bridge_key: None,
-        };
+    pub async fn record_external_opened(&self, owner: &str, window: RunningBrowser) {
         {
             let mut st = self.state.lock().await;
-            st.opening_ids.remove(id);
-            st.closing_ids.remove(id);
-            st.opened.insert(id.to_string(), running);
+            st.opening_ids.remove(&window.id);
+            st.closing_ids.remove(&window.id);
+            st.external_owners.insert(window.id.clone(), owner.into());
+            if st.opened.get(&window.id).is_some_and(|old| old.ws_endpoint == window.ws_endpoint) {
+                return;
+            }
+            st.opened.insert(window.id.clone(), window.clone());
         }
-        let _ = self.db.record_profile_open(id);
+        let _ = self.db.record_profile_open(&window.id);
+        self.emit_external_opened(&window);
+    }
+
+    fn emit_external_opened(&self, window: &RunningBrowser) {
         self.emit(
             "browser-opened",
             json!({
-                "id": id,
-                "seq": seq,
-                "pid": pid,
-                "ws": ws_endpoint,
-                "http": http_endpoint
+                "id": window.id,
+                "seq": window.seq,
+                "pid": window.pid,
+                "ws": window.ws_endpoint,
+                "http": window.http_endpoint
             }),
         );
     }
 
-    pub async fn record_external_closed(&self, id: &str, seq: i64, bounds: Option<WindowBoundsRecord>) {
-        if let Some(b) = bounds {
-            let _ = self.db.save_window_bounds(&b);
+    pub async fn sync_external_windows(&self, owner: &str, windows: Vec<RunningBrowser>) {
+        let mut state = self.state.lock().await;
+        let reported: HashSet<_> = windows.iter().map(|window| window.id.as_str()).collect();
+        let closed: Vec<_> = state.external_owners.iter()
+            .filter(|(id, user)| user.as_str() == owner && !reported.contains(id.as_str()))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in closed {
+            state.external_owners.remove(&id);
+            if let Some(window) = state.opened.remove(&id) {
+                self.emit("browser-closed", json!({ "id": id, "seq": window.seq }));
+            }
         }
+        for window in windows {
+            state.external_owners.insert(window.id.clone(), owner.into());
+            state.opening_ids.remove(&window.id);
+            if !state.opened.get(&window.id).is_some_and(|old| old.ws_endpoint == window.ws_endpoint) {
+                state.opened.insert(window.id.clone(), window.clone());
+                self.emit_external_opened(&window);
+            }
+        }
+    }
+
+    pub async fn record_external_closed(
+        &self,
+        id: &str,
+        seq: i64,
+        pid: Option<u32>,
+        bounds: Option<WindowBoundsRecord>,
+    ) {
         {
             let mut st = self.state.lock().await;
+            if let (Some(pid), Some(current)) = (pid, st.opened.get(id)) {
+                if pid != current.pid {
+                    return;
+                }
+            }
+            if let Some(bounds) = bounds.filter(|bounds| bounds.profile_id == id) {
+                let _ = self.db.save_window_bounds(&bounds);
+            }
+            st.external_owners.remove(id);
             st.opened.remove(id);
             st.opening_ids.remove(id);
             st.closing_ids.remove(id);

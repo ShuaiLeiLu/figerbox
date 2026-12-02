@@ -105,6 +105,22 @@ pub fn generate_random_fingerprint(preferred_os: Option<&str>) -> BrowserFingerP
         }
     };
 
+    let mac = format!(
+        "{:02X}-{:02X}-{:02X}-{:02X}-{:02X}-{:02X}",
+        0x02 | (rng.gen::<u8>() & 0xFC),
+        rng.gen::<u8>(),
+        rng.gen::<u8>(),
+        rng.gen::<u8>(),
+        rng.gen::<u8>(),
+        rng.gen::<u8>()
+    );
+    let comp_name = format!("DESKTOP-{:06X}", rng.gen_range(0x100000u32..0xFFFFFFu32));
+    let (webgl_vendor, webgl_renderer) = match os_choice {
+        "macOS" => ("Google Inc. (Apple)", "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)"),
+        "Linux" => ("Google Inc. (Mesa)", "ANGLE (Intel, Mesa Intel(R) UHD Graphics 630, OpenGL 4.6)"),
+        _ => ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+    };
+
     BrowserFingerPrint {
         core_product: "chrome".into(),
         core_version: major.into(),
@@ -149,6 +165,30 @@ pub fn generate_random_fingerprint(preferred_os: Option<&str>) -> BrowserFingerP
         disable_gpu: false,
         mute_audio: false,
         disable_notifications: false,
+        abort_image: false,
+        abort_image_max_size: 10,
+        abort_media: false,
+        disable_translate_popup: false,
+        credentials_enable_service: false,
+        disable_clipboard: false,
+        memory_saver: false,
+        enable_background_mode: false,
+        clear_cookies_before_launch: false,
+        clear_histories_before_launch: false,
+        random_fingerprint_on_launch: false,
+        webgl_meta_mode: "0".into(),
+        webgl_vendor: webgl_vendor.into(),
+        webgl_renderer: webgl_renderer.into(),
+        media_device: "0".into(),
+        speech_voices: "0".into(),
+        device_info_mode: "0".into(),
+        computer_name: comp_name,
+        mac_address: mac,
+        port_scan_protect: true,
+        port_scan_whitelist: String::new(),
+        ssl_disable_features: String::new(),
+        custom_fonts: String::new(),
+        custom_plugins: String::new(),
         launch_args: String::new(),
     }
 }
@@ -366,6 +406,25 @@ pub fn build_chromium_args_str(
             }
         }
     }
+    // 1:1 BitBrowser preference-driven CLI flags
+    if fp.abort_image && fp.abort_image_max_size <= 0 {
+        args.push("--blink-settings=imagesEnabled=false".into());
+    }
+    if fp.abort_media {
+        args.push("--autoplay-policy=document-user-activation-required".into());
+    }
+    // Mobile device emulation (Android / iOS)
+    if fp.ostype.eq_ignore_ascii_case("Android") || fp.ostype.eq_ignore_ascii_case("iOS") {
+        args.push("--touch-events=enabled".into());
+        args.push("--enable-viewport".into());
+        args.push("--use-mobile-user-agent".into());
+    }
+    // SSL feature disable flag (if specified)
+    if !fp.ssl_disable_features.trim().is_empty() {
+        args.push(format!("--cipher-suite-blacklist={}", fp.ssl_disable_features.trim()));
+    }
+
+    // URLs to open
     for u in urls {
         args.push(u);
     }
@@ -386,27 +445,39 @@ fn normalize_url(raw: &str) -> String {
     }
 }
 
-/// Compute `Default/Preferences` overlay mirroring BitBrowser's `lp()` function.
+/// Compute `Default/Preferences` overlay mirroring BitBrowser's `lp()` function (1:1 keys).
 pub fn build_profile_preferences_patch(profile: &BrowserProfile) -> Value {
+    let fp = &profile.browser_finger_print;
     let mut patch = json!({
         "signin": { "allowed": false, "allowed_on_next_startup": false },
-        "translate": { "enabled": false },
-        "browser": { "check_default_browser": false }
+        "browser": { "check_default_browser": false },
+        "credentials_enable_service": !fp.credentials_enable_service,
+        "background_mode": { "enabled": fp.enable_background_mode },
+        "performance_tuning": {
+            "high_efficiency_mode": { "state": if fp.memory_saver { 1 } else { 0 } }
+        }
     });
-    let fp = &profile.browser_finger_print;
-    if fp.disable_notifications || fp.position == "2" || fp.position == "1" {
-        let mut cs = serde_json::Map::new();
-        if fp.disable_notifications {
-            cs.insert("notifications".into(), json!(2));
-        }
-        if fp.position == "2" {
-            cs.insert("geolocation".into(), json!(2));
-        } else if fp.position == "1" {
-            cs.insert("geolocation".into(), json!(1));
-        }
-        if !cs.is_empty() {
-            patch["profile"] = json!({ "default_content_setting_values": Value::Object(cs) });
-        }
+    if fp.disable_translate_popup {
+        patch["translate"] = json!({ "enabled": false });
+        patch["translate_ignored_count_for_language"] = json!({ "en": 2 });
+    }
+    let mut cs = serde_json::Map::new();
+    if fp.disable_notifications {
+        cs.insert("notifications".into(), json!(2));
+    }
+    if fp.position == "2" {
+        cs.insert("geolocation".into(), json!(2));
+    } else if fp.position == "1" {
+        cs.insert("geolocation".into(), json!(1));
+    }
+    if fp.disable_clipboard {
+        cs.insert("clipboard".into(), json!(2));
+    }
+    if fp.abort_image && fp.abort_image_max_size <= 0 {
+        cs.insert("images".into(), json!(2));
+    }
+    if !cs.is_empty() {
+        patch["profile"] = json!({ "default_content_setting_values": Value::Object(cs) });
     }
     patch
 }

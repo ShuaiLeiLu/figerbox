@@ -57,7 +57,7 @@ impl Database {
             "#,
         )?;
 
-        // Additive team_id / owner_id columns on existing tables (idempotent)
+        // Additive team_id / owner_id / quota columns on existing tables (idempotent)
         for stmt in [
             "ALTER TABLE profiles ADD COLUMN team_id TEXT NOT NULL DEFAULT '';",
             "ALTER TABLE profiles ADD COLUMN owner_id TEXT NOT NULL DEFAULT '';",
@@ -65,18 +65,19 @@ impl Database {
             "ALTER TABLE groups ADD COLUMN owner_id TEXT NOT NULL DEFAULT '';",
             "ALTER TABLE proxies ADD COLUMN team_id TEXT NOT NULL DEFAULT '';",
             "ALTER TABLE proxies ADD COLUMN owner_id TEXT NOT NULL DEFAULT '';",
+            "ALTER TABLE users ADD COLUMN max_browsers INTEGER NOT NULL DEFAULT 0;",
         ] {
             let _ = self.conn.exec_batch(stmt);
         }
 
-        // Seed default owner account (admin / admin123) + default roles on first boot
+        // Keep the default owner for local development. Production owners register independently.
         let user_count = self
             .conn
             .query_one("SELECT COUNT(*) FROM users", &[])?
             .map(|r| r.get_i64(0))
             .unwrap_or(0);
 
-        let (default_team_id, default_owner_id) = if user_count == 0 {
+        let (default_team_id, default_owner_id) = if user_count == 0 && !crate::is_production() {
             let team_id = Uuid::new_v4().simple().to_string();
             let admin_role_id = self.seed_default_roles(&team_id)?;
             let owner_id = Uuid::new_v4().simple().to_string();
@@ -119,6 +120,14 @@ impl Database {
                     .conn
                     .execute(&sql, &[default_team_id.clone().into(), default_owner_id.clone().into()]);
             }
+        }
+
+        // Keep system role "超级管理员" synced with the latest ALL_PERMISSIONS catalog
+        if let Ok(all_json) = serde_json::to_string(ALL_PERMISSIONS) {
+            let _ = self.conn.execute(
+                "UPDATE roles SET permissions_json = ? WHERE is_system = 1 AND role_name = '超级管理员'",
+                &[all_json.into()],
+            );
         }
 
         Ok(())
@@ -184,6 +193,7 @@ impl Database {
             authorized_group_ids: auth_groups,
             status: r.get_i64(10),
             profile_count: r.get_i64(16),
+            max_browsers: r.get_i64(17),
             permissions: role_perms,
             created_time: r.get_str(11),
             last_login_time: r.get_str(12),
@@ -198,7 +208,8 @@ impl Database {
                     COALESCE(r.role_name, '') AS role_name,
                     COALESCE(m.username, '') AS manager_name,
                     COALESCE(r.permissions_json, '[]') AS perms_json,
-                    (SELECT COUNT(*) FROM profiles p WHERE p.owner_id = u.id) AS profile_count
+                    (SELECT COUNT(*) FROM profiles p WHERE p.owner_id = u.id AND p.deleted_at = '') AS profile_count,
+                    COALESCE(u.max_browsers, 0) AS max_browsers
              FROM users u
              LEFT JOIN roles r ON u.role_id = r.id
              LEFT JOIN users m ON u.manager_id = m.id
@@ -507,7 +518,8 @@ impl Database {
                     COALESCE(r.role_name, '') AS role_name,
                     COALESCE(m.username, '') AS manager_name,
                     COALESCE(r.permissions_json, '[]') AS perms_json,
-                    (SELECT COUNT(*) FROM profiles p WHERE p.owner_id = u.id) AS profile_count
+                    (SELECT COUNT(*) FROM profiles p WHERE p.owner_id = u.id AND p.deleted_at = '') AS profile_count,
+                    COALESCE(u.max_browsers, 0) AS max_browsers
              FROM users u
              LEFT JOIN roles r ON u.role_id = r.id
              LEFT JOIN users m ON u.manager_id = m.id
@@ -766,7 +778,7 @@ impl Database {
         sort_dir: &str,
         opened_ids: Option<&[String]>,
     ) -> Result<(Vec<BrowserProfile>, i64)> {
-        let mut where_parts = vec!["p.team_id = ?".to_string()];
+        let mut where_parts = vec!["p.team_id = ?".to_string(), "p.deleted_at = ''".to_string()];
         let mut params: Vec<SqlVal> = vec![user.team_id.clone().into()];
 
         // Visibility restriction for Manager(3) & Member(4)
@@ -801,6 +813,8 @@ impl Database {
                     .to_string(),
             );
             params.push(user.id.clone().into());
+        } else if scope_tab == "favorite" {
+            where_parts.push("p.is_favorite = 1".to_string());
         }
 
         if !owner_filter.trim().is_empty() && owner_filter != "all" {
@@ -846,6 +860,7 @@ impl Database {
         let order_col = match sort_by {
             "createdTime" | "created_time" => "p.created_time",
             "lastOpenTime" | "last_open_time" => "p.last_open_time",
+            "sortNum" | "sort_num" => "p.sort_num",
             _ => "p.seq",
         };
         let order_dir = if sort_dir.eq_ignore_ascii_case("asc") {
@@ -868,7 +883,9 @@ impl Database {
                     COALESCE(g.group_name, '') AS group_name,
                     COALESCE(p.extra_json, '{{}}') AS extra_json,
                     COALESCE(p.owner_id, '') AS owner_id,
-                    COALESCE(u.username, '') AS owner_name
+                    COALESCE(u.username, '') AS owner_name,
+                    COALESCE(p.is_favorite, 0) AS is_favorite,
+                    COALESCE(p.sort_num, 0) AS sort_num
              FROM profiles p
              LEFT JOIN groups g ON p.group_id = g.id
              LEFT JOIN users u ON p.owner_id = u.id
@@ -891,10 +908,14 @@ impl Database {
             .map(|r| {
                 let owner_id = r.get_str(27);
                 let owner_name = r.get_str(28);
+                let is_fav = r.get_bool(29);
+                let sort_num = r.get_i64(30);
                 let mut p = Self::row_to_profile(r);
                 p.is_shared = shared_set.contains(&p.id) && owner_id != user.id;
                 p.owner_id = owner_id;
                 p.owner_name = owner_name;
+                p.is_favorite = is_fav;
+                p.sort_num = sort_num;
                 p
             })
             .collect();
@@ -965,7 +986,7 @@ impl Database {
         qparams.push(offset.into());
         let sql = format!(
             "SELECT g.id, g.group_name, g.sort_num, g.remark, g.created_time, g.updated_time,
-                    (SELECT COUNT(*) FROM profiles p WHERE p.group_id = g.id) AS profile_count
+                    (SELECT COUNT(*) FROM profiles p WHERE p.group_id = g.id AND p.deleted_at = '') AS profile_count
              FROM groups g
              WHERE {}
              ORDER BY g.sort_num ASC, g.created_time DESC
@@ -1027,7 +1048,10 @@ impl Database {
                     px.enable_socks5_udp, px.last_ip, px.country_name, px.country_code, px.city,
                     px.time_zone, px.latitude, px.longitude, px.languages, px.latency_ms, px.status,
                     px.remark, px.checked_time, px.created_time,
-                    (SELECT COUNT(*) FROM profiles p WHERE p.proxy_id = px.id) AS bound_count
+                    (SELECT COUNT(*) FROM profiles p WHERE p.proxy_id = px.id AND p.deleted_at = '') AS bound_count,
+                    COALESCE(px.is_public, 1) AS is_public,
+                    COALESCE(px.allow_member_edit, 0) AS allow_member_edit,
+                    COALESCE(px.tags, '') AS tags
              FROM proxies px
              WHERE {}
              ORDER BY px.created_time DESC
@@ -1060,9 +1084,200 @@ impl Database {
                 checked_time: r.get_str(19),
                 created_time: r.get_str(20),
                 bound_count: r.get_i64(21),
+                is_public: r.get_bool(22),
+                allow_member_edit: r.get_bool(23),
+                tags: r.get_str(24),
             })
             .collect();
         Ok((list, total))
+    }
+
+    pub fn list_proxies_for_user(
+        &self,
+        user: &UserAccount,
+        page: i64,
+        page_size: i64,
+        keyword: &str,
+        proxy_type: &str,
+    ) -> Result<(Vec<ProxyItem>, i64)> {
+        let (all, _) = self.list_proxies_scoped(&user.team_id, 0, 10000, keyword, proxy_type)?;
+        let visible: Vec<ProxyItem> = if user.user_type <= 2 {
+            all
+        } else {
+            all.into_iter().filter(|p| p.is_public).collect()
+        };
+        let total = visible.len() as i64;
+        let offset = (page.max(0) * page_size.max(1)) as usize;
+        let slice = visible
+            .into_iter()
+            .skip(offset)
+            .take(page_size.max(1) as usize)
+            .collect();
+        Ok((slice, total))
+    }
+
+    pub fn set_proxies_public(
+        &self,
+        requester: &UserAccount,
+        ids: &[String],
+        is_public: bool,
+        allow_member_edit: bool,
+    ) -> Result<usize> {
+        let pub_val = if is_public { 1i64 } else { 0i64 };
+        let edit_val = if is_public && allow_member_edit { 1i64 } else { 0i64 };
+        let mut updated = 0usize;
+        for id in ids {
+            let n = self.conn.execute(
+                "UPDATE proxies SET is_public = ?, allow_member_edit = ? WHERE id = ? AND team_id = ?",
+                &[pub_val.into(), edit_val.into(), id.clone().into(), requester.team_id.clone().into()],
+            )?;
+            if n > 0 {
+                updated += 1;
+                if !is_public {
+                    // 1:1 BitBrowser bulkUnpublishNotice: employee windows using unpublished proxy revert to noproxy
+                    let _ = self.conn.execute(
+                        "UPDATE profiles SET proxy_id = '', proxy_method = 2, proxy_type = 'noproxy', host = '', port = 0
+                         WHERE proxy_id = ? AND team_id = ? AND owner_id != ?",
+                        &[id.clone().into(), requester.team_id.clone().into(), requester.id.clone().into()],
+                    );
+                }
+            }
+        }
+        Ok(updated)
+    }
+
+    pub fn check_proxy_duplicate(
+        &self,
+        team_id: &str,
+        proxy_type: &str,
+        host: &str,
+        port: i64,
+        username: &str,
+        password: &str,
+    ) -> Result<bool> {
+        let row = self.conn.query_one(
+            "SELECT id FROM proxies WHERE team_id = ? AND LOWER(proxy_type) = LOWER(?) AND host = ? AND port = ? AND proxy_user_name = ? AND proxy_password = ? LIMIT 1",
+            &[
+                team_id.into(),
+                proxy_type.trim().into(),
+                host.trim().into(),
+                port.into(),
+                username.trim().into(),
+                password.into(),
+            ],
+        )?;
+        Ok(row.is_some())
+    }
+
+    pub fn check_user_browser_quota(&self, user: &UserAccount, add_count: i64) -> Result<()> {
+        if user.user_type == 1 || user.max_browsers <= 0 {
+            return Ok(());
+        }
+        let current = self
+            .conn
+            .query_one(
+                "SELECT COUNT(*) FROM profiles WHERE owner_id = ? AND deleted_at = ''",
+                &[user.id.clone().into()],
+            )?
+            .map(|r| r.get_i64(0))
+            .unwrap_or(0);
+        if current + add_count > user.max_browsers {
+            return Err(anyhow!(
+                "已超出可创建浏览器窗口额度（已用 {} / 总额度 {}）",
+                current,
+                user.max_browsers
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn set_user_quota(&self, requester: &UserAccount, user_id: &str, max_browsers: i64) -> Result<()> {
+        if requester.user_type != 1 {
+            return Err(anyhow!("仅主账号可分配员工窗口额度"));
+        }
+        self.conn.execute(
+            "UPDATE users SET max_browsers = ? WHERE id = ? AND team_id = ?",
+            &[max_browsers.max(0).into(), user_id.into(), requester.team_id.clone().into()],
+        )?;
+        Ok(())
+    }
+
+    pub fn batch_toggle_users(&self, requester: &UserAccount, ids: &[String], status: i64) -> Result<usize> {
+        let mut count = 0usize;
+        for id in ids {
+            if self.toggle_user_status(requester, id, status).is_ok() {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    pub fn get_dashboard_overview(&self, user: &UserAccount, opened_count: i64) -> Result<serde_json::Value> {
+        let total_profiles = self
+            .conn
+            .query_one(
+                "SELECT COUNT(*) FROM profiles WHERE team_id = ? AND deleted_at = ''",
+                &[user.team_id.clone().into()],
+            )?
+            .map(|r| r.get_i64(0))
+            .unwrap_or(0);
+        let recycled_count = self
+            .conn
+            .query_one(
+                "SELECT COUNT(*) FROM profiles WHERE team_id = ? AND deleted_at != ''",
+                &[user.team_id.clone().into()],
+            )?
+            .map(|r| r.get_i64(0))
+            .unwrap_or(0);
+        let total_groups = self
+            .conn
+            .query_one("SELECT COUNT(*) FROM groups WHERE team_id = ?", &[user.team_id.clone().into()])?
+            .map(|r| r.get_i64(0))
+            .unwrap_or(0);
+        let total_proxies = self
+            .conn
+            .query_one("SELECT COUNT(*) FROM proxies WHERE team_id = ?", &[user.team_id.clone().into()])?
+            .map(|r| r.get_i64(0))
+            .unwrap_or(0);
+        let active_proxies = self
+            .conn
+            .query_one("SELECT COUNT(*) FROM proxies WHERE team_id = ? AND status = 1", &[user.team_id.clone().into()])?
+            .map(|r| r.get_i64(0))
+            .unwrap_or(0);
+        let total_users = self
+            .conn
+            .query_one("SELECT COUNT(*) FROM users WHERE team_id = ?", &[user.team_id.clone().into()])?
+            .map(|r| r.get_i64(0))
+            .unwrap_or(0);
+        let enabled_users = self
+            .conn
+            .query_one("SELECT COUNT(*) FROM users WHERE team_id = ? AND status = 1", &[user.team_id.clone().into()])?
+            .map(|r| r.get_i64(0))
+            .unwrap_or(0);
+        let enabled_extensions = self
+            .conn
+            .query_one("SELECT COUNT(*) FROM extensions WHERE team_id = ? AND enabled = 1", &[user.team_id.clone().into()])?
+            .map(|r| r.get_i64(0))
+            .unwrap_or(0);
+        let today = format!("{}%", super::today_prefix());
+        let today_opens = self
+            .conn
+            .query_one("SELECT COUNT(*) FROM open_logs WHERE opened_time LIKE ?", &[today.into()])?
+            .map(|r| r.get_i64(0))
+            .unwrap_or(0);
+
+        Ok(serde_json::json!({
+            "totalProfiles": total_profiles,
+            "openedCount": opened_count,
+            "todayOpens": today_opens,
+            "recycledCount": recycled_count,
+            "totalGroups": total_groups,
+            "totalProxies": total_proxies,
+            "activeProxies": active_proxies,
+            "totalUsers": total_users,
+            "enabledUsers": enabled_users,
+            "enabledExtensions": enabled_extensions
+        }))
     }
 
     pub fn share_profile(
@@ -1141,6 +1356,32 @@ impl Database {
         self.conn
             .execute("DELETE FROM profile_shares WHERE id = ?", &[share_id.into()])?;
         Ok(())
+    }
+
+    pub fn get_primary_owner(&self) -> Result<Option<UserAccount>> {
+        let row = self.conn.query_one(
+            "SELECT id FROM users WHERE user_type = 1 AND status = 1 ORDER BY created_time ASC LIMIT 1",
+            &[],
+        )?;
+        match row {
+            Some(r) => self.get_user_by_id(&r.get_str(0)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn authenticate_api_key(&self, api_key: &str) -> Result<Option<UserAccount>> {
+        if crate::is_production() {
+            return Ok(None);
+        }
+        let enabled = self.get_setting("local_api_auth_enabled").unwrap_or_default();
+        if enabled != "1" {
+            return Ok(None);
+        }
+        let stored = self.get_setting("local_api_token").unwrap_or_default();
+        if stored.is_empty() || api_key.trim() != stored {
+            return Ok(None);
+        }
+        self.get_primary_owner()
     }
 
     pub fn transfer_profiles(

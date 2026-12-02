@@ -2,21 +2,20 @@ import React, { useEffect, useState } from 'react';
 import {
   ShieldCheck,
   Users,
-  Layers,
+  Globe,
   Lock,
   User,
-  Server,
   Minus,
   Square,
   X,
   Eye,
   EyeOff,
-  CheckCircle2,
   AlertCircle,
   Loader2,
+  Fingerprint,
 } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
-import { api, getBackendUrl, setAuthToken, setBackendUrl } from '../api';
+import { api, setAuthToken } from '../api';
 import type { UserAccount } from '../types';
 
 interface LoginPageProps {
@@ -25,18 +24,38 @@ interface LoginPageProps {
 
 const REMEMBER_KEY = 'fingerbox_remember_creds';
 
+const SLIDES = [
+  {
+    icon: Fingerprint,
+    title: '独立指纹 · 物理防关联',
+    subtitle: '内核级 Canvas / WebGL / Audio / 时区 / WebRTC 拟真隔离，每个窗口都是独立真实设备。',
+    tags: ['内核级指纹', '缓存独立隔离', '零注入特征'],
+  },
+  {
+    icon: Users,
+    title: '团队协作 · 细粒度权限',
+    subtitle: '支持主账号、管理员、经理与成员多级身份体系，角色权限与分组授权灵活掌控。',
+    tags: ['多级角色管理', '分组授权可见', '一键分享转移'],
+  },
+  {
+    icon: Globe,
+    title: '全球代理 · 多开高效编排',
+    subtitle: '兼容 HTTP / HTTPS / SOCKS5 / SSH 代理池与一键宫格平铺，轻松管理批量多账号矩阵。',
+    tags: ['多协议代理池', '出口归属检测', '自适应宫格排列'],
+  },
+];
+
 export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
   const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [slideIdx, setSlideIdx] = useState(0);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPwd, setConfirmPwd] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [remember, setRemember] = useState(true);
   const [showPwd, setShowPwd] = useState(false);
-
-  const [showServerCfg, setShowServerCfg] = useState(false);
-  const [serverUrl, setServerUrl] = useState(getBackendUrl());
-  const [serverOk, setServerOk] = useState<boolean | null>(null);
+  const [require2fa, setRequire2fa] = useState(false);
+  const [totpCode, setTotpCode] = useState('');
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -49,23 +68,16 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
         if (parsed.username) setUsername(parsed.username);
         if (parsed.password) setPassword(parsed.password);
         setRemember(true);
-      } else {
-        setUsername('admin');
       }
     } catch {}
-    checkServer(getBackendUrl());
   }, []);
 
-  const checkServer = async (urlToTest: string) => {
-    setServerOk(null);
-    await setBackendUrl(urlToTest);
-    try {
-      const h = await api.health();
-      setServerOk(h && h.service === 'bitbrowser-lite-rust');
-    } catch {
-      setServerOk(false);
-    }
-  };
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setSlideIdx((i) => (i + 1) % SLIDES.length);
+    }, 5200);
+    return () => clearInterval(timer);
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -87,11 +99,20 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
 
     setLoading(true);
     try {
-      await setBackendUrl(serverUrl);
       const res =
         mode === 'login'
-          ? await api.login(username.trim(), password)
+          ? await api.login(username.trim(), password, require2fa ? totpCode.trim() : undefined)
           : await api.register(username.trim(), password, displayName.trim());
+
+      if (mode === 'login' && 'require2fa' in res && res.require2fa) {
+        setRequire2fa(true);
+        setLoading(false);
+        return;
+      }
+
+      if (!res.token || !res.user) {
+        throw new Error('登录返回数据异常');
+      }
 
       await setAuthToken(res.token);
       if (remember && mode === 'login') {
@@ -101,38 +122,42 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
       }
       onSuccess(res.user);
     } catch (err: unknown) {
-      setError(String((err as Error).message || err));
+      const msg = String((err as Error).message || err);
+      setError(msg.includes('Failed to fetch') ? '无法连接到服务，请检查网络后重试' : msg);
     } finally {
       setLoading(false);
     }
   };
 
+  const activeSlide = SLIDES[slideIdx];
+  const SlideIcon = activeSlide.icon;
+
   return (
     <div className="w-full h-full flex flex-col app-shell-bg select-none overflow-hidden">
-      {/* Frameless Window Drag Header */}
-      <header className="app-drag h-[46px] shrink-0 flex items-center justify-between px-4">
-        <div className="flex items-center gap-2">
-          <BrandLogo className="w-[24px] h-[24px]" />
-          <span className="text-[15px] font-bold text-[#1e293b]">智纹浏览器</span>
-          <span className="px-1.5 py-[1px] text-[10.5px] font-medium rounded-full bg-white/80 text-[#2563eb] border border-[#cde0ff]">
-            1.0.0
-          </span>
+      {/* Minimal Frameless Drag Bar */}
+      <header className="app-drag h-[44px] shrink-0 flex items-center justify-between px-4">
+        <div className="flex items-center gap-2 opacity-90">
+          <BrandLogo className="w-[22px] h-[22px]" />
+          <span className="text-[14px] font-semibold text-[#1e293b]">智纹浏览器</span>
         </div>
         <div className="app-no-drag flex items-center gap-1">
           <button
             onClick={() => window.bitElectron?.minimize()}
+            title="最小化"
             className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-white/75 text-[#475569] transition"
           >
             <Minus className="w-4 h-4" />
           </button>
           <button
             onClick={() => window.bitElectron?.toggleMaximize()}
+            title="最大化 / 还原"
             className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-white/75 text-[#475569] transition"
           >
             <Square className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={() => window.bitElectron?.close()}
+            title="关闭"
             className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-red-500 hover:text-white text-[#475569] transition"
           >
             <X className="w-4 h-4" />
@@ -141,120 +166,124 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
       </header>
 
       {/* Main Centered Split Auth Card */}
-      <div className="flex-1 flex items-center justify-center p-6">
-        <div className="w-[860px] max-w-[94vw] min-h-[520px] rounded-[20px] bg-white shadow-[0_20px_60px_rgba(30,64,175,0.12)] border border-white/90 overflow-hidden flex">
-          {/* Left Brand Showcase (matching BitBrowser login carousel aesthetic) */}
-          <div className="w-[44%] shrink-0 bg-gradient-to-br from-[#0ea5e9] via-[#2563eb] to-[#1e3a8a] text-white p-9 flex flex-col justify-between relative overflow-hidden">
-            <div className="absolute -right-16 -top-16 w-56 h-56 rounded-full bg-white/10 blur-2xl" />
-            <div className="absolute -left-16 -bottom-16 w-64 h-64 rounded-full bg-sky-300/15 blur-2xl" />
+      <div className="flex-1 flex items-center justify-center px-6 pb-6">
+        <div className="w-[880px] max-w-[94vw] h-[548px] rounded-[22px] bg-white shadow-[0_24px_64px_rgba(30,64,175,0.13)] border border-white/95 overflow-hidden flex">
+          {/* Left Visual Brand Showcase + Interactive Carousel */}
+          <div className="w-[45%] shrink-0 bg-gradient-to-br from-[#0ea5e9] via-[#2563eb] to-[#1e3a8a] text-white p-10 flex flex-col justify-between relative overflow-hidden">
+            {/* Soft geometric glows */}
+            <div className="absolute -right-20 -top-20 w-64 h-64 rounded-full bg-sky-300/20 blur-3xl pointer-events-none" />
+            <div className="absolute -left-20 bottom-6 w-72 h-72 rounded-full bg-indigo-400/20 blur-3xl pointer-events-none" />
+            <div className="absolute right-8 bottom-24 w-44 h-44 rounded-full border border-white/10 pointer-events-none" />
+            <div className="absolute right-14 bottom-30 w-32 h-32 rounded-full border border-white/10 pointer-events-none" />
 
-            <div className="relative z-10">
-              <div className="flex items-center gap-3 mb-6">
-                <div className="w-11 h-11 rounded-2xl bg-white/15 backdrop-blur-md flex items-center justify-center border border-white/25">
-                  <BrandLogo className="w-7 h-7" />
-                </div>
-                <div>
-                  <div className="text-[20px] font-bold tracking-tight">智纹浏览器</div>
-                  <div className="text-[11.5px] text-sky-100/90">FingerBox Team Edition</div>
-                </div>
+            {/* Brand Mark */}
+            <div className="relative z-10 flex items-center gap-3">
+              <div className="w-11 h-11 rounded-[14px] bg-white/15 backdrop-blur-md flex items-center justify-center border border-white/25 shadow-lg">
+                <BrandLogo className="w-7 h-7" />
               </div>
-              <h2 className="text-[22px] font-bold leading-snug mb-2">
-                独立指纹防关联
-                <br />
-                高效团队权限协作
-              </h2>
-              <p className="text-[12.5px] text-sky-100/85 leading-relaxed">
-                基于 C++ 内核底层指纹引擎与 Docker 独立服务端，安全隔离每一个账号环境与团队成员权限。
-              </p>
+              <div>
+                <div className="text-[20px] font-bold tracking-tight leading-tight">智纹浏览器</div>
+                <div className="text-[11px] text-sky-100/85 tracking-wide">FINGERBOX BROWSER</div>
+              </div>
             </div>
 
-            <div className="relative z-10 space-y-3.5 text-[12.5px]">
-              <div className="flex items-center gap-3 bg-white/10 backdrop-blur-sm rounded-xl px-3.5 py-2.5 border border-white/15">
-                <ShieldCheck className="w-5 h-5 text-sky-200 shrink-0" />
-                <div>
-                  <div className="font-semibold">C++ 底层指纹隔离</div>
-                  <div className="text-[11px] text-sky-100/80">Canvas / WebGL / Audio / 时区 / WebRTC 原生伪装</div>
-                </div>
+            {/* Center Feature Visual Card */}
+            <div className="relative z-10 my-auto py-4">
+              <div className="w-14 h-14 rounded-2xl bg-white/15 backdrop-blur-md border border-white/25 flex items-center justify-center mb-6 shadow-[0_8px_24px_rgba(15,23,42,0.16)]">
+                <SlideIcon className="w-7 h-7 text-white" />
               </div>
-              <div className="flex items-center gap-3 bg-white/10 backdrop-blur-sm rounded-xl px-3.5 py-2.5 border border-white/15">
-                <Users className="w-5 h-5 text-sky-200 shrink-0" />
-                <div>
-                  <div className="font-semibold">多级角色与员工权限</div>
-                  <div className="text-[11px] text-sky-100/80">主账号 / 管理员 / 经理 / 成员 细粒度 RBAC 管控</div>
-                </div>
+              <h2 className="text-[23px] font-bold tracking-tight leading-snug mb-3">
+                {activeSlide.title}
+              </h2>
+              <p className="text-[13px] text-sky-100/90 leading-relaxed mb-5">
+                {activeSlide.subtitle}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {activeSlide.tags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="px-2.5 py-1 rounded-full text-[11px] font-medium bg-white/15 backdrop-blur-sm border border-white/20 text-white"
+                  >
+                    {tag}
+                  </span>
+                ))}
               </div>
-              <div className="flex items-center gap-3 bg-white/10 backdrop-blur-sm rounded-xl px-3.5 py-2.5 border border-white/15">
-                <Layers className="w-5 h-5 text-sky-200 shrink-0" />
-                <div>
-                  <div className="font-semibold">窗口分享与归属转移</div>
-                  <div className="text-[11px] text-sky-100/80">授权分组协同作业，一键分享或转移账号环境</div>
-                </div>
+            </div>
+
+            {/* Carousel Dots + Trust line */}
+            <div className="relative z-10 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                {SLIDES.map((s, idx) => (
+                  <button
+                    key={s.title}
+                    type="button"
+                    onClick={() => setSlideIdx(idx)}
+                    aria-label={s.title}
+                    className={`h-[6px] rounded-full transition-all duration-300 ${
+                      idx === slideIdx ? 'w-7 bg-white' : 'w-2 bg-white/40 hover:bg-white/65'
+                    }`}
+                  />
+                ))}
               </div>
+              <span className="inline-flex items-center gap-1 text-[11px] text-sky-100/75">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                安全加密通道
+              </span>
             </div>
           </div>
 
-          {/* Right Auth Form */}
-          <div className="flex-1 p-9 flex flex-col justify-between bg-white">
+          {/* Right Clean Auth Form */}
+          <div className="flex-1 px-11 py-10 flex flex-col justify-between bg-white">
             <div>
-              <div className="flex items-center justify-between mb-6">
+              {/* Mode Switch Tabs */}
+              <div className="flex items-center justify-between mb-7">
                 <div>
-                  <h1 className="text-[22px] font-bold text-[#1e293b]">
+                  <h1 className="text-[24px] font-bold text-[#0f172a] tracking-tight">
                     {mode === 'login' ? 'Hi，欢迎登录' : 'Hi，欢迎注册'}
                   </h1>
                   <p className="text-[12.5px] text-[#64748b] mt-1">
-                    {mode === 'login'
-                      ? '使用主账号或团队员工账号登录工作台'
-                      : '注册新主账号并自动创建独立团队空间'}
+                    {mode === 'login' ? '请使用您的账号密码登录工作台' : '创建新账号并开启独立团队空间'}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowServerCfg((v) => !v)}
-                  title="服务端地址配置"
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11.5px] border transition ${
-                    serverOk === true
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                      : serverOk === false
-                      ? 'bg-red-50 border-red-200 text-red-600'
-                      : 'bg-[#f8fafd] border-[#e2e8f5] text-[#64748b]'
-                  }`}
-                >
-                  <Server className="w-3.5 h-3.5" />
-                  <span>{serverOk === true ? '服务在线' : serverOk === false ? '未连接' : '检测中'}</span>
-                </button>
-              </div>
-
-              {showServerCfg && (
-                <div className="mb-4 p-3 rounded-xl bg-[#f8fafd] border border-[#e3eaf5] space-y-2">
-                  <div className="text-[11.5px] font-medium text-[#475569]">Docker 服务端地址</div>
-                  <div className="flex items-center gap-2">
-                    <input
-                      value={serverUrl}
-                      onChange={(e) => setServerUrl(e.target.value)}
-                      placeholder="http://127.0.0.1:54545"
-                      className="flex-1 h-[32px] px-2.5 rounded-md border border-[#d6dfee] bg-white font-mono text-[12px]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => checkServer(serverUrl)}
-                      className="h-[32px] px-3 rounded-md bg-[#2563eb] text-white text-[12px] hover:bg-[#1d4ed8]"
-                    >
-                      测试连接
-                    </button>
-                  </div>
+                <div className="inline-flex p-1 rounded-[10px] bg-[#f1f5fb] text-[12px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('login');
+                      setError('');
+                    }}
+                    className={`px-3 py-1.5 rounded-[7px] font-medium transition ${
+                      mode === 'login' ? 'bg-white text-[#2563eb] shadow-sm' : 'text-[#64748b] hover:text-[#1e293b]'
+                    }`}
+                  >
+                    登录
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('register');
+                      setError('');
+                    }}
+                    className={`px-3 py-1.5 rounded-[7px] font-medium transition ${
+                      mode === 'register' ? 'bg-white text-[#2563eb] shadow-sm' : 'text-[#64748b] hover:text-[#1e293b]'
+                    }`}
+                  >
+                    注册
+                  </button>
                 </div>
-              )}
+              </div>
 
               <form onSubmit={handleSubmit} className="space-y-4">
                 <div>
                   <label className="block text-[12.5px] font-medium text-[#334155] mb-1.5">用户名</label>
                   <div className="relative">
-                    <User className="w-4 h-4 text-[#94a3b8] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <User className="w-4 h-4 text-[#94a3b8] absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
+                      autoFocus
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}
-                      placeholder={mode === 'login' ? '请输入用户名' : '请输入用户名（3~30位字母/数字/下划线）'}
-                      className="w-full h-[40px] pl-9 pr-3 rounded-[10px] border border-[#dce4f2] bg-[#f9fbff] focus:bg-white text-[13px] focus:outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-[#2563eb]/15 transition"
+                      placeholder={mode === 'login' ? '请输入用户名' : '3~30位字母、数字或下划线'}
+                      className="w-full h-[44px] pl-10 pr-3.5 rounded-[10px] border border-[#e2e8f5] bg-[#f8fafd] focus:bg-white text-[13.5px] text-[#0f172a] placeholder:text-[#94a3b8] focus:outline-none focus:border-[#2563eb] focus:ring-3 focus:ring-[#2563eb]/12 transition"
                     />
                   </div>
                 </div>
@@ -266,7 +295,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
                       value={displayName}
                       onChange={(e) => setDisplayName(e.target.value)}
                       placeholder="选填，默认使用用户名"
-                      className="w-full h-[40px] px-3 rounded-[10px] border border-[#dce4f2] bg-[#f9fbff] focus:bg-white text-[13px] focus:outline-none focus:border-[#2563eb]"
+                      className="w-full h-[42px] px-3.5 rounded-[10px] border border-[#e2e8f5] bg-[#f8fafd] focus:bg-white text-[13px] placeholder:text-[#94a3b8] focus:outline-none focus:border-[#2563eb] transition"
                     />
                   </div>
                 )}
@@ -274,18 +303,18 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
                 <div>
                   <label className="block text-[12.5px] font-medium text-[#334155] mb-1.5">登录密码</label>
                   <div className="relative">
-                    <Lock className="w-4 h-4 text-[#94a3b8] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <Lock className="w-4 h-4 text-[#94a3b8] absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
                       type={showPwd ? 'text' : 'password'}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="请输入登录密码"
-                      className="w-full h-[40px] pl-9 pr-9 rounded-[10px] border border-[#dce4f2] bg-[#f9fbff] focus:bg-white text-[13px] focus:outline-none focus:border-[#2563eb] focus:ring-2 focus:ring-[#2563eb]/15 transition"
+                      placeholder={mode === 'login' ? '请输入登录密码' : '请设置至少 6 位登录密码'}
+                      className="w-full h-[44px] pl-10 pr-10 rounded-[10px] border border-[#e2e8f5] bg-[#f8fafd] focus:bg-white text-[13.5px] text-[#0f172a] placeholder:text-[#94a3b8] focus:outline-none focus:border-[#2563eb] focus:ring-3 focus:ring-[#2563eb]/12 transition"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPwd((v) => !v)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-[#94a3b8] hover:text-[#475569]"
+                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[#94a3b8] hover:text-[#475569] transition"
                     >
                       {showPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
@@ -300,28 +329,44 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
                       value={confirmPwd}
                       onChange={(e) => setConfirmPwd(e.target.value)}
                       placeholder="请再次输入登录密码"
-                      className="w-full h-[40px] px-3 rounded-[10px] border border-[#dce4f2] bg-[#f9fbff] focus:bg-white text-[13px] focus:outline-none focus:border-[#2563eb]"
+                      className="w-full h-[42px] px-3.5 rounded-[10px] border border-[#e2e8f5] bg-[#f8fafd] focus:bg-white text-[13px] placeholder:text-[#94a3b8] focus:outline-none focus:border-[#2563eb] transition"
+                    />
+                  </div>
+                )}
+
+                {mode === 'login' && require2fa && (
+                  <div>
+                    <label className="block text-[12.5px] font-medium text-[#334155] mb-1.5">
+                      双重验证 2FA 验证码（6 位数字）
+                    </label>
+                    <input
+                      autoFocus
+                      maxLength={6}
+                      value={totpCode}
+                      onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ''))}
+                      placeholder="请输入验证器中的 6 位动态码"
+                      className="w-full h-[44px] px-3.5 rounded-[10px] border border-[#2563eb] bg-[#f8fafd] focus:bg-white text-[15px] tracking-[0.35em] font-mono text-[#0f172a] focus:outline-none focus:ring-3 focus:ring-[#2563eb]/15 transition"
                     />
                   </div>
                 )}
 
                 {mode === 'login' && (
-                  <div className="flex items-center justify-between text-[12.5px]">
-                    <label className="inline-flex items-center gap-1.5 text-[#475569] cursor-pointer">
+                  <div className="flex items-center justify-between pt-0.5 text-[12.5px]">
+                    <label className="inline-flex items-center gap-2 text-[#475569] cursor-pointer">
                       <input
                         type="checkbox"
                         checked={remember}
                         onChange={(e) => setRemember(e.target.checked)}
                         className="rounded accent-[#2563eb]"
                       />
-                      <span>记住密码</span>
+                      <span>记住登录密码</span>
                     </label>
-                    <span className="text-[11.5px] text-[#94a3b8]">初始主账号：admin / admin123</span>
+                    <span className="text-[12px] text-[#94a3b8]">忘记密码请联系团队管理员重置</span>
                   </div>
                 )}
 
                 {error && (
-                  <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-red-600 text-[12px]">
+                  <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-[10px] bg-red-50 border border-red-200/80 text-red-600 text-[12.5px]">
                     <AlertCircle className="w-4 h-4 shrink-0" />
                     <span>{error}</span>
                   </div>
@@ -330,32 +375,50 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
                 <button
                   type="submit"
                   disabled={loading}
-                  className="w-full h-[42px] rounded-[10px] bg-gradient-to-r from-[#2563eb] to-[#1d4ed8] text-white text-[14px] font-semibold hover:from-[#1d56d8] hover:to-[#1e40af] shadow-[0_6px_18px_rgba(37,99,235,0.32)] disabled:opacity-60 flex items-center justify-center gap-2 transition"
+                  className="w-full h-[44px] mt-1 rounded-[10px] bg-gradient-to-r from-[#2563eb] via-[#2563eb] to-[#1d4ed8] text-white text-[14.5px] font-semibold hover:brightness-105 active:scale-[0.99] shadow-[0_8px_20px_rgba(37,99,235,0.28)] disabled:opacity-60 flex items-center justify-center gap-2 transition"
                 >
                   {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-                  <span>{mode === 'login' ? (loading ? '正在登录...' : '登录') : loading ? '正在注册...' : '注册并进入'}</span>
+                  <span>
+                    {mode === 'login'
+                      ? loading
+                        ? '正在登录...'
+                        : '登 录'
+                      : loading
+                      ? '正在注册...'
+                      : '立即注册'}
+                  </span>
                 </button>
               </form>
             </div>
 
-            <div className="pt-4 border-t border-[#f1f5f9] flex items-center justify-between text-[12.5px] text-[#64748b]">
-              <span>
-                {mode === 'login' ? '还没有团队账号？' : '已有账号？'}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode(mode === 'login' ? 'register' : 'login');
-                    setError('');
-                  }}
-                  className="ml-1 text-[#2563eb] font-medium hover:underline"
-                >
-                  {mode === 'login' ? '去注册主账号' : '返回登录'}
-                </button>
-              </span>
-              {serverOk && (
-                <span className="inline-flex items-center gap-1 text-[11.5px] text-emerald-600">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  Docker 服务端就绪
+            <div className="pt-4 border-t border-[#f1f5f9] flex items-center justify-center text-[12.5px] text-[#64748b]">
+              {mode === 'login' ? (
+                <span>
+                  还没有账号？
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('register');
+                      setError('');
+                    }}
+                    className="ml-1 text-[#2563eb] font-medium hover:underline"
+                  >
+                    立即注册
+                  </button>
+                </span>
+              ) : (
+                <span>
+                  已有账号？
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('login');
+                      setError('');
+                    }}
+                    className="ml-1 text-[#2563eb] font-medium hover:underline"
+                  >
+                    返回登录
+                  </button>
                 </span>
               )}
             </div>

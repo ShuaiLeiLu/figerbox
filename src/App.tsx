@@ -11,10 +11,17 @@ import type { Group, KernelStatus, NavTab, ProxyItem, UserAccount } from './type
 import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
 import { KernelModal } from './components/KernelModal';
+import { DashboardPage } from './pages/DashboardPage';
 import { BrowserWindowsPage } from './pages/BrowserWindowsPage';
+import { SynchronizerPage } from './pages/SynchronizerPage';
+import { RpaPage } from './pages/RpaPage';
 import { GroupsPage } from './pages/GroupsPage';
 import { ProxiesPage } from './pages/ProxiesPage';
+import { ExtensionsPage } from './pages/ExtensionsPage';
 import { EmployeesPage } from './pages/EmployeesPage';
+import { RecyclePage } from './pages/RecyclePage';
+import { LogsPage } from './pages/LogsPage';
+import { SettingsPage } from './pages/SettingsPage';
 import { LoginPage } from './pages/LoginPage';
 
 interface ToastItem {
@@ -91,6 +98,7 @@ export const App: React.FC = () => {
 
     const token = getAuthToken();
     es = new EventSource(`${getBackendUrl()}/sse?token=${encodeURIComponent(token)}`);
+    es.addEventListener('open', () => setRefreshToken((n) => n + 1));
     es.addEventListener('browser-opening-msg', (ev) => {
       try {
         const data = JSON.parse((ev as MessageEvent).data);
@@ -183,6 +191,9 @@ export const App: React.FC = () => {
         <Sidebar activeTab={activeTab} onSelectTab={setActiveTab} user={user} />
 
         <main className="flex-1 min-w-0 pr-3 pb-3 pt-0.5 overflow-hidden">
+          {activeTab === 'dashboard' && (
+            <DashboardPage currentUser={user} onNavigate={setActiveTab} />
+          )}
           {activeTab === 'browsers' && (
             <BrowserWindowsPage
               currentUser={user}
@@ -193,10 +204,13 @@ export const App: React.FC = () => {
               initialOwnerFilter={jumpOwnerId}
               refreshToken={refreshToken}
               openingMessages={openingMessages}
+              onOpenRecycle={() => setActiveTab('recycle')}
               onStatsChange={loadMeta}
               onNotify={notify}
             />
           )}
+          {activeTab === 'synchronizer' && <SynchronizerPage onNotify={notify} />}
+          {activeTab === 'rpa' && <RpaPage onNotify={notify} />}
           {activeTab === 'groups' && (
             <GroupsPage
               refreshToken={refreshToken}
@@ -221,6 +235,9 @@ export const App: React.FC = () => {
               onNotify={notify}
             />
           )}
+          {activeTab === 'extensions' && (
+            <ExtensionsPage currentUser={user} groups={groups} onNotify={notify} />
+          )}
           {activeTab === 'employees' && (
             <EmployeesPage
               currentUser={user}
@@ -231,6 +248,24 @@ export const App: React.FC = () => {
               }}
               onNotify={notify}
             />
+          )}
+          {activeTab === 'recycle' && (
+            <RecyclePage
+              currentUser={user}
+              groups={groups}
+              onJumpToGroups={() => setActiveTab('groups')}
+              onStatsChange={() => {
+                loadMeta();
+                setRefreshToken((n) => n + 1);
+              }}
+              onNotify={notify}
+            />
+          )}
+          {activeTab === 'logs' && (
+            <LogsPage currentUser={user} teamUsers={teamUsers} onNotify={notify} />
+          )}
+          {activeTab === 'settings' && (
+            <SettingsPage currentUser={user} onNotify={notify} />
           )}
         </main>
       </div>

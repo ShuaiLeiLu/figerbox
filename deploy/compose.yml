@@ -1,0 +1,45 @@
+services:
+  backend:
+    image: fingerbox-production-backend:${RELEASE_SHA:?Set RELEASE_SHA}
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      BIT_ENV: production
+      TZ: Asia/Shanghai
+    volumes:
+      - backend-data:/data
+    networks:
+      - production
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      PRODUCTION_HOST: ${PRODUCTION_HOST:?Set PRODUCTION_HOST}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - production
+    depends_on:
+      backend:
+        condition: service_healthy
+
+networks:
+  production:
+    driver_opts:
+      com.docker.network.bridge.name: br-fingerbox
+
+volumes:
+  backend-data:
+  caddy-data:
+  caddy-config:

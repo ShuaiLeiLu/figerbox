@@ -17,6 +17,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const net = require('net');
+const tls = require('tls');
 const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
@@ -259,7 +260,8 @@ async function waitForCdp(debugPort, timeoutMs = 25000) {
     try {
       const ver = await httpGetJson(`${httpEndpoint}/json/version`, 1500);
       if (ver && ver.webSocketDebuggerUrl) {
-        return { httpEndpoint, wsEndpoint: ver.webSocketDebuggerUrl };
+        const coreVersion = String(ver.Browser || '').match(/\/(\d+)/)?.[1];
+        return { httpEndpoint, wsEndpoint: ver.webSocketDebuggerUrl, coreVersion };
       }
     } catch {
       // retry
@@ -614,8 +616,21 @@ class HostBrowserManager {
     this.authToken = '';
     this.proxyPool = new LocalProxyBridgePool();
     this.running = new Map(); // id -> { id, seq, pid, debugPort, ws, http, proc, bridgeKey }
-    this.openingIds = new Set();
+    this.opening = new Map();
+    this.closing = new Map();
     this.stopRequestedIds = new Set();
+    this.syncState = {
+      active: false,
+      paused: false,
+      masterId: '',
+      followerIds: [],
+      clickDelayMin: 0,
+      clickDelayMax: 150,
+      typingDelayMs: 60,
+      masterWs: null,
+      pollTimer: null,
+      lastMasterUrl: '',
+    };
     this.downloadState = {
       downloading: false,
       downloadPercent: 0,
@@ -851,10 +866,68 @@ class HostBrowserManager {
             }
           }
         }
-        cleared.push(id);
+      cleared.push(id);
       }
     }
     return cleared;
+  }
+
+  async clearCookies(ids) {
+    const cacheRoot = await this.getCacheRoot();
+    const cleared = [];
+    for (const id of ids) {
+      if (this.running.has(id)) continue;
+      const defDir = path.join(cacheRoot, id, 'Default');
+      const cookieTargets = [
+        path.join(defDir, 'Network', 'Cookies'),
+        path.join(defDir, 'Network', 'Cookies-journal'),
+        path.join(defDir, 'Cookies'),
+        path.join(defDir, 'Cookies-journal'),
+      ];
+      for (const target of cookieTargets) {
+        try {
+          if (fs.existsSync(target)) fs.rmSync(target, { force: true });
+        } catch {}
+      }
+      cleared.push(id);
+    }
+    return cleared;
+  }
+
+  async clearAllLocalCache() {
+    const cacheRoot = await this.getCacheRoot();
+    if (!fs.existsSync(cacheRoot)) return { cleared: 0 };
+    let cleared = 0;
+    for (const entry of fs.readdirSync(cacheRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      if (this.running.has(entry.name)) continue;
+      try {
+        fs.rmSync(path.join(cacheRoot, entry.name), { recursive: true, force: true });
+        cleared++;
+      } catch {}
+    }
+    return { cleared };
+  }
+
+  async autoCleanOldCache(days) {
+    if (!days || days < 1) return { cleared: 0 };
+    const cacheRoot = await this.getCacheRoot();
+    if (!fs.existsSync(cacheRoot)) return { cleared: 0 };
+    const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+    let cleared = 0;
+    for (const entry of fs.readdirSync(cacheRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      if (this.running.has(entry.name)) continue;
+      const full = path.join(cacheRoot, entry.name);
+      try {
+        const st = fs.statSync(full);
+        if (st.mtimeMs < cutoff) {
+          fs.rmSync(full, { recursive: true, force: true });
+          cleared++;
+        }
+      } catch {}
+    }
+    return { cleared };
   }
 
   _applyPreferencesPatch(userDataDir, patch) {
@@ -893,18 +966,30 @@ class HostBrowserManager {
 
   // ---- Browser Lifecycle ----
 
-  async openBrowser(id, extraArgs = []) {
-    if (this.running.has(id)) {
-      const r = this.running.get(id);
-      return { id: r.id, seq: r.seq, pid: r.pid, ws: r.ws, http: r.http, driver: '' };
-    }
-    if (this.openingIds.has(id)) {
-      throw new Error('该窗口正在打开中');
-    }
+  _openResult({ id, seq, pid, ws, http, coreVersion, driver }) {
+    return { id, seq, pid, ws, http, coreVersion, driver };
+  }
 
-    this.openingIds.add(id);
+  async openBrowser(id, extraArgs = []) {
+    const closing = this.closing.get(id);
+    if (closing) await closing;
+    const opening = this.opening.get(id);
+    if (opening) return opening;
+    const running = this.running.get(id);
+    if (running) return this._openResult(running);
     this.stopRequestedIds.delete(id);
 
+    const task = this._openBrowser(id, extraArgs).finally(() => {
+      this.opening.delete(id);
+      this.stopRequestedIds.delete(id);
+    });
+    this.opening.set(id, task);
+    return task;
+  }
+
+  async _openBrowser(id, extraArgs) {
+    let bridgeKey;
+    let child;
     try {
       const chromeExe = await this.findChromeExecutable();
       if (!chromeExe) {
@@ -964,25 +1049,19 @@ class HostBrowserManager {
         throw new Error('已取消打开');
       }
 
-      // Proxy GeoIP check (delegated to Docker Rust backend /checkagent)
+      // Proxy GeoIP check directly on Windows host (so 127.0.0.1:7890 / Clash / LAN proxies match Chromium's network!)
       let geoResult = null;
       const hasProxy = proxyCfg.proxyType && proxyCfg.proxyType !== 'noproxy' && proxyCfg.host && proxyCfg.port > 0;
       if (hasProxy) {
         await this._notifyOpening(id, '正在检测代理连通性与 IP 归属地...', 'info');
         try {
-          geoResult = await backendRequest(
-            this.backendUrl,
-            '/checkagent',
-            'POST',
-            {
-              proxyType: proxyCfg.proxyType,
-              host: proxyCfg.host,
-              port: proxyCfg.port,
-              proxyUserName: proxyCfg.username,
-              proxyPassword: proxyCfg.password,
-            },
-            20000
-          );
+          geoResult = await this.checkProxyHost({
+            proxyType: proxyCfg.proxyType,
+            host: proxyCfg.host,
+            port: proxyCfg.port,
+            proxyUserName: proxyCfg.username,
+            proxyPassword: proxyCfg.password,
+          });
           if (profile.stopWhileIpChange && profile.lastIp && geoResult.ip && profile.lastIp !== geoResult.ip) {
             throw new Error(`IP 已发生变化 (${profile.lastIp} -> ${geoResult.ip})，已按配置禁止打开`);
           }
@@ -1014,43 +1093,89 @@ class HostBrowserManager {
       }
 
       // Acquire local loopback auth bridge if proxy requires auth / SSH
-      const { proxyServer, bridgeKey } = await this.proxyPool.acquire(id, proxyCfg);
+      const proxyBridge = await this.proxyPool.acquire(id, proxyCfg);
+      bridgeKey = proxyBridge.bridgeKey;
       const debugPort = await pickFreePort();
 
       // Call Docker Rust backend to build 1:1 C++ fingerprint-chromium CLI args & Preferences patch!
       await this._notifyOpening(id, '正在生成 C++ 引擎级指纹参数...', 'info');
-      let buildRes;
+      const buildRes = await this._api('/browser/build-args', 'POST', {
+        id,
+        userDataDir,
+        debugPort,
+        proxyServer: proxyBridge.proxyServer,
+        geo: geoResult,
+        extraArgs,
+      });
+
+      // 1:1 BitBrowser: Check & sync team extensions + AutoFill helper + global bookmarks
       try {
-        buildRes = await this._api('/browser/build-args', 'POST', {
-          id,
-          userDataDir,
-          debugPort,
-          proxyServer,
-          geo: geoResult,
-          extraArgs,
-        });
-      } catch (err) {
-        this.proxyPool.release(id, bridgeKey);
-        throw err;
+        await this._notifyOpening(id, '检查并同步扩展中...', 'info');
+        const extResult = await this._prepareExtensionsForProfile(profile);
+        const extPaths = [...extResult.paths];
+
+        // Load extended settings for global autofill & bookmarks
+        let extCfg = null;
+        try {
+          extCfg = await this._api('/configs/extended', 'GET');
+        } catch {}
+
+        // Pre-launch cookie / history cleanup policies
+        const fpObj = profile.browserFingerPrint || {};
+        if (fpObj.clearCookiesBeforeLaunch) {
+          await this.clearCookies([id]).catch(() => {});
+        }
+        if (fpObj.clearHistoriesBeforeLaunch) {
+          const histFile = path.join(userDataDir, 'Default', 'History');
+          try { if (fs.existsSync(histFile)) fs.rmSync(histFile, { force: true }); } catch {}
+        }
+
+        // Built-in AutoFill Helper Extension if profile or global credentials configured
+        const autoFillDir = this._prepareAutoFillExtension(profile, extCfg?.autoFillCredentials || []);
+        if (autoFillDir) {
+          extPaths.push(autoFillDir);
+        }
+
+        // Global Chrome Bookmarks injection (merge or replace)
+        if (extCfg && Array.isArray(extCfg.bookmarks) && extCfg.bookmarks.length > 0) {
+          this._injectBookmarks(userDataDir, extCfg.bookmarks, extCfg.bookmarksMode || 'merge');
+        }
+
+        if (extPaths.length > 0) {
+          const argsArr = buildRes.args || [];
+          const existIdx = argsArr.findIndex((a) => String(a).trim().startsWith('--load-extension='));
+          let merged = extPaths.join(',');
+          if (existIdx >= 0) {
+            const existing = String(argsArr[existIdx]).replace('--load-extension=', '').trim();
+            argsArr.splice(existIdx, 1);
+            if (existing) merged = `${merged},${existing}`;
+          }
+          argsArr.push(`--load-extension=${merged}`);
+          buildRes.args = argsArr;
+        }
+        if (extResult.pinIds.length > 0 || extResult.unpinIds.length > 0) {
+          buildRes.preferencesPatch = buildRes.preferencesPatch || {};
+          buildRes.preferencesPatch.extensions = buildRes.preferencesPatch.extensions || {};
+          if (extResult.pinIds.length > 0) {
+            buildRes.preferencesPatch.extensions.pinned_extensions = extResult.pinIds;
+          }
+        }
+      } catch {
+        // Non-fatal if extension fetch temporarily fails
       }
 
       this._applyPreferencesPatch(userDataDir, buildRes.preferencesPatch);
 
       await this._notifyOpening(id, '正在启动 Chromium 148 窗口...', 'info');
-      const child = spawn(chromeExe, buildRes.args, {
+      if (this.stopRequestedIds.has(id)) throw new Error('已取消打开');
+      child = spawn(chromeExe, buildRes.args, {
         detached: false,
         windowsHide: false,
         stdio: 'ignore',
       });
 
-      let endpoints;
-      try {
-        endpoints = await waitForCdp(debugPort, 25000);
-      } catch (err) {
-        try { child.kill(); } catch {}
-        this.proxyPool.release(id, bridgeKey);
-        throw err;
-      }
+      const startupError = new Promise((_, reject) => child.once('error', reject));
+      const endpoints = await Promise.race([waitForCdp(debugPort), startupError]);
 
       if (buildRes.geolocation) {
         await cdpSetGeolocation(
@@ -1061,6 +1186,9 @@ class HostBrowserManager {
         );
       }
 
+      if (this.stopRequestedIds.has(id)) throw new Error('已取消打开');
+      if (child.exitCode !== null || child.signalCode !== null) throw new Error('Chromium 已退出');
+      const driver = path.join(path.dirname(chromeExe), 'chromedriver.exe');
       const info = {
         id,
         seq: profile.seq,
@@ -1068,39 +1196,36 @@ class HostBrowserManager {
         debugPort,
         ws: endpoints.wsEndpoint,
         http: endpoints.httpEndpoint,
+        coreVersion: endpoints.coreVersion || this._extractVersionFromPath(chromeExe).split('.')[0],
+        driver: fs.existsSync(driver) ? driver : '',
         proc: child,
         bridgeKey,
       };
       this.running.set(id, info);
 
-      await this._api('/browser/event/opened', 'POST', {
-        id,
-        seq: info.seq,
-        pid: info.pid,
-        ws: info.ws,
-        http: info.http,
-      }).catch(() => {});
-
-      child.on('exit', () => {
-        if (this.running.has(id)) {
-          const r = this.running.get(id);
+      const registered = this._api('/browser/event/opened', 'POST', this._openResult(info));
+      child.once('exit', async () => {
+        if (this.running.get(id) === info && !this.closing.has(id)) {
           this.running.delete(id);
-          this.proxyPool.release(id, r.bridgeKey);
+          this.proxyPool.release(id, info.bridgeKey);
+          await registered.catch(() => {});
           this._api('/browser/event/closed', 'POST', {
             id,
-            seq: r.seq,
+            seq: info.seq,
+            pid: info.pid,
             bounds: null,
           }).catch(() => {});
         }
       });
-
-      return { id, seq: info.seq, pid: info.pid, ws: info.ws, http: info.http, driver: '' };
+      await registered;
+      if (this.running.get(id) !== info) throw new Error('Chromium 已退出');
+      return this._openResult(info);
     } catch (err) {
+      if (this.running.get(id)?.proc === child) this.running.delete(id);
+      if (child && child.exitCode === null) child.kill();
+      this.proxyPool.release(id, bridgeKey);
       await this._notifyOpening(id, String(err.message || err), 'error');
       throw err;
-    } finally {
-      this.openingIds.delete(id);
-      this.stopRequestedIds.delete(id);
     }
   }
 
@@ -1121,11 +1246,24 @@ class HostBrowserManager {
   }
 
   stopOpeningBrowser(id) {
-    this.stopRequestedIds.add(id);
+    if (this.opening.has(id)) this.stopRequestedIds.add(id);
     return {};
   }
 
   async closeBrowser(id) {
+    const closing = this.closing.get(id);
+    if (closing) return closing;
+    const opening = this.opening.get(id);
+    if (opening) this.stopOpeningBrowser(id);
+    const task = (async () => {
+      if (opening) await opening.catch(() => {});
+      return this._closeBrowser(id);
+    })().finally(() => this.closing.delete(id));
+    this.closing.set(id, task);
+    return task;
+  }
+
+  async _closeBrowser(id) {
     const info = this.running.get(id);
     if (!info) return {};
 
@@ -1135,32 +1273,41 @@ class HostBrowserManager {
       bounds = { profileId: id, ...b };
     } catch {}
 
-    // Remove early so exit listener doesn't duplicate the closed event without bounds
-    this.running.delete(id);
-
     await cdpSend(info.ws, 'Browser.close', {}).catch(() => {});
 
-    // Wait up to 3s for graceful exit, fallback taskkill
+    const isRunning = () => info.proc.exitCode === null && info.proc.signalCode === null;
     const deadline = Date.now() + 3000;
-    while (Date.now() < deadline && info.proc && info.proc.exitCode === null) {
+    while (Date.now() < deadline && isRunning()) {
       await new Promise((r) => setTimeout(r, 100));
     }
-    if (info.proc && info.proc.exitCode === null && info.pid) {
-      spawn('taskkill', ['/PID', String(info.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    if (isRunning()) {
+      await new Promise((resolve, reject) => {
+        const killer = spawn('taskkill', ['/PID', String(info.pid), '/T', '/F'], {
+          windowsHide: true,
+          stdio: 'ignore',
+        });
+        killer.once('error', reject);
+        killer.once('exit', (code) => {
+          if (code === 0 || !isRunning()) resolve();
+          else reject(new Error('无法关闭 Chromium 进程'));
+        });
+      });
     }
 
+    this.running.delete(id);
     this.proxyPool.release(id, info.bridgeKey);
     await this._api('/browser/event/closed', 'POST', {
       id,
       seq: info.seq,
+      pid: info.pid,
       bounds,
-    }).catch(() => {});
+    });
 
     return {};
   }
 
   async closeAllBrowsers() {
-    const ids = Array.from(this.running.keys());
+    const ids = new Set([...this.running.keys(), ...this.opening.keys()]);
     for (const id of ids) {
       await this.closeBrowser(id);
     }
@@ -1258,6 +1405,1226 @@ class HostBrowserManager {
       await cdpSetWindowBounds(b.ws, b.http, left, top, width, height).catch(() => {});
     }
     return { arranged: opened.length };
+  }
+
+  // ==================== Extensions Engine (1:1 BitBrowser) ====================
+
+  _getExtensionsRoot() {
+    const dir = path.join(this.userDataDir, 'Extensions');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  _resolveManifestLocalized(extDir, rawVal, defaultLocale) {
+    if (!rawVal || typeof rawVal !== 'string') return '';
+    const m = rawVal.match(/^__MSG_(.+)__$/);
+    if (!m) return rawVal;
+    const key = m[1];
+    const locales = ['zh_CN', defaultLocale || 'en', 'en', 'en_US'].filter(Boolean);
+    for (const loc of locales) {
+      const fp = path.join(extDir, '_locales', loc, 'messages.json');
+      if (fs.existsSync(fp)) {
+        try {
+          const msgs = JSON.parse(fs.readFileSync(fp, 'utf8'));
+          const entry = msgs[key] || msgs[key.toLowerCase()];
+          if (entry && entry.message) return String(entry.message);
+        } catch {}
+      }
+    }
+    return rawVal;
+  }
+
+  _readManifestMeta(extDir) {
+    const manifestPath = path.join(extDir, 'manifest.json');
+    if (!fs.existsSync(manifestPath)) {
+      throw new Error('目录中不存在manifest.json文件，请重新选择');
+    }
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const defLoc = manifest.default_locale || 'en';
+    const name = this._resolveManifestLocalized(extDir, manifest.name || path.basename(extDir), defLoc);
+    const version = String(manifest.version || '1.0.0');
+    const description = this._resolveManifestLocalized(extDir, manifest.description || '', defLoc);
+    let iconData = '';
+    const icons = manifest.icons || {};
+    const iconSizes = Object.keys(icons).map(Number).filter((n) => !Number.isNaN(n)).sort((a, b) => b - a);
+    const chosen = iconSizes.find((s) => s <= 128) || iconSizes[0];
+    if (chosen && icons[String(chosen)]) {
+      const iconPath = path.join(extDir, icons[String(chosen)]);
+      if (fs.existsSync(iconPath)) {
+        try {
+          const buf = fs.readFileSync(iconPath);
+          if (buf.length <= 200 * 1024) {
+            const ext = path.extname(iconPath).toLowerCase();
+            const mime = ext === '.svg' ? 'image/svg+xml' : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'image/png';
+            iconData = `data:${mime};base64,${buf.toString('base64')}`;
+          }
+        } catch {}
+      }
+    }
+    return { name, version, description, iconData };
+  }
+
+  async _zipDirToBase64(dirPath) {
+    const tmpZip = path.join(os.tmpdir(), `fb_ext_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.zip`);
+    try {
+      await new Promise((resolve, reject) => {
+        const ps = spawn(
+          'powershell',
+          [
+            '-NoProfile',
+            '-Command',
+            `Compress-Archive -Path '${path.join(dirPath, '*').replace(/'/g, "''")}' -DestinationPath '${tmpZip.replace(/'/g, "''")}' -Force`,
+          ],
+          { windowsHide: true }
+        );
+        ps.on('exit', (c) => (c === 0 ? resolve() : reject(new Error(`压缩扩展失败 code=${c}`))));
+        ps.on('error', reject);
+      });
+      const buf = fs.readFileSync(tmpZip);
+      if (buf.length > 24 * 1024 * 1024) {
+        return ''; // Too large for DB sync; fall back to localPath
+      }
+      return buf.toString('base64');
+    } finally {
+      try { if (fs.existsSync(tmpZip)) fs.unlinkSync(tmpZip); } catch {}
+    }
+  }
+
+  async _extractZipBufferToDir(zipBuf, destDir) {
+    const tmpZip = path.join(os.tmpdir(), `fb_unzip_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.zip`);
+    fs.writeFileSync(tmpZip, zipBuf);
+    fs.mkdirSync(destDir, { recursive: true });
+    try {
+      await new Promise((resolve, reject) => {
+        const ps = spawn(
+          'powershell',
+          [
+            '-NoProfile',
+            '-Command',
+            `Expand-Archive -Path '${tmpZip.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`,
+          ],
+          { windowsHide: true }
+        );
+        ps.on('exit', (c) => (c === 0 ? resolve() : reject(new Error(`解压扩展失败 code=${c}`))));
+        ps.on('error', reject);
+      });
+    } finally {
+      try { if (fs.existsSync(tmpZip)) fs.unlinkSync(tmpZip); } catch {}
+    }
+  }
+
+  async inspectLocalExtensionDir(dirPath) {
+    if (!dirPath || !fs.existsSync(dirPath)) {
+      throw new Error('请选择有效的扩展目录文件夹');
+    }
+    const meta = this._readManifestMeta(dirPath);
+    const packageBase64 = await this._zipDirToBase64(dirPath).catch(() => '');
+    return {
+      ...meta,
+      sourceType: 'local',
+      localPath: dirPath,
+      chromeExtId: '',
+      packageBase64,
+    };
+  }
+
+  _stripCrxHeader(buf) {
+    if (buf.length < 16 || buf.subarray(0, 4).toString('ascii') !== 'Cr24') {
+      throw new Error('Invalid CRX header (not Cr24)');
+    }
+    const ver = buf.readUInt32LE(4);
+    if (ver === 2) {
+      const pubLen = buf.readUInt32LE(8);
+      const sigLen = buf.readUInt32LE(12);
+      return buf.subarray(16 + pubLen + sigLen);
+    }
+    if (ver === 3) {
+      const hdrLen = buf.readUInt32LE(8);
+      return buf.subarray(12 + hdrLen);
+    }
+    throw new Error(`Unsupported CRX version: ${ver}`);
+  }
+
+  async fetchChromeStoreExtension(storeUrl) {
+    const m = String(storeUrl || '').match(/([a-p]{32})/i);
+    if (!m) {
+      throw new Error('检测失败，请输入Chrome应用商店扩展程序详情页面对应的URL');
+    }
+    const chromeExtId = m[1].toLowerCase();
+    const crxUrl = `https://clients2.google.com/service/update2/crx?response=redirect&prodversion=148.0.7778.215&acceptformat=crx2,crx3&x=id%3D${chromeExtId}%26uc`;
+    const downloadBuf = (url, redirects = 0) =>
+      new Promise((resolve, reject) => {
+        if (redirects > 5) return reject(new Error('下载重定向过多'));
+        const lib = url.startsWith('https') ? https : http;
+        lib
+          .get(url, { timeout: 25000, headers: { 'User-Agent': 'Mozilla/5.0 Chrome/148.0.0.0' } }, (res) => {
+            if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+              res.resume();
+              return resolve(downloadBuf(res.headers.location, redirects + 1));
+            }
+            if (res.statusCode !== 200) {
+              res.resume();
+              return reject(new Error(`获取扩展失败 (HTTP ${res.statusCode})，请确保本地网络可访问 Chrome 应用商店`));
+            }
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => resolve(Buffer.concat(chunks)));
+            res.on('error', reject);
+          })
+          .on('error', (err) => reject(new Error(`检测失败，请确保本地网络开启了全局代理模式 (${err.message})`)));
+      });
+
+    const crxBuf = await downloadBuf(crxUrl);
+    const zipBuf = this._stripCrxHeader(crxBuf);
+    const destDir = path.join(this._getExtensionsRoot(), `store_${chromeExtId}`);
+    if (fs.existsSync(destDir)) fs.rmSync(destDir, { recursive: true, force: true });
+    await this._extractZipBufferToDir(zipBuf, destDir);
+    const meta = this._readManifestMeta(destDir);
+    return {
+      ...meta,
+      sourceType: 'store',
+      storeUrl: String(storeUrl).trim(),
+      chromeExtId,
+      localPath: destDir,
+      packageBase64: zipBuf.length <= 24 * 1024 * 1024 ? zipBuf.toString('base64') : '',
+    };
+  }
+
+  async _prepareExtensionsForProfile(profile) {
+    const list = await this._api('/extension/for-profile', 'POST', {
+      profileId: profile.id,
+      groupId: profile.groupId || '',
+    });
+    if (!Array.isArray(list) || list.length === 0) {
+      return { paths: [], pinIds: [], unpinIds: [] };
+    }
+    const extRoot = this._getExtensionsRoot();
+    const paths = [];
+    const pinIds = [];
+    const unpinIds = [];
+    for (const ext of list) {
+      let targetDir = '';
+      if (ext.localPath && fs.existsSync(path.join(ext.localPath, 'manifest.json'))) {
+        targetDir = ext.localPath;
+      } else {
+        const cachedDir = path.join(extRoot, ext.id);
+        if (fs.existsSync(path.join(cachedDir, 'manifest.json'))) {
+          targetDir = cachedDir;
+        } else if (ext.hasPackage) {
+          try {
+            const pkg = await this._api('/extension/package', 'POST', { id: ext.id });
+            if (pkg && pkg.packageBase64) {
+              const zipBuf = Buffer.from(pkg.packageBase64, 'base64');
+              await this._extractZipBufferToDir(zipBuf, cachedDir);
+              if (fs.existsSync(path.join(cachedDir, 'manifest.json'))) {
+                targetDir = cachedDir;
+              }
+            }
+          } catch {}
+        }
+      }
+      if (targetDir) {
+        paths.push(targetDir);
+        if (ext.chromeExtId) {
+          if (ext.pinMode === 1) pinIds.push(ext.chromeExtId);
+          if (ext.pinMode === 2) unpinIds.push(ext.chromeExtId);
+        }
+      }
+    }
+    return { paths, pinIds, unpinIds };
+  }
+
+  _prepareAutoFillExtension(profile, globalCreds = []) {
+    const rules = [];
+    if (profile.platform && profile.username) {
+      rules.push({
+        url: profile.platform,
+        username: profile.username,
+        password: profile.password || '',
+      });
+    }
+    for (const c of globalCreds || []) {
+      if (c && c.url && c.username) {
+        rules.push({ url: c.url, username: c.username, password: c.password || '' });
+      }
+    }
+    if (rules.length === 0) return '';
+    const extDir = path.join(this.userDataDir, 'AutoFillExt', profile.id);
+    fs.mkdirSync(extDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(extDir, 'manifest.json'),
+      JSON.stringify(
+        {
+          manifest_version: 3,
+          name: 'FingerBox AutoFill Helper',
+          version: '1.0.0',
+          content_scripts: [
+            {
+              matches: ['http://*/*', 'https://*/*'],
+              js: ['content.js'],
+              run_at: 'document_idle',
+            },
+          ],
+        },
+        null,
+        2
+      )
+    );
+    const contentJs = `
+      (function() {
+        const rules = ${JSON.stringify(rules)};
+        const href = location.href.toLowerCase();
+        const match = rules.find(r => {
+          try {
+            const u = new URL(r.url.startsWith('http') ? r.url : 'https://' + r.url);
+            return location.hostname.toLowerCase().includes(u.hostname.toLowerCase());
+          } catch {
+            return href.includes(String(r.url || '').toLowerCase());
+          }
+        });
+        if (!match) return;
+        const setVal = (el, val) => {
+          if (!el || el.value) return;
+          const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+          if (proto && proto.set) proto.set.call(el, val); else el.value = val;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+        const fill = () => {
+          const pwd = document.querySelector('input[type="password"]');
+          if (pwd && match.password) setVal(pwd, match.password);
+          const user = document.querySelector('input[type="email"], input[name*="user" i], input[name*="email" i], input[name*="login" i], input[type="text"]');
+          if (user && match.username) setVal(user, match.username);
+        };
+        fill();
+        setTimeout(fill, 1200);
+      })();
+    `;
+    fs.writeFileSync(path.join(extDir, 'content.js'), contentJs, 'utf8');
+    return extDir;
+  }
+
+  _injectBookmarks(userDataDir, bookmarks, mode = 'merge') {
+    try {
+      const defDir = path.join(userDataDir, 'Default');
+      fs.mkdirSync(defDir, { recursive: true });
+      const bmPath = path.join(defDir, 'Bookmarks');
+      let existing = {
+        roots: {
+          bookmark_bar: { children: [], name: 'Bookmarks bar', type: 'folder' },
+          other: { children: [], name: 'Other bookmarks', type: 'folder' },
+          synced: { children: [], name: 'Mobile bookmarks', type: 'folder' },
+        },
+        version: 1,
+      };
+      if (mode === 'merge' && fs.existsSync(bmPath)) {
+        try {
+          existing = JSON.parse(fs.readFileSync(bmPath, 'utf8'));
+        } catch {}
+      }
+      if (!existing.roots) existing.roots = {};
+      if (!existing.roots.bookmark_bar) {
+        existing.roots.bookmark_bar = { children: [], name: 'Bookmarks bar', type: 'folder' };
+      }
+      const bar = existing.roots.bookmark_bar.children || [];
+      const seen = new Set(bar.map((c) => c.url));
+      let nextId = bar.length + 10;
+      for (const bm of bookmarks) {
+        if (!bm.url || seen.has(bm.url)) continue;
+        bar.push({
+          id: String(nextId++),
+          name: bm.title || bm.url,
+          type: 'url',
+          url: bm.url,
+        });
+        seen.add(bm.url);
+      }
+      existing.roots.bookmark_bar.children = bar;
+      fs.writeFileSync(bmPath, JSON.stringify(existing, null, 2), 'utf8');
+    } catch {}
+  }
+
+  // ==================== 1-to-N Window Synchronizer Engine (1:1 BitBrowser) ====================
+
+  getOpenedWindows() {
+    return Array.from(this.running.values()).map((r) => ({
+      id: r.id,
+      seq: r.seq,
+      pid: r.pid,
+      http: r.http,
+      ws: r.ws,
+    }));
+  }
+
+  getSyncStatus() {
+    return {
+      active: this.syncState.active,
+      paused: this.syncState.paused,
+      masterId: this.syncState.masterId,
+      followerIds: [...this.syncState.followerIds],
+      clickDelayMin: this.syncState.clickDelayMin,
+      clickDelayMax: this.syncState.clickDelayMax,
+      typingDelayMs: this.syncState.typingDelayMs,
+    };
+  }
+
+  async _cdpEvalOnBrowser(browserId, expression) {
+    const info = this.running.get(browserId);
+    if (!info) return null;
+    const page = await cdpGetFirstPage(info.http).catch(() => null);
+    if (!page || !page.webSocketDebuggerUrl) return null;
+    return cdpSend(page.webSocketDebuggerUrl, 'Runtime.evaluate', {
+      expression,
+      awaitPromise: false,
+      returnByValue: true,
+    }).catch(() => null);
+  }
+
+  async _cdpDispatchMouse(browserId, type, x, y, button = 'left', clickCount = 1) {
+    const info = this.running.get(browserId);
+    if (!info) return;
+    const page = await cdpGetFirstPage(info.http).catch(() => null);
+    if (!page || !page.webSocketDebuggerUrl) return;
+    await cdpSend(page.webSocketDebuggerUrl, 'Input.dispatchMouseEvent', {
+      type,
+      x: Math.round(x),
+      y: Math.round(y),
+      button,
+      clickCount,
+    }).catch(() => {});
+  }
+
+  async startSync({ masterId, followerIds, clickDelayMin = 0, clickDelayMax = 150, typingDelayMs = 60, autoArrange = false }) {
+    if (!masterId || !this.running.has(masterId)) {
+      throw new Error('请先选择已打开的主控窗口');
+    }
+    const validFollowers = (followerIds || []).filter((id) => id !== masterId && this.running.has(id));
+    if (validFollowers.length === 0) {
+      throw new Error('请至少选择 2 个已打开窗口进行同步');
+    }
+    this.stopSync();
+
+    this.syncState = {
+      active: true,
+      paused: false,
+      masterId,
+      followerIds: validFollowers,
+      clickDelayMin: Math.max(0, Number(clickDelayMin) || 0),
+      clickDelayMax: Math.max(0, Number(clickDelayMax) || 0),
+      typingDelayMs: Math.max(0, Number(typingDelayMs) || 60),
+      masterWs: null,
+      pollTimer: null,
+      lastMasterUrl: '',
+    };
+
+    if (autoArrange) {
+      const seqs = [masterId, ...validFollowers]
+        .map((id) => this.running.get(id)?.seq)
+        .filter(Boolean);
+      await this.arrangeFlexable(seqs, 'asc').catch(() => {});
+    }
+
+    // Install lightweight event capture hook inside Master window & poll event queue every 120ms
+    const installHook = async () => {
+      await this._cdpEvalOnBrowser(
+        masterId,
+        `(() => {
+          if (window.__fbSyncHooked) return true;
+          window.__fbSyncHooked = true;
+          window.__fbSyncQ = [];
+          document.addEventListener('click', (e) => {
+            window.__fbSyncQ.push({ t: 'click', x: e.clientX, y: e.clientY });
+          }, true);
+          document.addEventListener('wheel', (e) => {
+            window.__fbSyncQ.push({ t: 'wheel', dx: e.deltaX, dy: e.deltaY });
+          }, { capture: true, passive: true });
+          document.addEventListener('input', (e) => {
+            const el = e.target;
+            if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
+              window.__fbSyncQ.push({ t: 'input', val: el.value, name: el.name || '', id: el.id || '', type: el.type || '' });
+            }
+          }, true);
+          return true;
+        })()`
+      );
+    };
+    await installHook();
+
+    this.syncState.pollTimer = setInterval(async () => {
+      if (!this.syncState.active || this.syncState.paused) return;
+      if (!this.running.has(this.syncState.masterId)) {
+        this.stopSync();
+        return;
+      }
+      try {
+        await installHook();
+        const res = await this._cdpEvalOnBrowser(
+          this.syncState.masterId,
+          `(() => { const q = window.__fbSyncQ || []; window.__fbSyncQ = []; return { url: location.href, events: q }; })()`
+        );
+        const val = res && res.result && res.result.value;
+        if (!val) return;
+        const events = Array.isArray(val.events) ? val.events : [];
+        if (events.length === 0) return;
+
+        for (const fid of this.syncState.followerIds) {
+          if (!this.running.has(fid)) continue;
+          const minD = this.syncState.clickDelayMin;
+          const maxD = Math.max(minD, this.syncState.clickDelayMax);
+          const delay = maxD > 0 ? minD + Math.floor(Math.random() * (maxD - minD + 1)) : 0;
+          setTimeout(async () => {
+            for (const ev of events) {
+              if (ev.t === 'click') {
+                await this._cdpDispatchMouse(fid, 'mousePressed', ev.x, ev.y, 'left', 1);
+                await this._cdpDispatchMouse(fid, 'mouseReleased', ev.x, ev.y, 'left', 1);
+              } else if (ev.t === 'wheel') {
+                await this._cdpEvalOnBrowser(fid, `window.scrollBy(${Number(ev.dx) || 0}, ${Number(ev.dy) || 0})`);
+              } else if (ev.t === 'input') {
+                await this._cdpEvalOnBrowser(
+                  fid,
+                  `(() => {
+                    let el = document.activeElement;
+                    if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) {
+                      el = ${ev.id ? `document.getElementById(${JSON.stringify(ev.id)})` : 'null'} ||
+                           ${ev.name ? `document.querySelector('[name=' + JSON.stringify(${JSON.stringify(ev.name)}) + ']')` : 'null'} ||
+                           document.querySelector('input:not([type=hidden]),textarea');
+                    }
+                    if (el) {
+                      el.value = ${JSON.stringify(ev.val || '')};
+                      el.dispatchEvent(new Event('input', { bubbles: true }));
+                    }
+                  })()`
+                );
+              }
+            }
+          }, delay);
+        }
+      } catch {}
+    }, 120);
+
+    return this.getSyncStatus();
+  }
+
+  stopSync() {
+    if (this.syncState.pollTimer) {
+      clearInterval(this.syncState.pollTimer);
+      this.syncState.pollTimer = null;
+    }
+    this.syncState.active = false;
+    this.syncState.paused = false;
+    return this.getSyncStatus();
+  }
+
+  togglePauseSync(paused) {
+    if (this.syncState.active) {
+      this.syncState.paused = Boolean(paused);
+    }
+    return this.getSyncStatus();
+  }
+
+  async syncInputText({ mode = 'unified', text = '', lines = [], clearBefore = false }) {
+    const targets = this.syncState.active
+      ? [this.syncState.masterId, ...this.syncState.followerIds]
+      : Array.from(this.running.keys());
+    if (targets.length === 0) throw new Error('没有已打开的窗口');
+
+    let count = 0;
+    for (let i = 0; i < targets.length; i++) {
+      const id = targets[i];
+      if (!this.running.has(id)) continue;
+      let val = text;
+      if (mode === 'diff' && Array.isArray(lines) && lines.length > 0) {
+        val = lines[i % lines.length];
+      }
+      await this._cdpEvalOnBrowser(
+        id,
+        `(() => {
+          const el = (document.activeElement && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA' || document.activeElement.isContentEditable))
+            ? document.activeElement
+            : document.querySelector('input:not([type=hidden]),textarea');
+          if (!el) return false;
+          el.focus();
+          const nextVal = ${clearBefore ? '""' : '(el.value || "")'} + ${JSON.stringify(val)};
+          if ('value' in el) {
+            el.value = nextVal;
+          } else {
+            el.textContent = nextVal;
+          }
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          return true;
+        })()`
+      );
+      count++;
+    }
+    return { count };
+  }
+
+  async syncTabsAction({ action, urls = [], openFirstInCurrent = false }) {
+    const targets = this.syncState.active
+      ? [this.syncState.masterId, ...this.syncState.followerIds]
+      : Array.from(this.running.keys());
+    if (targets.length === 0) throw new Error('没有已打开的窗口');
+
+    if (action === 'sync_from_master') {
+      const masterId = this.syncState.masterId || targets[0];
+      const mInfo = this.running.get(masterId);
+      const mPage = mInfo ? await cdpGetFirstPage(mInfo.http).catch(() => null) : null;
+      const masterUrl = mPage && mPage.url ? mPage.url : '';
+      if (!masterUrl) throw new Error('未能获取主控窗口当前网址');
+      for (const fid of targets) {
+        if (fid === masterId) continue;
+        const fInfo = this.running.get(fid);
+        const fPage = fInfo ? await cdpGetFirstPage(fInfo.http).catch(() => null) : null;
+        if (fPage && fPage.webSocketDebuggerUrl) {
+          await cdpSend(fPage.webSocketDebuggerUrl, 'Page.navigate', { url: masterUrl }).catch(() => {});
+        }
+      }
+      return { syncedUrl: masterUrl };
+    }
+
+    if (action === 'open_urls') {
+      const cleanUrls = (urls || [])
+        .map((u) => String(u).trim())
+        .filter(Boolean)
+        .map((u) => (u.startsWith('http://') || u.startsWith('https://') ? u : `https://${u}`));
+      if (!cleanUrls.length) throw new Error('请先输入 URL');
+      for (const tid of targets) {
+        const info = this.running.get(tid);
+        if (!info) continue;
+        for (let i = 0; i < cleanUrls.length; i++) {
+          const u = cleanUrls[i];
+          if (i === 0 && openFirstInCurrent) {
+            const p = await cdpGetFirstPage(info.http).catch(() => null);
+            if (p && p.webSocketDebuggerUrl) {
+              await cdpSend(p.webSocketDebuggerUrl, 'Page.navigate', { url: u }).catch(() => {});
+            }
+          } else {
+            await cdpSend(info.ws, 'Target.createTarget', { url: u }).catch(() => {});
+          }
+        }
+      }
+      return { opened: cleanUrls.length };
+    }
+
+    if (action === 'close_others' || action === 'close_blank') {
+      for (const tid of targets) {
+        const info = this.running.get(tid);
+        if (!info) continue;
+        const listRes = await new Promise((resolve) => {
+          http
+            .get(`${info.http}/json/list`, (res) => {
+              const chunks = [];
+              res.on('data', (c) => chunks.push(c));
+              res.on('end', () => {
+                try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { resolve([]); }
+              });
+            })
+            .on('error', () => resolve([]));
+        });
+        const pages = (listRes || []).filter((t) => t.type === 'page');
+        for (let i = 0; i < pages.length; i++) {
+          const p = pages[i];
+          const shouldClose =
+            (action === 'close_others' && i > 0) ||
+            (action === 'close_blank' && (p.url === 'about:blank' || p.url === 'chrome://newtab/'));
+          if (shouldClose && pages.length > 1) {
+            await cdpSend(info.ws, 'Target.closeTarget', { targetId: p.id }).catch(() => {});
+          }
+        }
+      }
+      return { ok: true };
+    }
+
+    if (action === 'activate_all') {
+      for (const tid of targets) {
+        await this.bringToFront(tid).catch(() => {});
+      }
+      return { ok: true };
+    }
+
+    return { ok: true };
+  }
+
+  // ==================== Step 10: RPA Automation & Cookie Robot ====================
+
+  async runRpaTask(task) {
+    if (!task || !task.id) throw new Error('无效的 RPA 任务');
+    const browserIds = Array.isArray(task.browserIds) ? task.browserIds.filter(Boolean) : [];
+    if (!browserIds.length) throw new Error('该任务未绑定任何浏览器窗口');
+
+    this._rpaAbort = this._rpaAbort || new Set();
+    this._rpaAbort.delete(task.id);
+
+    const concurrency = Math.max(1, Math.min(10, Number(task.concurrency) || 2));
+    const timeoutSec = Math.max(10, Number(task.timeoutSec) || 120);
+    const steps = Array.isArray(task.steps) ? task.steps : [];
+
+    await this._api('/rpa/status', 'POST', { id: task.id, status: 'running', touch_run: true }).catch(() => {});
+
+    const logStep = (browserId, status, content) =>
+      this._api('/rpa/log/add', 'POST', {
+        taskId: task.id,
+        browserId: browserId || '',
+        browserSeq: 0,
+        status,
+        content,
+      }).catch(() => {});
+
+    const runOne = async (bid) => {
+      if (this._rpaAbort.has(task.id)) return;
+      const started = Date.now();
+      let openedByRpa = false;
+      try {
+        let info = this.running.get(bid);
+        if (!info) {
+          await logStep(bid, 'info', '正在启动浏览器窗口...');
+          info = await this.openBrowser(bid, []);
+          openedByRpa = true;
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+
+        const page = await cdpGetFirstPage(info.http);
+        if (!page || !page.webSocketDebuggerUrl) {
+          throw new Error('无法连接窗口 CDP 调试页面');
+        }
+        const ws = page.webSocketDebuggerUrl;
+
+        for (let idx = 0; idx < steps.length; idx++) {
+          if (this._rpaAbort.has(task.id)) {
+            await logStep(bid, 'stopped', '任务被手动停止');
+            break;
+          }
+          if ((Date.now() - started) / 1000 > timeoutSec) {
+            throw new Error(`执行超时 (${timeoutSec}s)`);
+          }
+          const st = steps[idx] || {};
+          const typ = String(st.type || 'open_url');
+          if (typ === 'open_url' || typ === 'url') {
+            const rawUrl = String(st.url || st.value || '').trim();
+            if (rawUrl) {
+              const targetUrl = rawUrl.startsWith('http://') || rawUrl.startsWith('https://') ? rawUrl : `https://${rawUrl}`;
+              await cdpSend(ws, 'Page.navigate', { url: targetUrl });
+              await logStep(bid, 'info', `步骤 ${idx + 1}: 访问 ${targetUrl}`);
+              const waitMs = Math.max(1000, Number(st.waitMs) || (task.taskType === 'cookie_robot' ? 3500 : 2000));
+              await new Promise((r) => setTimeout(r, waitMs));
+            }
+          } else if (typ === 'delay' || typ === 'wait') {
+            const ms = Math.max(200, Number(st.ms || st.value) || 2000);
+            await logStep(bid, 'info', `步骤 ${idx + 1}: 等待 ${ms}ms`);
+            await new Promise((r) => setTimeout(r, ms));
+          } else if (typ === 'scroll') {
+            const px = Number(st.pixels || st.value) || 600;
+            await cdpSend(ws, 'Runtime.evaluate', {
+              expression: `window.scrollBy({ top: ${px}, behavior: 'smooth' })`,
+            });
+            await logStep(bid, 'info', `步骤 ${idx + 1}: 滚动页面 ${px}px`);
+            await new Promise((r) => setTimeout(r, 800));
+          } else if (typ === 'click' && st.selector) {
+            const sel = JSON.stringify(String(st.selector));
+            await cdpSend(ws, 'Runtime.evaluate', {
+              expression: `(() => { const el = document.querySelector(${sel}); if (el) el.click(); return !!el; })()`,
+            });
+            await logStep(bid, 'info', `步骤 ${idx + 1}: 点击元素 ${st.selector}`);
+            await new Promise((r) => setTimeout(r, 600));
+          } else if (typ === 'input' && st.selector) {
+            const sel = JSON.stringify(String(st.selector));
+            const val = JSON.stringify(String(st.text || st.value || ''));
+            await cdpSend(ws, 'Runtime.evaluate', {
+              expression: `(() => { const el = document.querySelector(${sel}); if (el) { el.focus(); el.value = ${val}; el.dispatchEvent(new Event('input', { bubbles: true })); } return !!el; })()`,
+            });
+            await logStep(bid, 'info', `步骤 ${idx + 1}: 填写元素 ${st.selector}`);
+            await new Promise((r) => setTimeout(r, 500));
+          } else if (typ === 'eval' && st.script) {
+            await cdpSend(ws, 'Runtime.evaluate', { expression: String(st.script) });
+            await logStep(bid, 'info', `步骤 ${idx + 1}: 执行自定义脚本`);
+          }
+        }
+
+        if (!this._rpaAbort.has(task.id)) {
+          await logStep(bid, 'success', `执行完成 (耗时 ${((Date.now() - started) / 1000).toFixed(1)}s)`);
+        }
+      } catch (err) {
+        await logStep(bid, 'error', `执行失败: ${String(err.message || err)}`);
+      } finally {
+        if (openedByRpa && task.autoClose !== false) {
+          await this.closeBrowser(bid).catch(() => {});
+        }
+      }
+    };
+
+    // Run with bounded concurrency
+    const queue = [...browserIds];
+    const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+      while (queue.length > 0 && !this._rpaAbort.has(task.id)) {
+        const nextId = queue.shift();
+        if (nextId) await runOne(nextId);
+      }
+    });
+    await Promise.all(workers);
+
+    await this._api('/rpa/status', 'POST', { id: task.id, status: 'idle', touch_run: false }).catch(() => {});
+    return { taskId: task.id, total: browserIds.length };
+  }
+
+  stopRpaTask(taskId) {
+    this._rpaAbort = this._rpaAbort || new Set();
+    if (taskId) this._rpaAbort.add(taskId);
+    return { stopped: true };
+  }
+
+  // ==================== Step 10: Cross-Device Profile Cloud Sync ====================
+
+  async pushProfileSync(profileId) {
+    if (!profileId) throw new Error('缺少窗口 ID');
+    const cacheRoot = await this.getCacheRoot();
+    const defDir = path.join(cacheRoot, profileId, 'Default');
+    if (!fs.existsSync(defDir)) {
+      throw new Error('本地尚未产生该窗口的缓存数据');
+    }
+    const bundle = { files: {} };
+    const relPaths = [
+      'Bookmarks',
+      'Preferences',
+      'Cookies',
+      path.join('Network', 'Cookies'),
+    ];
+    for (const rel of relPaths) {
+      const full = path.join(defDir, rel);
+      if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+        try {
+          bundle.files[rel.replace(/\\/g, '/')] = fs.readFileSync(full).toString('base64');
+        } catch {}
+      }
+    }
+    const raw = Buffer.from(JSON.stringify(bundle), 'utf8').toString('base64');
+    return this._api('/sync/profile/push', 'POST', { profileId, dataBase64: raw });
+  }
+
+  async pullProfileSync(profileId) {
+    if (!profileId) throw new Error('缺少窗口 ID');
+    if (this.running.has(profileId)) {
+      throw new Error('请先关闭该窗口再从云端拉取同步数据');
+    }
+    const res = await this._api('/sync/profile/pull', 'POST', { profileId });
+    if (!res || !res.dataBase64) {
+      return { restored: 0 };
+    }
+    const parsed = JSON.parse(Buffer.from(res.dataBase64, 'base64').toString('utf8'));
+    const files = (parsed && parsed.files) || {};
+    const cacheRoot = await this.getCacheRoot();
+    const defDir = path.join(cacheRoot, profileId, 'Default');
+    fs.mkdirSync(defDir, { recursive: true });
+    let restored = 0;
+    for (const [rel, b64] of Object.entries(files)) {
+      const safeRel = rel.replace(/\.\./g, '');
+      const full = path.join(defDir, ...safeRel.split('/'));
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, Buffer.from(String(b64), 'base64'));
+      restored++;
+    }
+    return { restored, updatedTime: res.updatedTime || '' };
+  }
+
+  // ==================== Windows Host-Side Proxy & GeoIP Checker ====================
+
+  _countryToLang(cc) {
+    const map = {
+      CN: 'zh-CN', TW: 'zh-TW', HK: 'zh-HK', MO: 'zh-MO',
+      US: 'en-US', GB: 'en-GB', CA: 'en-CA', AU: 'en-AU', SG: 'en-SG',
+      JP: 'ja-JP', KR: 'ko-KR', DE: 'de-DE', FR: 'fr-FR', ES: 'es-ES',
+      IT: 'it-IT', RU: 'ru-RU', BR: 'pt-BR', PT: 'pt-PT', NL: 'nl-NL',
+      VN: 'vi-VN', TH: 'th-TH', ID: 'id-ID', MY: 'ms-MY', PH: 'en-PH',
+      IN: 'en-IN', TR: 'tr-TR', PL: 'pl-PL', UA: 'uk-UA',
+    };
+    return map[String(cc || '').toUpperCase()] || 'en-US';
+  }
+
+  _httpRequestOverSocket(socket, host, pathStr, useTls, timeoutMs = 10000) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (err, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { conn && conn.destroy(); } catch {}
+        try { socket && socket.destroy(); } catch {}
+        if (err) reject(err);
+        else resolve(val);
+      };
+      const timer = setTimeout(() => done(new Error('Proxy GeoIP request timeout')), timeoutMs);
+      const conn = useTls ? tls.connect({ socket, servername: host, rejectUnauthorized: false }) : socket;
+      const chunks = [];
+      conn.on('data', (c) => chunks.push(c));
+      conn.on('error', (e) => done(e));
+      conn.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        const sep = raw.indexOf('\r\n\r\n');
+        if (sep === -1) return done(new Error('Invalid HTTP response'));
+        let body = raw.slice(sep + 4);
+        const headers = raw.slice(0, sep).toLowerCase();
+        if (headers.includes('transfer-encoding: chunked')) {
+          let decoded = '';
+          let rest = body;
+          while (rest.length > 0) {
+            const lineEnd = rest.indexOf('\r\n');
+            if (lineEnd === -1) break;
+            const len = parseInt(rest.slice(0, lineEnd).trim(), 16);
+            if (!len || isNaN(len)) break;
+            decoded += rest.slice(lineEnd + 2, lineEnd + 2 + len);
+            rest = rest.slice(lineEnd + 2 + len + 2);
+          }
+          body = decoded;
+        }
+        try {
+          done(null, JSON.parse(body.trim()));
+        } catch (e) {
+          done(new Error('Invalid JSON body: ' + e.message));
+        }
+      });
+      const sendReq = () => {
+        conn.write(
+          `GET ${pathStr} HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: FingerBox/1.0\r\nAccept: application/json\r\nConnection: close\r\n\r\n`
+        );
+      };
+      if (useTls) conn.once('secureConnect', sendReq);
+      else sendReq();
+    });
+  }
+
+  _dialHttpConnectProxy(cfg, dstHost, dstPort, timeoutMs = 8000) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const sock = net.connect(Number(cfg.port), cfg.host.trim());
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { sock.destroy(); } catch {}
+        reject(err);
+      };
+      const timer = setTimeout(() => fail(new Error('HTTP proxy CONNECT timeout')), timeoutMs);
+      let buf = Buffer.alloc(0);
+      sock.on('error', fail);
+      sock.on('connect', () => {
+        const auth =
+          cfg.username || cfg.password
+            ? `Proxy-Authorization: Basic ${Buffer.from(`${cfg.username || ''}:${cfg.password || ''}`).toString('base64')}\r\n`
+            : '';
+        sock.write(`CONNECT ${dstHost}:${dstPort} HTTP/1.1\r\nHost: ${dstHost}:${dstPort}\r\n${auth}\r\n`);
+      });
+      const onData = (c) => {
+        buf = Buffer.concat([buf, c]);
+        const idx = buf.indexOf('\r\n\r\n');
+        if (idx === -1) return;
+        sock.removeListener('data', onData);
+        const head = buf.slice(0, idx).toString('latin1');
+        if (!/^HTTP\/1\.[01]\s+200\b/i.test(head)) {
+          return fail(new Error(`HTTP proxy CONNECT rejected: ${head.split('\r\n')[0]}`));
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolve(sock);
+      };
+      sock.on('data', onData);
+    });
+  }
+
+  _dialSocks5Proxy(cfg, dstHost, dstPort, timeoutMs = 8000) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const sock = net.connect(Number(cfg.port), cfg.host.trim());
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { sock.destroy(); } catch {}
+        reject(err);
+      };
+      const timer = setTimeout(() => fail(new Error('SOCKS5 handshake timeout')), timeoutMs);
+      const hasAuth = Boolean(cfg.username || cfg.password);
+      let stage = 'greeting';
+      let buf = Buffer.alloc(0);
+
+      const sendConnect = () => {
+        const hb = Buffer.from(dstHost, 'utf8');
+        const req = Buffer.alloc(7 + hb.length);
+        req[0] = 0x05;
+        req[1] = 0x01;
+        req[2] = 0x00;
+        req[3] = 0x03;
+        req[4] = hb.length;
+        hb.copy(req, 5);
+        req.writeUInt16BE(dstPort, 5 + hb.length);
+        sock.write(req);
+        stage = 'connect';
+      };
+
+      sock.on('error', fail);
+      sock.on('connect', () => {
+        sock.write(hasAuth ? Buffer.from([0x05, 0x02, 0x00, 0x02]) : Buffer.from([0x05, 0x01, 0x00]));
+      });
+      const onData = (c) => {
+        buf = Buffer.concat([buf, c]);
+        if (stage === 'greeting') {
+          if (buf.length < 2) return;
+          const ver = buf[0];
+          const method = buf[1];
+          buf = buf.slice(2);
+          if (ver !== 0x05) return fail(new Error('Invalid SOCKS5 version'));
+          if (method === 0x00) {
+            sendConnect();
+          } else if (method === 0x02) {
+            const ub = Buffer.from(cfg.username || '', 'utf8');
+            const pb = Buffer.from(cfg.password || '', 'utf8');
+            const authBuf = Buffer.concat([Buffer.from([0x01, ub.length]), ub, Buffer.from([pb.length]), pb]);
+            sock.write(authBuf);
+            stage = 'auth';
+          } else {
+            return fail(new Error(`SOCKS5 auth method rejected (${method})`));
+          }
+        }
+        if (stage === 'auth') {
+          if (buf.length < 2) return;
+          const status = buf[1];
+          buf = buf.slice(2);
+          if (status !== 0x00) return fail(new Error('SOCKS5 账号密码认证失败'));
+          sendConnect();
+        }
+        if (stage === 'connect') {
+          if (buf.length < 4) return;
+          if (buf[0] !== 0x05 || buf[1] !== 0x00) {
+            return fail(new Error(`SOCKS5 connect rejected (${buf[1]})`));
+          }
+          const atyp = buf[3];
+          let need = 4;
+          if (atyp === 1) need += 6;
+          else if (atyp === 3) {
+            if (buf.length < 5) return;
+            need += 1 + buf[4] + 2;
+          } else if (atyp === 4) need += 18;
+          if (buf.length < need) return;
+          sock.removeListener('data', onData);
+          settled = true;
+          clearTimeout(timer);
+          resolve(sock);
+        }
+      };
+      sock.on('data', onData);
+    });
+  }
+
+  async _fetchGeoJsonHost(cfg, provider) {
+    const ptype = String(cfg.proxyType || 'noproxy').toLowerCase();
+    const isDirect = !ptype || ptype === 'noproxy' || !cfg.host || !cfg.port;
+    const { host, port, path: reqPath, useTls } = provider;
+
+    if (isDirect) {
+      const sock = net.connect(port, host);
+      await new Promise((res, rej) => {
+        sock.once('connect', res);
+        sock.once('error', rej);
+      });
+      return this._httpRequestOverSocket(sock, host, reqPath, useTls, 9000);
+    }
+
+    if (ptype === 'socks5') {
+      const sock = await this._dialSocks5Proxy(cfg, host, port, 9000);
+      return this._httpRequestOverSocket(sock, host, reqPath, useTls, 9000);
+    }
+
+    // HTTP / HTTPS proxy: plain HTTP proxy request for port 80, CONNECT tunnel for port 443
+    if (!useTls) {
+      return new Promise((resolve, reject) => {
+        const headers = { Host: host, 'User-Agent': 'FingerBox/1.0', Accept: 'application/json' };
+        if (cfg.username || cfg.password) {
+          headers['Proxy-Authorization'] = `Basic ${Buffer.from(
+            `${cfg.username || ''}:${cfg.password || ''}`
+          ).toString('base64')}`;
+        }
+        const req = http.request(
+          {
+            host: cfg.host.trim(),
+            port: Number(cfg.port),
+            method: 'GET',
+            path: `http://${host}${reqPath}`,
+            headers,
+            timeout: 9000,
+          },
+          (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => {
+              try {
+                resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+              } catch (e) {
+                reject(e);
+              }
+            });
+          }
+        );
+        req.on('error', reject);
+        req.on('timeout', () => {
+          req.destroy();
+          reject(new Error('HTTP proxy timeout'));
+        });
+        req.end();
+      });
+    } else {
+      const sock = await this._dialHttpConnectProxy(cfg, host, port, 9000);
+      return this._httpRequestOverSocket(sock, host, reqPath, true, 9000);
+    }
+  }
+
+  async checkProxyHost(payload = {}) {
+    const cfg = {
+      proxyType: String(payload.proxyType || 'noproxy').toLowerCase(),
+      host: String(payload.host || '').trim(),
+      port: Number(payload.port || 0),
+      username: String(payload.proxyUserName || payload.username || ''),
+      password: String(payload.proxyPassword || payload.password || ''),
+    };
+    const start = Date.now();
+
+    let sshProc = null;
+    let effectiveCfg = cfg;
+    if (cfg.proxyType === 'ssh' && cfg.host && cfg.port > 0) {
+      const localPort = await pickFreePort();
+      const target = cfg.username ? `${cfg.username}@${cfg.host}` : cfg.host;
+      sshProc = spawn(
+        'ssh',
+        [
+          '-N', '-D', `127.0.0.1:${localPort}`,
+          '-p', String(cfg.port),
+          '-o', 'StrictHostKeyChecking=no',
+          '-o', 'BatchMode=yes',
+          target,
+        ],
+        { windowsHide: true, stdio: 'ignore' }
+      );
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => setTimeout(r, 150));
+        const ok = await new Promise((res) => {
+          const s = net.connect(localPort, '127.0.0.1', () => { s.destroy(); res(true); });
+          s.on('error', () => res(false));
+        });
+        if (ok) break;
+      }
+      effectiveCfg = { proxyType: 'socks5', host: '127.0.0.1', port: localPort, username: '', password: '' };
+    }
+
+    const providers = [
+      {
+        name: 'ip-api',
+        host: 'ip-api.com',
+        port: 80,
+        path: '/json/?fields=status,country,countryCode,city,lat,lon,timezone,query&lang=zh-CN',
+        useTls: false,
+        parse: (v) => {
+          if (v && v.status === 'success' && v.query) {
+            const cc = v.countryCode || 'US';
+            return {
+              ip: v.query,
+              countryName: v.country || cc,
+              countryCode: cc,
+              city: v.city || '',
+              timeZone: v.timezone || 'America/New_York',
+              latitude: Number(v.lat || 0),
+              longitude: Number(v.lon || 0),
+              languages: this._countryToLang(cc),
+              latencyMs: Date.now() - start,
+            };
+          }
+          return null;
+        },
+      },
+      {
+        name: 'ipwho.is',
+        host: 'ipwho.is',
+        port: 443,
+        path: '/',
+        useTls: true,
+        parse: (v) => {
+          if (v && v.success && v.ip) {
+            const cc = v.country_code || 'US';
+            return {
+              ip: v.ip,
+              countryName: v.country || cc,
+              countryCode: cc,
+              city: v.city || '',
+              timeZone: (v.timezone && v.timezone.id) || 'America/New_York',
+              latitude: Number(v.latitude || 0),
+              longitude: Number(v.longitude || 0),
+              languages: this._countryToLang(cc),
+              latencyMs: Date.now() - start,
+            };
+          }
+          return null;
+        },
+      },
+      {
+        name: 'ipinfo.io',
+        host: 'ipinfo.io',
+        port: 443,
+        path: '/json',
+        useTls: true,
+        parse: (v) => {
+          if (v && v.ip) {
+            const cc = v.country || 'US';
+            const [lat, lon] = String(v.loc || '0,0').split(',').map((n) => Number(n) || 0);
+            return {
+              ip: v.ip,
+              countryName: cc,
+              countryCode: cc,
+              city: v.city || '',
+              timeZone: v.timezone || 'America/New_York',
+              latitude: lat,
+              longitude: lon,
+              languages: this._countryToLang(cc),
+              latencyMs: Date.now() - start,
+            };
+          }
+          return null;
+        },
+      },
+    ];
+
+    let lastErr = '';
+    try {
+      for (const p of providers) {
+        try {
+          const json = await this._fetchGeoJsonHost(effectiveCfg, p);
+          const parsed = p.parse(json);
+          if (parsed) return parsed;
+        } catch (err) {
+          lastErr = String(err && err.message ? err.message : err);
+        }
+      }
+      throw new Error(`代理连接失败: ${lastErr || '所有 IP 检测节点均无法连接'}`);
+    } finally {
+      if (sshProc) {
+        try { sshProc.kill(); } catch {}
+      }
+    }
+  }
+
+  async checkProxyByIdHost(id) {
+    const proxiesPage = await this._api('/proxy/list', 'POST', { page: 0, pageSize: 500 });
+    const px = (proxiesPage && proxiesPage.list || []).find((p) => p.id === id);
+    if (!px) throw new Error('代理不存在');
+    try {
+      const geo = await this.checkProxyHost({
+        proxyType: px.proxyType,
+        host: px.host,
+        port: px.port,
+        proxyUserName: px.proxyUserName,
+        proxyPassword: px.proxyPassword,
+      });
+      return await this._api('/proxy/check-result', 'POST', { id, ok: true, geo });
+    } catch (err) {
+      await this._api('/proxy/check-result', 'POST', { id, ok: false, geo: null }).catch(() => {});
+      throw err;
+    }
   }
 }
 

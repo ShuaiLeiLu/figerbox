@@ -21,11 +21,22 @@ import {
   ChevronRight,
   ArrowUpDown,
   FolderOpen,
+  Cookie,
+  ChevronDown,
+  Star,
+  Tag,
 } from 'lucide-react';
 import { api } from '../api';
-import type { BrowserProfile, Group, ProfileShareItem, ProxyItem, UserAccount } from '../types';
+import type { BrowserProfile, Group, ProfileShareItem, ProxyItem, UserAccount, WindowTag } from '../types';
 import { ProfileModal } from '../components/ProfileModal';
 import { WindowArrangeModal } from '../components/WindowArrangeModal';
+import {
+  BatchConfigModal,
+  BatchCreateModal,
+  CloneWindowModal,
+  ImportExportModal,
+  TagManagerModal,
+} from '../components/BatchWindowModals';
 
 interface BrowserWindowsPageProps {
   currentUser: UserAccount;
@@ -36,6 +47,7 @@ interface BrowserWindowsPageProps {
   initialOwnerFilter?: string;
   refreshToken: number;
   openingMessages: Record<string, string>;
+  onOpenRecycle?: () => void;
   onStatsChange: () => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
@@ -49,6 +61,7 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
   initialOwnerFilter = '',
   refreshToken,
   openingMessages,
+  onOpenRecycle,
   onStatsChange,
   onNotify,
 }) => {
@@ -59,8 +72,16 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
   const [jumpPage, setJumpPage] = useState('1');
   const [loading, setLoading] = useState(false);
 
-  const [filterTab, setFilterTab] = useState<'all' | 'mine' | 'opened' | 'shared'>('all');
+  const [filterTab, setFilterTab] = useState<'all' | 'mine' | 'favorite' | 'opened' | 'shared'>('all');
   const [showGroupBar, setShowGroupBar] = useState(false);
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const [moreBatchOpen, setMoreBatchOpen] = useState(false);
+  const [batchCreateOpen, setBatchCreateOpen] = useState(false);
+  const [cloneTarget, setCloneTarget] = useState<BrowserProfile | null>(null);
+  const [batchConfigOpen, setBatchConfigOpen] = useState(false);
+  const [ioMode, setIoMode] = useState<'none' | 'import' | 'batchUpdate' | 'export' | 'exportCookies' | 'importCookies'>('none');
+  const [tagModalOpen, setTagModalOpen] = useState(false);
+  const [tags, setTags] = useState<WindowTag[]>([]);
   const [groupId, setGroupId] = useState(initialGroupFilter);
   const [ownerId, setOwnerId] = useState(initialOwnerFilter);
   const [keyword, setKeyword] = useState('');
@@ -232,15 +253,49 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
     }
   };
 
-  const handleBatchDelete = async (ids: string[]) => {
+  const handleBatchClearCookies = async (ids: string[]) => {
+    if (!ids.length) return onNotify('请选择窗口', 'info');
+    if (list.some((x) => ids.includes(x.id) && x.status === 1)) {
+      return onNotify('所选窗口中包含已打开的窗口，请先关闭窗口后再进行操作', 'error');
+    }
+    if (!window.confirm('清除浏览器Cookie会导致相关登录状态等全部失效。确定要清空吗？')) return;
+    try {
+      await api.clearBrowsersCookies(ids);
+      onNotify('清除窗口Cookie成功', 'success');
+    } catch (e: unknown) {
+      onNotify(String((e as Error).message || e), 'error');
+    }
+  };
+
+  const handleMoveToRecycle = async (ids: string[]) => {
+    if (!ids.length) return onNotify('请选择窗口', 'info');
+    if (list.some((x) => ids.includes(x.id) && x.status === 1)) {
+      return onNotify('所选窗口中包含已打开的窗口，请先关闭窗口后再进行操作', 'error');
+    }
+    if (!window.confirm(`确认删除选中的 ${ids.length} 个窗口吗？删除后可在窗口回收站中恢复！`)) return;
+    try {
+      await api.recycleBrowsers(ids);
+      setSelectedIds((prev) => prev.filter((x) => !ids.includes(x)));
+      onStatsChange();
+      await loadList();
+      onNotify('窗口回收成功', 'success');
+    } catch (e: unknown) {
+      onNotify(String((e as Error).message || e), 'error');
+    }
+  };
+
+  const handleBatchDeleteForever = async (ids: string[]) => {
     if (!ids.length) return onNotify('请先勾选要删除的窗口', 'info');
-    if (!window.confirm(`确定删除选中的 ${ids.length} 个浏览器窗口及其本地缓存吗？`)) return;
+    if (list.some((x) => ids.includes(x.id) && x.status === 1)) {
+      return onNotify('所选窗口中包含已打开的窗口，请先关闭窗口后再进行操作', 'error');
+    }
+    if (!window.confirm(`窗口彻底删除后不可恢复，确认要彻底删除选中的 ${ids.length} 个窗口吗？`)) return;
     try {
       await api.deleteBrowsers(ids);
       setSelectedIds((prev) => prev.filter((x) => !ids.includes(x)));
       onStatsChange();
       await loadList();
-      onNotify('窗口已删除', 'success');
+      onNotify('删除成功', 'success');
     } catch (e: unknown) {
       onNotify(String((e as Error).message || e), 'error');
     }
@@ -296,15 +351,202 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
       {/* Row 1: Primary action bar */}
       <div className="px-5 pt-4 pb-3 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
+          <div className="relative inline-flex items-center">
+            <button
+              onClick={() => {
+                setEditingProfile(null);
+                setProfileModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 h-[36px] pl-4 pr-3 rounded-l-[8px] bg-gradient-to-b from-[#3378ff] to-[#1e5ef3] text-white text-[13px] font-medium hover:from-[#2b6ff5] hover:to-[#1852dc] shadow-[0_3px_10px_rgba(37,99,235,0.28)] transition"
+            >
+              <Plus className="w-4 h-4" />
+              <span>创建窗口</span>
+            </button>
+            <button
+              onClick={() => setCreateMenuOpen((v) => !v)}
+              className="h-[36px] px-2 rounded-r-[8px] border-l border-white/25 bg-gradient-to-b from-[#3378ff] to-[#1e5ef3] text-white hover:from-[#2b6ff5] hover:to-[#1852dc] shadow-[0_3px_10px_rgba(37,99,235,0.28)] transition"
+              title="批量创建与导入"
+            >
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+            {createMenuOpen && (
+              <div className="absolute left-0 top-10 z-30 w-40 rounded-lg bg-white border border-[#e2e8f0] shadow-lg py-1 text-[12.5px]">
+                <button
+                  onClick={() => {
+                    setCreateMenuOpen(false);
+                    setBatchCreateOpen(true);
+                  }}
+                  className="w-full text-left px-3.5 py-2 hover:bg-[#f5f8ff] text-[#334155]"
+                >
+                  批量创建窗口
+                </button>
+                <button
+                  onClick={() => {
+                    setCreateMenuOpen(false);
+                    setIoMode('import');
+                  }}
+                  className="w-full text-left px-3.5 py-2 hover:bg-[#f5f8ff] text-[#334155]"
+                >
+                  批量导入窗口
+                </button>
+                <button
+                  onClick={() => {
+                    setCreateMenuOpen(false);
+                    setIoMode('batchUpdate');
+                  }}
+                  className="w-full text-left px-3.5 py-2 hover:bg-[#f5f8ff] text-[#334155]"
+                >
+                  批量更新窗口信息
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="relative">
+            <button
+              onClick={() => setMoreBatchOpen((v) => !v)}
+              className="inline-flex items-center gap-1 h-[34px] px-3 rounded-[8px] border border-[#dce4f2] bg-white text-[12.5px] text-[#334155] hover:border-[#2563eb] hover:text-[#2563eb] transition"
+            >
+              <span>更多操作</span>
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+            {moreBatchOpen && (
+              <div className="absolute left-0 top-10 z-30 w-44 rounded-lg bg-white border border-[#e2e8f0] shadow-lg py-1 text-[12.5px]">
+                <button
+                  onClick={() => {
+                    setMoreBatchOpen(false);
+                    if (selectedIds.length !== 1) return onNotify('克隆窗口仅允许选择一个窗口', 'info');
+                    const found = list.find((x) => x.id === selectedIds[0]);
+                    if (found) setCloneTarget(found);
+                  }}
+                  className="w-full text-left px-3.5 py-1.5 hover:bg-[#f5f8ff] text-[#334155]"
+                >
+                  克隆指定窗口
+                </button>
+                <button
+                  onClick={async () => {
+                    setMoreBatchOpen(false);
+                    if (!selectedIds.length) return onNotify('请先勾选窗口', 'info');
+                    await api.setBrowsersFavorite(selectedIds, true);
+                    await loadList();
+                    onNotify('已设为常用窗口', 'success');
+                  }}
+                  className="w-full text-left px-3.5 py-1.5 hover:bg-[#f5f8ff] text-[#334155]"
+                >
+                  设为常用窗口
+                </button>
+                <button
+                  onClick={async () => {
+                    setMoreBatchOpen(false);
+                    if (!selectedIds.length) return onNotify('请先勾选窗口', 'info');
+                    await api.setBrowsersFavorite(selectedIds, false);
+                    await loadList();
+                    onNotify('已取消常用窗口', 'success');
+                  }}
+                  className="w-full text-left px-3.5 py-1.5 hover:bg-[#f5f8ff] text-[#334155]"
+                >
+                  取消常用窗口
+                </button>
+                <button
+                  onClick={() => {
+                    setMoreBatchOpen(false);
+                    if (!selectedIds.length) return onNotify('请先勾选窗口', 'info');
+                    setBatchConfigOpen(true);
+                  }}
+                  className="w-full text-left px-3.5 py-1.5 hover:bg-[#f5f8ff] text-[#334155]"
+                >
+                  批量修改配置 / UA
+                </button>
+                <button
+                  onClick={async () => {
+                    setMoreBatchOpen(false);
+                    if (!selectedIds.length) return onNotify('请先勾选窗口', 'info');
+                    for (const id of selectedIds) {
+                      await api.closeBrowser(id).catch(() => {});
+                    }
+                    await api.batchOpenBrowsers(selectedIds);
+                    onNotify(`正在批量重启 ${selectedIds.length} 个窗口`, 'info');
+                  }}
+                  className="w-full text-left px-3.5 py-1.5 hover:bg-[#f5f8ff] text-[#334155]"
+                >
+                  批量重启选中窗口
+                </button>
+                <div className="my-1 border-t border-[#f1f5f9]" />
+                <button
+                  onClick={async () => {
+                    setMoreBatchOpen(false);
+                    if (selectedIds.length !== 1) return onNotify('请勾选 1 个窗口进行云端快照上传', 'info');
+                    try {
+                      const res = await api.pushProfileSync(selectedIds[0]);
+                      onNotify(`已上传云端快照（${Math.round((res.sizeBytes || 0) / 1024)} KB）`, 'success');
+                    } catch (err: unknown) {
+                      onNotify(String((err as Error).message || err), 'error');
+                    }
+                  }}
+                  className="w-full text-left px-3.5 py-1.5 hover:bg-[#f5f8ff] text-[#334155]"
+                >
+                  上传云端环境快照
+                </button>
+                <button
+                  onClick={async () => {
+                    setMoreBatchOpen(false);
+                    if (selectedIds.length !== 1) return onNotify('请勾选 1 个窗口从云端拉取快照', 'info');
+                    try {
+                      const res = await api.pullProfileSync(selectedIds[0]);
+                      onNotify(
+                        res.restored > 0 ? `已从云端还原 ${res.restored} 项环境数据` : '该窗口暂无云端快照',
+                        res.restored > 0 ? 'success' : 'info'
+                      );
+                    } catch (err: unknown) {
+                      onNotify(String((err as Error).message || err), 'error');
+                    }
+                  }}
+                  className="w-full text-left px-3.5 py-1.5 hover:bg-[#f5f8ff] text-[#334155]"
+                >
+                  拉取云端环境快照
+                </button>
+                <div className="my-1 border-t border-[#f1f5f9]" />
+                <button
+                  onClick={() => {
+                    setMoreBatchOpen(false);
+                    setIoMode('export');
+                  }}
+                  className="w-full text-left px-3.5 py-1.5 hover:bg-[#f5f8ff] text-[#334155]"
+                >
+                  批量导出窗口
+                </button>
+                <button
+                  onClick={() => {
+                    setMoreBatchOpen(false);
+                    setIoMode('exportCookies');
+                  }}
+                  className="w-full text-left px-3.5 py-1.5 hover:bg-[#f5f8ff] text-[#334155]"
+                >
+                  批量导出 Cookie
+                </button>
+                <button
+                  onClick={() => {
+                    setMoreBatchOpen(false);
+                    setIoMode('importCookies');
+                  }}
+                  className="w-full text-left px-3.5 py-1.5 hover:bg-[#f5f8ff] text-[#334155]"
+                >
+                  批量更新 Cookie
+                </button>
+              </div>
+            )}
+          </div>
+
           <button
-            onClick={() => {
-              setEditingProfile(null);
-              setProfileModalOpen(true);
+            onClick={async () => {
+              const t = await api.listTags().catch(() => []);
+              setTags(t || []);
+              setTagModalOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 h-[36px] px-4 rounded-[8px] bg-gradient-to-b from-[#3378ff] to-[#1e5ef3] text-white text-[13px] font-medium hover:from-[#2b6ff5] hover:to-[#1852dc] shadow-[0_3px_10px_rgba(37,99,235,0.28)] transition"
+            className="inline-flex items-center gap-1 h-[34px] px-3 rounded-[8px] border border-[#dce4f2] bg-white text-[12.5px] text-[#334155] hover:border-[#2563eb] hover:text-[#2563eb] transition"
           >
-            <Plus className="w-4 h-4" />
-            <span>创建窗口</span>
+            <Tag className="w-3.5 h-3.5" />
+            <span>标签</span>
           </button>
         </div>
 
@@ -377,6 +619,7 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
             [
               ['all', '全部'],
               ['mine', '自建'],
+              ['favorite', '常用'],
               ['opened', '已打开'],
               ['shared', '分享'],
             ] as const
@@ -426,6 +669,13 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
             <SlidersHorizontal className="w-4 h-4" />
           </button>
           <button
+            onClick={() => handleBatchClearCookies(selectedIds)}
+            title="清除选中窗口Cookie"
+            className="w-7 h-7 flex items-center justify-center rounded hover:bg-[#eef4ff] hover:text-[#2468f2]"
+          >
+            <Cookie className="w-4 h-4" />
+          </button>
+          <button
             onClick={() => handleBatchClearCache(selectedIds)}
             title="清理选中窗口缓存"
             className="w-7 h-7 flex items-center justify-center rounded hover:bg-[#eef4ff] hover:text-[#2468f2]"
@@ -433,12 +683,21 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
             <Eraser className="w-4 h-4" />
           </button>
           <button
-            onClick={() => handleBatchDelete(selectedIds)}
-            title="删除选中窗口"
+            onClick={() => handleMoveToRecycle(selectedIds)}
+            title="删除选中窗口至回收站"
             className="w-7 h-7 flex items-center justify-center rounded hover:bg-red-50 hover:text-red-500"
           >
             <Trash2 className="w-4 h-4" />
           </button>
+          {hasPerm('recycle:list') && onOpenRecycle && (
+            <button
+              onClick={onOpenRecycle}
+              title="窗口回收站"
+              className="h-7 px-2 inline-flex items-center gap-1 rounded border border-[#dce4f2] bg-white text-[12px] text-[#475569] hover:border-[#2468f2] hover:text-[#2468f2]"
+            >
+              <span>回收站</span>
+            </button>
+          )}
           <button
             onClick={loadList}
             title="刷新列表"
@@ -585,6 +844,16 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
                     </td>
                     <td className="py-2.5 px-2">
                       <div className="flex items-center gap-1.5">
+                        <button
+                          onClick={async () => {
+                            await api.setBrowsersFavorite([item.id], !item.isFavorite);
+                            await loadList();
+                          }}
+                          title={item.isFavorite ? '取消常用' : '设为常用'}
+                          className={`shrink-0 ${item.isFavorite ? 'text-amber-400' : 'text-[#cbd5e1] hover:text-amber-400'}`}
+                        >
+                          <Star className={`w-3.5 h-3.5 ${item.isFavorite ? 'fill-amber-400' : ''}`} />
+                        </button>
                         {item.status === 1 && (
                           <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" title="运行中" />
                         )}
@@ -595,6 +864,23 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
                           <span className="px-1.5 py-[1px] rounded bg-purple-50 text-purple-600 border border-purple-200 text-[10px]">
                             分享
                           </span>
+                        )}
+                        {item.faSecretKey && (
+                          <button
+                            onClick={async () => {
+                              try {
+                                const r = await api.generateTotp(item.faSecretKey!);
+                                navigator.clipboard?.writeText(r.code);
+                                onNotify(`#${item.seq} 2FA 码：${r.code}（剩余 ${r.remainingSeconds}s，已复制）`, 'success');
+                              } catch (err: unknown) {
+                                onNotify(String((err as Error).message || err), 'error');
+                              }
+                            }}
+                            title="点击一键复制实时 2FA 验证码"
+                            className="px-1.5 py-[1px] rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] hover:bg-emerald-100"
+                          >
+                            2FA
+                          </button>
                         )}
                       </div>
                       {item.ownerName && currentUser.userType <= 3 && (
@@ -741,6 +1027,15 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
                               >
                                 清理缓存
                               </button>
+                              <button
+                                onClick={() => {
+                                  setMenuOpenId(null);
+                                  handleBatchClearCookies([item.id]);
+                                }}
+                                className="w-full text-left px-3 py-1.5 hover:bg-[#f5f8ff] text-[#334155]"
+                              >
+                                清除窗口Cookie
+                              </button>
                               {hasPerm('browser:share') && (
                                 <button
                                   onClick={() => {
@@ -766,15 +1061,28 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
                                 </button>
                               )}
                               <div className="my-1 border-t border-[#f1f5f9]" />
-                              <button
-                                onClick={() => {
-                                  setMenuOpenId(null);
-                                  handleBatchDelete([item.id]);
-                                }}
-                                className="w-full text-left px-3 py-1.5 hover:bg-red-50 text-red-500"
-                              >
-                                删除窗口
-                              </button>
+                              {(hasPerm('browser:delete:recycle') || hasPerm('browser:delete:forever')) && (
+                                <button
+                                  onClick={() => {
+                                    setMenuOpenId(null);
+                                    handleMoveToRecycle([item.id]);
+                                  }}
+                                  className="w-full text-left px-3 py-1.5 hover:bg-amber-50 text-amber-600"
+                                >
+                                  移至回收站
+                                </button>
+                              )}
+                              {hasPerm('browser:delete:forever') && (
+                                <button
+                                  onClick={() => {
+                                    setMenuOpenId(null);
+                                    handleBatchDeleteForever([item.id]);
+                                  }}
+                                  className="w-full text-left px-3 py-1.5 hover:bg-red-50 text-red-500"
+                                >
+                                  彻底删除
+                                </button>
+                              )}
                             </div>
                           )}
                         </div>
@@ -836,6 +1144,13 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
             <Globe className="w-4 h-4" />
           </button>
           <button
+            onClick={() => handleBatchClearCookies(selectedIds)}
+            title="批量清除Cookie"
+            className="w-7 h-7 flex items-center justify-center rounded hover:bg-[#e8f0ff] hover:text-[#2468f2]"
+          >
+            <Cookie className="w-4 h-4" />
+          </button>
+          <button
             onClick={() => handleBatchClearCache(selectedIds)}
             title="批量清理缓存"
             className="w-7 h-7 flex items-center justify-center rounded hover:bg-[#e8f0ff] hover:text-[#2468f2]"
@@ -843,8 +1158,8 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
             <Eraser className="w-4 h-4" />
           </button>
           <button
-            onClick={() => handleBatchDelete(selectedIds)}
-            title="批量删除"
+            onClick={() => handleMoveToRecycle(selectedIds)}
+            title="批量移至回收站"
             className="w-7 h-7 flex items-center justify-center rounded hover:bg-red-50 hover:text-red-500"
           >
             <Trash2 className="w-4 h-4" />
@@ -1188,6 +1503,56 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
           </div>
         </div>
       )}
+      {/* Batch & Advanced Modals (Step 5) */}
+      <BatchCreateModal
+        open={batchCreateOpen}
+        groups={groups}
+        onClose={() => setBatchCreateOpen(false)}
+        onSuccess={() => {
+          onStatsChange();
+          loadList();
+        }}
+        onNotify={onNotify}
+      />
+      <CloneWindowModal
+        target={cloneTarget}
+        onClose={() => setCloneTarget(null)}
+        onSuccess={() => {
+          onStatsChange();
+          loadList();
+        }}
+        onNotify={onNotify}
+      />
+      <BatchConfigModal
+        open={batchConfigOpen}
+        ids={selectedIds}
+        onClose={() => setBatchConfigOpen(false)}
+        onSuccess={() => {
+          loadList();
+        }}
+        onNotify={onNotify}
+      />
+      <ImportExportModal
+        mode={ioMode}
+        selectedIds={selectedIds}
+        groups={groups}
+        onClose={() => setIoMode('none')}
+        onSuccess={() => {
+          onStatsChange();
+          loadList();
+        }}
+        onNotify={onNotify}
+      />
+      <TagManagerModal
+        open={tagModalOpen}
+        tags={tags}
+        onClose={() => setTagModalOpen(false)}
+        onChanged={async () => {
+          const t = await api.listTags().catch(() => []);
+          setTags(t || []);
+        }}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

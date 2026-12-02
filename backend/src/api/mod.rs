@@ -1,7 +1,16 @@
 pub mod auth_routes;
+pub mod batch_routes;
+mod desktop_bridge;
+pub mod extension_routes;
+pub mod logs_routes;
+pub mod recycle_routes;
+pub mod setting_routes;
+pub mod step6_routes;
+pub mod v2_routes;
 
-use auth_routes::AuthUser;
-use crate::browser::{cdp, BrowserManager, WindowBoundsRequest};
+use auth_routes::{AuthRejection, AuthUser};
+use desktop_bridge::{api_error, ApiError, Command, DesktopBridge};
+use crate::browser::{cdp, BrowserManager, RunningBrowser, WindowBoundsRequest};
 use crate::db::Database;
 use crate::fingerprint::{
     build_chromium_args_str, build_profile_preferences_patch, generate_random_fingerprint,
@@ -10,7 +19,8 @@ use crate::kernel::KernelManager;
 use crate::models::*;
 use crate::proxy::{check_proxy_and_geo, ProxyConfig};
 use axum::{
-    extract::State,
+    extract::{DefaultBodyLimit, State},
+    http::StatusCode,
     response::sse::{Event, KeepAlive, Sse},
     routing::{get, post},
     Json, Router,
@@ -30,6 +40,7 @@ use tower_http::cors::{Any, CorsLayer};
 pub struct AppState {
     pub db: Arc<Database>,
     pub browser: BrowserManager,
+    pub desktop: DesktopBridge,
     pub kernel: KernelManager,
     pub sse_tx: broadcast::Sender<SseMessage>,
     pub default_cache_dir: String,
@@ -42,7 +53,7 @@ pub fn build_router(state: AppState) -> Router {
         .allow_methods(Any)
         .allow_headers(Any);
 
-    Router::new()
+    let router = Router::new()
         // Public Health & Auth
         .route("/health", get(health).post(health))
         .route("/auth/login", post(auth_routes::auth_login))
@@ -76,6 +87,42 @@ pub fn build_router(state: AppState) -> Router {
         .route("/browser/update", post(browser_save))
         .route("/browser/delete", post(browser_delete))
         .route("/browser/delete/ids", post(browser_delete_ids))
+        .route("/browser/recycle", post(recycle_routes::browser_move_to_recycle))
+        .route("/recycle/list", post(recycle_routes::recycle_list))
+        .route("/recycle/recover", post(recycle_routes::recycle_recover))
+        .route("/recycle/recover/all", post(recycle_routes::recycle_recover_all))
+        .route("/recycle/delete", post(recycle_routes::recycle_delete))
+        .route("/recycle/delete/all", post(recycle_routes::recycle_delete_all))
+        .route("/logs/list", post(logs_routes::logs_list))
+        .route("/logs/delete", post(logs_routes::logs_delete))
+        .route("/logs/mask", post(logs_routes::logs_mask))
+        // Extensions Center (1:1 BitBrowser)
+        .route("/extension/list", post(extension_routes::extension_list))
+        .route("/extension/add", post(extension_routes::extension_add))
+        .route("/extension/toggle", post(extension_routes::extension_toggle))
+        .route("/extension/settings", post(extension_routes::extension_settings))
+        .route("/extension/delete", post(extension_routes::extension_delete))
+        .route("/extension/for-profile", post(extension_routes::extension_for_profile))
+        .route("/extension/package", post(extension_routes::extension_package))
+        .route("/browser/cookies/clear-batch", post(recycle_routes::browser_cookies_clear_batch))
+        // Batch Operations, Clone, Import/Export, Favorites, Tags, Cookie Backup (1:1 BitBrowser)
+        .route("/browser/batch-add", post(batch_routes::browser_batch_add))
+        .route("/browser/clone", post(batch_routes::browser_clone))
+        .route("/browser/favorite", post(batch_routes::browser_favorite))
+        .route("/browser/batch-sort", post(batch_routes::browser_batch_sort))
+        .route("/browser/remark/batch", post(batch_routes::browser_batch_remark_mode))
+        .route("/browser/batch-config", post(batch_routes::browser_batch_config))
+        .route("/browser/export", post(batch_routes::browser_export))
+        .route("/browser/import", post(batch_routes::browser_import))
+        .route("/browser/cookies/export", post(batch_routes::browser_cookies_export))
+        .route("/browser/cookies/import-batch", post(batch_routes::browser_cookies_import_batch))
+        .route("/browser/cookies/backup", post(batch_routes::browser_cookies_backup))
+        .route("/browser/cookies/restore", post(batch_routes::browser_cookies_restore))
+        .route("/tag/list", post(batch_routes::tag_list).get(batch_routes::tag_list))
+        .route("/tag/add", post(batch_routes::tag_add))
+        .route("/tag/delete", post(batch_routes::tag_delete))
+        .route("/group/transfer", post(batch_routes::group_transfer))
+        .route("/group/delete/ids", post(batch_routes::group_delete_ids))
         .route("/browser/open", post(browser_open))
         .route("/browser/batch-open", post(browser_batch_open))
         .route("/browser/stop-opening", post(browser_stop_opening))
@@ -114,16 +161,61 @@ pub fn build_router(state: AppState) -> Router {
         .route("/proxy/delete", post(proxy_delete))
         .route("/proxy/delete/ids", post(proxy_delete_ids))
         .route("/proxy/check", post(proxy_check_by_id))
+        .route("/proxy/check-result", post(proxy_save_check_result))
+        .route("/proxy/publish", post(step6_routes::proxy_publish))
+        .route("/proxy/check-duplicate", post(step6_routes::proxy_check_duplicate))
+        .route("/proxy/random-assign", post(step6_routes::proxy_random_assign))
+        .route("/proxy/extract-api", post(step6_routes::proxy_extract_api))
+        .route("/proxy/refresh-url", post(step6_routes::proxy_refresh_url))
+        .route("/user/quota", post(step6_routes::user_set_quota))
+        .route("/user/batch-status", post(step6_routes::user_batch_status))
+        .route("/dashboard/overview", get(step6_routes::dashboard_overview).post(step6_routes::dashboard_overview))
+        .route("/utils/totp", post(step6_routes::utils_generate_totp))
+        .route("/browser/check-duplicate-username", post(step6_routes::browser_check_dup_username))
+        .route("/browser/smart-search", post(step6_routes::browser_smart_search))
+        .route("/todo/list", post(step6_routes::todo_list))
+        .route("/todo/add", post(step6_routes::todo_add))
+        .route("/todo/update", post(step6_routes::todo_update))
+        .route("/todo/delete", post(step6_routes::todo_delete))
+        // Step 10 (V2.0): Security/2FA, RPA Automation & Cross-Device Profile Sync
+        .route("/auth/security", get(v2_routes::security_get).post(v2_routes::security_get))
+        .route("/auth/security/update", post(v2_routes::security_update))
+        .route("/auth/verify-password", post(v2_routes::verify_password_route))
+        .route("/auth/2fa/setup", post(v2_routes::twofa_setup))
+        .route("/auth/2fa/enable", post(v2_routes::twofa_enable))
+        .route("/auth/2fa/disable", post(v2_routes::twofa_disable))
+        .route("/rpa/list", post(v2_routes::rpa_list))
+        .route("/rpa/save", post(v2_routes::rpa_save))
+        .route("/rpa/status", post(v2_routes::rpa_status))
+        .route("/rpa/delete", post(v2_routes::rpa_delete))
+        .route("/rpa/log/add", post(v2_routes::rpa_log_add))
+        .route("/rpa/logs", post(v2_routes::rpa_logs_list))
+        .route("/sync/profile/push", post(v2_routes::sync_profile_push))
+        .route("/sync/profile/pull", post(v2_routes::sync_profile_pull))
+        .route("/sync/profile/clear", post(v2_routes::sync_profile_clear))
         .route("/checkagent", post(check_agent))
-        // Window Bounds Arrangement (1:1 BitBrowser local API)
-        .route("/windowbounds", post(window_bounds))
-        .route("/windowbounds/flexable", post(window_bounds_flexable))
-        // Kernel & Global Settings
-        .route("/kernel/status", get(kernel_status))
-        .route("/kernel/set-path", post(kernel_set_path))
-        .route("/kernel/download", post(kernel_download))
+        // Settings
         .route("/configs/all", get(configs_all).post(configs_all))
         .route("/configs/save", post(configs_save))
+        .route("/configs/extended", get(setting_routes::configs_extended_get).post(setting_routes::configs_extended_get))
+        .route("/configs/extended/save", post(setting_routes::configs_extended_save))
+        .route("/configs/api-token/reset", post(setting_routes::configs_reset_api_token))
+        .route("/configs/bookmarks/import", post(setting_routes::configs_import_bookmarks));
+
+    let router = if crate::is_production() {
+        router
+    } else {
+        router
+            .route("/internal/desktop/commands", post(desktop_bridge::connect))
+            .route("/internal/desktop/reply", post(desktop_bridge::reply))
+            .route("/windowbounds", post(window_bounds))
+            .route("/windowbounds/flexable", post(window_bounds_flexable))
+            .route("/kernel/status", get(kernel_status))
+            .route("/kernel/set-path", post(kernel_set_path))
+            .route("/kernel/download", post(kernel_download))
+    };
+    router
+        .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
         .layer(cors)
         .with_state(state)
 }
@@ -138,15 +230,25 @@ async fn health() -> Json<ApiResponse<Value>> {
 
 async fn sse_handler(
     State(st): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let rx = st.sse_tx.subscribe();
-    let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
-        Ok(m) => {
-            let data_str = serde_json::to_string(&m.data).unwrap_or_else(|_| "{}".into());
-            Some(Ok(Event::default().event(m.event).data(data_str)))
+    let stream = BroadcastStream::new(rx).filter_map(move |msg| {
+        let m = msg.ok()?;
+        if matches!(m.event.as_str(), "browser-opened" | "browser-closed" | "browser-stop-opening" | "browser-opening-msg" | "sync-last-ip") {
+            let id = m.data.get("id").or_else(|| m.data.get("browserId"))?.as_str()?;
+            if !auth.has_perm("browser:list") || !st.db.can_access_profile(&auth.user, id).unwrap_or(false) {
+                return None;
+            }
         }
-        Err(_) => None,
+        let mut data = m.data;
+        if m.event == "browser-opened" && !auth.has_perm("browser:open") {
+            if let Some(object) = data.as_object_mut() {
+                object.remove("ws");
+                object.remove("http");
+            }
+        }
+        Some(Ok(Event::default().event(m.event).data(data.to_string())))
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
@@ -285,6 +387,9 @@ async fn browser_save(
         if !auth.has_perm("browser:create:single") {
             return Json(ApiResponse::err("无创建窗口权限，请联系账号管理员开通"));
         }
+        if let Err(e) = st.db.check_user_browser_quota(&auth.user, 1) {
+            return Json(ApiResponse::err(e.to_string()));
+        }
     } else {
         if !auth.has_perm("browser:update:single") {
             return Json(ApiResponse::err("无操作权限，联系主账号授权！"));
@@ -304,6 +409,21 @@ async fn browser_save(
                     .set_profile_owner(&saved.id, &auth.user.team_id, &auth.user.id);
                 saved.owner_id = auth.user.id.clone();
                 saved.owner_name = auth.user.username.clone();
+                st.db.record_user_action(
+                    &auth.user,
+                    "browsers",
+                    "创建窗口",
+                    &saved.id,
+                    &format!("创建窗口 #{} {}", saved.seq, saved.name),
+                );
+            } else {
+                st.db.record_user_action(
+                    &auth.user,
+                    "browsers",
+                    "修改窗口",
+                    &saved.id,
+                    &format!("修改窗口 #{} {}", saved.seq, saved.name),
+                );
             }
             Json(ApiResponse::ok(saved))
         }
@@ -324,8 +444,11 @@ async fn browser_delete(
     }
     let _ = st.browser.close_browser(&req.id).await;
     let _ = st.browser.clear_cache(&[req.id.clone()], false).await;
-    match st.db.delete_profiles(&[req.id]) {
-        Ok(_) => Json(ApiResponse::ok_empty()),
+    match st.db.delete_profiles(&[req.id.clone()]) {
+        Ok(_) => {
+            st.db.record_user_action(&auth.user, "browsers", "彻底删除窗口", &req.id, "彻底删除窗口");
+            Json(ApiResponse::ok_empty())
+        }
         Err(e) => Json(ApiResponse::err(e.to_string())),
     }
 }
@@ -360,69 +483,120 @@ struct OpenReq {
     args: Vec<String>,
 }
 
+fn lifecycle_permission(auth: &AuthUser, permission: &str) -> Result<(), ApiError> {
+    if !auth.has_perm(permission) {
+        return Err(api_error(StatusCode::FORBIDDEN, "无操作浏览器窗口权限"));
+    }
+    Ok(())
+}
+
+fn profile_permission(st: &AppState, auth: &AuthUser, id: &str) -> Result<(), ApiError> {
+    lifecycle_permission(auth, "browser:open")?;
+    if !st.db.can_access_profile(&auth.user, id).unwrap_or(false) {
+        return Err(api_error(StatusCode::FORBIDDEN, "无权操作该窗口"));
+    }
+    Ok(())
+}
+
+fn validate_launch_args(args: &[String]) -> Result<(), ApiError> {
+    if args.len() > 64 || args.iter().any(|arg| {
+        let name = arg.trim().trim_start_matches(['-', '/'])
+            .split('=').next().unwrap_or("").to_ascii_lowercase();
+        arg.len() > 4096 || arg.contains('\0') || name.starts_with("remote-debugging-") ||
+            matches!(name.as_str(), "user-data-dir" | "profile-directory" | "remote-allow-origins")
+    }) {
+        return Err(api_error(StatusCode::BAD_REQUEST, "启动参数无效，窗口数据目录和调试端口由桌面端管理"));
+    }
+    Ok(())
+}
+
 async fn browser_open(
     State(st): State<AppState>,
+    auth: AuthUser,
     Json(req): Json<OpenReq>,
-) -> Json<ApiResponse<crate::browser::OpenBrowserResult>> {
-    match st.browser.open_browser(&req.id, req.args).await {
-        Ok(res) => Json(ApiResponse::ok(res)),
-        Err(e) => Json(ApiResponse::err(e.to_string())),
-    }
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    profile_permission(&st, &auth, &req.id)?;
+    validate_launch_args(&req.args)?;
+    let result = st.desktop.call(&auth.user.id, Command::Open { id: req.id, args: req.args }).await?;
+    Ok(Json(ApiResponse::ok(result)))
 }
 
 async fn browser_batch_open(
     State(st): State<AppState>,
+    auth: AuthUser,
     Json(req): Json<IdsReq>,
-) -> Json<ApiResponse<Value>> {
-    st.browser.batch_open(req.ids).await;
-    Json(ApiResponse::ok_empty())
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    lifecycle_permission(&auth, "browser:open")?;
+    for id in &req.ids {
+        profile_permission(&st, &auth, id)?;
+    }
+    st.desktop.call(&auth.user.id, Command::BatchOpen { ids: req.ids }).await?;
+    Ok(Json(ApiResponse::ok_empty()))
 }
 
 async fn browser_stop_opening(
     State(st): State<AppState>,
+    auth: AuthUser,
     Json(req): Json<IdReq>,
-) -> Json<ApiResponse<Value>> {
-    st.browser.stop_opening(&req.id).await;
-    Json(ApiResponse::ok_empty())
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    profile_permission(&st, &auth, &req.id)?;
+    st.desktop.call(&auth.user.id, Command::StopOpening { id: req.id }).await?;
+    Ok(Json(ApiResponse::ok_empty()))
 }
 
 async fn browser_close(
     State(st): State<AppState>,
+    auth: AuthUser,
     Json(req): Json<IdReq>,
-) -> Json<ApiResponse<Value>> {
-    match st.browser.close_browser(&req.id).await {
-        Ok(_) => Json(ApiResponse::ok_empty()),
-        Err(e) => Json(ApiResponse::err(e.to_string())),
-    }
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    profile_permission(&st, &auth, &req.id)?;
+    st.desktop.call(&auth.user.id, Command::Close { id: req.id }).await?;
+    Ok(Json(ApiResponse::ok_empty()))
 }
 
-async fn browser_close_all(State(st): State<AppState>) -> Json<ApiResponse<Value>> {
-    match st.browser.close_all().await {
-        Ok(_) => Json(ApiResponse::ok_empty()),
-        Err(e) => Json(ApiResponse::err(e.to_string())),
-    }
+async fn browser_close_all(
+    State(st): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    lifecycle_permission(&auth, "browser:open")?;
+    let mut ids = st.browser.get_opened_ids().await;
+    ids.extend(st.browser.get_opening_ids().await);
+    ids.retain(|id| st.db.can_access_profile(&auth.user, id).unwrap_or(false));
+    st.desktop.call(&auth.user.id, Command::CloseMany { ids }).await?;
+    Ok(Json(ApiResponse::ok_empty()))
 }
 
 async fn browser_bring_to_front(
     State(st): State<AppState>,
+    auth: AuthUser,
     Json(req): Json<IdReq>,
-) -> Json<ApiResponse<bool>> {
-    match st.browser.bring_to_front(&req.id).await {
-        Ok(ok) => Json(ApiResponse::ok(ok)),
-        Err(e) => Json(ApiResponse::err(e.to_string())),
-    }
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    profile_permission(&st, &auth, &req.id)?;
+    let result = st.desktop.call(&auth.user.id, Command::BringToFront { id: req.id }).await?;
+    Ok(Json(ApiResponse::ok(result)))
 }
 
-async fn browser_opened_ids(State(st): State<AppState>) -> Json<ApiResponse<Vec<String>>> {
-    Json(ApiResponse::ok(st.browser.get_opened_ids().await))
+async fn browser_opened_ids(
+    State(st): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<ApiResponse<Vec<String>>>, ApiError> {
+    lifecycle_permission(&auth, "browser:list")?;
+    let mut ids = st.browser.get_opened_ids().await;
+    ids.retain(|id| st.db.can_access_profile(&auth.user, id).unwrap_or(false));
+    Ok(Json(ApiResponse::ok(ids)))
 }
 
-async fn browser_opened_list(State(st): State<AppState>) -> Json<ApiResponse<Value>> {
+async fn browser_opened_list(
+    State(st): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    lifecycle_permission(&auth, "browser:open")?;
     let list: Vec<Value> = st
         .browser
         .get_opened_list()
         .await
         .into_iter()
+        .filter(|b| st.db.can_access_profile(&auth.user, &b.id).unwrap_or(false))
         .map(|b| {
             json!({
                 "id": b.id,
@@ -433,7 +607,7 @@ async fn browser_opened_list(State(st): State<AppState>) -> Json<ApiResponse<Val
             })
         })
         .collect();
-    Json(ApiResponse::ok(Value::Array(list)))
+    Ok(Json(ApiResponse::ok(Value::Array(list))))
 }
 
 #[derive(Deserialize)]
@@ -467,7 +641,7 @@ async fn browser_build_args(
         Err(e) => return Json(ApiResponse::err(e.to_string())),
     };
     let saved_bounds = st.db.get_window_bounds(&req.id).ok().flatten();
-    let args = build_chromium_args_str(
+    let mut args = build_chromium_args_str(
         &profile,
         &req.user_data_dir,
         req.debug_port,
@@ -476,6 +650,30 @@ async fn browser_build_args(
         saved_bounds.as_ref(),
         &req.extra_args,
     );
+    // Apply global proxyBlacklist (proxy bypass domains) if configured in System Settings
+    if req.proxy_server.is_some() {
+        let team = crate::is_production().then_some(auth.user.team_id.as_str());
+        if let Some(raw_ext) = st.db.get_scoped_setting(team, "extended_settings_json") {
+            if let Ok(ext_val) = serde_json::from_str::<Value>(&raw_ext) {
+                let blacklist = ext_val
+                    .get("proxyBlacklist")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if !blacklist.is_empty() {
+                    let rules = blacklist
+                        .split(|c| c == ',' || c == '\n' || c == ';')
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(";");
+                    if !rules.is_empty() {
+                        args.push(format!("--proxy-bypass-list=<-loopback>;{}", rules));
+                    }
+                }
+            }
+        }
+    }
     let preferences_patch = build_profile_preferences_patch(&profile);
 
     let fp = &profile.browser_finger_print;
@@ -529,12 +727,14 @@ fn default_info_str() -> String { "info".into() }
 
 async fn browser_event_opening(
     State(st): State<AppState>,
+    auth: AuthUser,
     Json(req): Json<EventOpeningReq>,
-) -> Json<ApiResponse<Value>> {
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    check_desktop_event(&st, &auth, &req.id)?;
     st.browser
         .record_external_opening(&req.id, &req.msg, &req.msg_type)
         .await;
-    Json(ApiResponse::ok_empty())
+    Ok(Json(ApiResponse::ok_empty()))
 }
 
 #[derive(Deserialize)]
@@ -547,14 +747,48 @@ struct EventOpenedReq {
     http: String,
 }
 
+impl EventOpenedReq {
+    fn into_running(self) -> Option<RunningBrowser> {
+        let http = url::Url::parse(&self.http).ok()?;
+        let ws = url::Url::parse(&self.ws).ok()?;
+        if self.pid == 0 || http.scheme() != "http" || ws.scheme() != "ws" ||
+            http.host_str() != Some("127.0.0.1") || ws.host_str() != http.host_str() ||
+            http.port().is_none() || ws.port() != http.port() ||
+            !ws.path().starts_with("/devtools/browser/")
+        {
+            return None;
+        }
+        Some(RunningBrowser {
+            id: self.id,
+            seq: self.seq,
+            pid: self.pid,
+            debug_port: 0,
+            ws_endpoint: self.ws,
+            http_endpoint: self.http,
+            proxy_bridge_key: None,
+        })
+    }
+}
+
+fn check_desktop_event(st: &AppState, auth: &AuthUser, id: &str) -> Result<(), ApiError> {
+    if auth.is_api_key() {
+        return Err(api_error(StatusCode::FORBIDDEN, "窗口状态更新需要桌面登录会话"));
+    }
+    profile_permission(st, auth, id)
+}
+
 async fn browser_event_opened(
     State(st): State<AppState>,
+    auth: AuthUser,
     Json(req): Json<EventOpenedReq>,
-) -> Json<ApiResponse<Value>> {
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    check_desktop_event(&st, &auth, &req.id)?;
+    let window = req.into_running()
+        .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "桌面窗口的本机调试地址无效"))?;
     st.browser
-        .record_external_opened(&req.id, req.seq, req.pid, req.ws, req.http)
+        .record_external_opened(&auth.user.id, window)
         .await;
-    Json(ApiResponse::ok_empty())
+    Ok(Json(ApiResponse::ok_empty()))
 }
 
 #[derive(Deserialize)]
@@ -564,17 +798,21 @@ struct EventClosedReq {
     #[serde(default)]
     seq: i64,
     #[serde(default)]
+    pid: Option<u32>,
+    #[serde(default)]
     bounds: Option<WindowBoundsRecord>,
 }
 
 async fn browser_event_closed(
     State(st): State<AppState>,
+    auth: AuthUser,
     Json(req): Json<EventClosedReq>,
-) -> Json<ApiResponse<Value>> {
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    check_desktop_event(&st, &auth, &req.id)?;
     st.browser
-        .record_external_closed(&req.id, req.seq, req.bounds)
+        .record_external_closed(&req.id, req.seq, req.pid, req.bounds)
         .await;
-    Json(ApiResponse::ok_empty())
+    Ok(Json(ApiResponse::ok_empty()))
 }
 
 #[derive(Deserialize)]
@@ -590,8 +828,10 @@ struct EventLastIpReq {
 
 async fn browser_event_last_ip(
     State(st): State<AppState>,
+    auth: AuthUser,
     Json(req): Json<EventLastIpReq>,
-) -> Json<ApiResponse<Value>> {
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    check_desktop_event(&st, &auth, &req.id)?;
     let _ = st
         .db
         .update_profile_last_ip(&req.id, &req.ip, &req.country_name, &req.country_code);
@@ -604,7 +844,7 @@ async fn browser_event_last_ip(
             "countryCode": req.country_code
         }),
     });
-    Json(ApiResponse::ok_empty())
+    Ok(Json(ApiResponse::ok_empty()))
 }
 
 async fn browser_bounds_get(
@@ -863,6 +1103,13 @@ async fn group_add(
     match st.db.add_group(name, req.sort_num, &req.remark) {
         Ok(g) => {
             let _ = st.db.set_group_owner(&g.id, &auth.user.team_id, &auth.user.id);
+            st.db.record_user_action(
+                &auth.user,
+                "groups",
+                "添加分组",
+                &g.id,
+                &format!("添加分组「{}」", g.group_name),
+            );
             Json(ApiResponse::ok(g))
         }
         Err(e) => Json(ApiResponse::err(e.to_string())),
@@ -896,7 +1143,16 @@ async fn group_edit(
         return Json(ApiResponse::err("分组名称不能超过 50 个字符"));
     }
     match st.db.edit_group(&req.id, name, req.sort_num, &req.remark) {
-        Ok(Some(g)) => Json(ApiResponse::ok(g)),
+        Ok(Some(g)) => {
+            st.db.record_user_action(
+                &auth.user,
+                "groups",
+                "修改分组",
+                &g.id,
+                &format!("修改分组「{}」", g.group_name),
+            );
+            Json(ApiResponse::ok(g))
+        }
         Ok(None) => Json(ApiResponse::err("分组不存在")),
         Err(e) => Json(ApiResponse::err(e.to_string())),
     }
@@ -950,8 +1206,8 @@ async fn proxy_list(
     if !auth.has_perm("proxy:list") {
         return Json(ApiResponse::err("无操作权限，联系主账号授权！"));
     }
-    match st.db.list_proxies_scoped(
-        &auth.user.team_id,
+    match st.db.list_proxies_for_user(
+        &auth.user,
         req.page,
         req.page_size,
         &req.keyword,
@@ -1084,6 +1340,9 @@ fn parse_proxy_line(line: &str, default_type: &str) -> Option<ProxyItem> {
         bound_count: 0,
         checked_time: String::new(),
         created_time: String::new(),
+        is_public: true,
+        allow_member_edit: false,
+        tags: String::new(),
     })
 }
 
@@ -1160,6 +1419,32 @@ async fn proxy_check_by_id(
             let _ = st.db.update_proxy_check_result(&req.id, false, None);
             Json(ApiResponse::err(e.to_string()))
         }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProxyCheckResultReq {
+    id: String,
+    ok: bool,
+    #[serde(default)]
+    geo: Option<IpGeoResult>,
+}
+
+async fn proxy_save_check_result(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<ProxyCheckResultReq>,
+) -> Json<ApiResponse<ProxyItem>> {
+    if !auth.has_perm("proxy:check") {
+        return Json(ApiResponse::err("无操作权限，联系主账号授权！"));
+    }
+    let _ = st
+        .db
+        .update_proxy_check_result(&req.id, req.ok, req.geo.as_ref());
+    match st.db.get_proxy(&req.id) {
+        Ok(Some(updated)) => Json(ApiResponse::ok(updated)),
+        _ => Json(ApiResponse::err("代理不存在")),
     }
 }
 
@@ -1253,21 +1538,41 @@ async fn kernel_download(State(st): State<AppState>) -> Json<ApiResponse<Value>>
     }
 }
 
-async fn configs_all(State(st): State<AppState>) -> Json<ApiResponse<AppSettings>> {
+fn settings_session(auth: Result<AuthUser, AuthRejection>) -> Result<Option<AuthUser>, AuthRejection> {
+    if crate::is_production() {
+        auth.map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+async fn configs_all(
+    State(st): State<AppState>,
+    auth: Result<AuthUser, AuthRejection>,
+) -> Result<Json<ApiResponse<AppSettings>>, AuthRejection> {
+    let session = settings_session(auth)?;
+    let team = session.as_ref().map(|auth| auth.user.team_id.as_str());
     let kpath = st
         .kernel
         .find_chrome_executable()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut cfg = st.db.get_app_settings(&st.default_cache_dir, &kpath);
+    let mut cfg = st.db.get_scoped_app_settings(team, &st.default_cache_dir, &kpath);
     cfg.server_port = st.server_port;
-    Json(ApiResponse::ok(cfg))
+    Ok(Json(ApiResponse::ok(cfg)))
 }
 
 async fn configs_save(
     State(st): State<AppState>,
+    auth: Result<AuthUser, AuthRejection>,
     Json(map): Json<HashMap<String, Value>>,
-) -> Json<ApiResponse<Value>> {
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    let session = settings_session(auth)
+        .map_err(|_| api_error(StatusCode::UNAUTHORIZED, "未登录或登录已失效，请重新登录"))?;
+    if session.as_ref().is_some_and(|auth| !auth.has_perm("setting:manage")) {
+        return Err(api_error(StatusCode::FORBIDDEN, "无修改系统设置权限"));
+    }
+    let team = session.as_ref().map(|auth| auth.user.team_id.as_str());
     for (k, v) in map {
         let val_str = match v {
             Value::String(s) => s,
@@ -1285,9 +1590,9 @@ async fn configs_save(
             "serverPort" => "server_port",
             other => other,
         };
-        if let Err(e) = st.db.set_setting(key_norm, &val_str) {
-            return Json(ApiResponse::err(e.to_string()));
+        if let Err(e) = st.db.set_scoped_setting(team, key_norm, &val_str) {
+            return Ok(Json(ApiResponse::err(e.to_string())));
         }
     }
-    Json(ApiResponse::ok_empty())
+    Ok(Json(ApiResponse::ok_empty()))
 }

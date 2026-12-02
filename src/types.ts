@@ -37,6 +37,9 @@ export interface ProxyItem {
   boundCount: number;
   checkedTime: string;
   createdTime: string;
+  isPublic?: boolean;
+  allowMemberEdit?: boolean;
+  tags?: string;
 }
 
 export interface IpGeoResult {
@@ -95,6 +98,30 @@ export interface BrowserFingerPrint {
   disableGpu: boolean;
   muteAudio: boolean;
   disableNotifications: boolean;
+  abortImage?: boolean;
+  abortImageMaxSize?: number;
+  abortMedia?: boolean;
+  disableTranslatePopup?: boolean;
+  credentialsEnableService?: boolean;
+  disableClipboard?: boolean;
+  memorySaver?: boolean;
+  enableBackgroundMode?: boolean;
+  clearCookiesBeforeLaunch?: boolean;
+  clearHistoriesBeforeLaunch?: boolean;
+  randomFingerprintOnLaunch?: boolean;
+  webglMetaMode?: string;
+  webglVendor?: string;
+  webglRenderer?: string;
+  mediaDevice?: string;
+  speechVoices?: string;
+  deviceInfoMode?: string;
+  computerName?: string;
+  macAddress?: string;
+  portScanProtect?: boolean;
+  portScanWhitelist?: string;
+  sslDisableFeatures?: string;
+  customFonts?: string;
+  customPlugins?: string;
   launchArgs: string;
 }
 
@@ -135,6 +162,30 @@ export interface BrowserProfile {
   ownerId?: string;
   ownerName?: string;
   isShared?: boolean;
+  isFavorite?: boolean;
+  sortNum?: number;
+}
+
+export interface WindowTag {
+  id: string;
+  teamId: string;
+  name: string;
+  color: string;
+  createdTime: string;
+}
+
+export interface WindowTodo {
+  id: string;
+  teamId: string;
+  browserId: string;
+  browserName: string;
+  browserSeq: number;
+  title: string;
+  description: string;
+  priority: 'P0' | 'P1' | 'P2' | string;
+  status: 'pending' | 'done' | string;
+  createdBy: string;
+  createdTime: string;
 }
 
 export interface Role {
@@ -164,6 +215,7 @@ export interface UserAccount {
   /** 1=启用, 0=停用 */
   status: number;
   profileCount: number;
+  maxBrowsers?: number;
   permissions: string[];
   createdTime: string;
   lastLoginTime: string;
@@ -177,6 +229,58 @@ export interface ProfileShareItem {
   sharedWithName: string;
   remark: string;
   createdTime: string;
+}
+
+export interface RecycledProfile {
+  id: string;
+  seq: number;
+  groupId: string;
+  groupName: string;
+  name: string;
+  remark: string;
+  ownerId: string;
+  ownerName: string;
+  deletedBy: string;
+  deletedByName: string;
+  deletedTime: string;
+  createdTime: string;
+}
+
+export interface OperationLogItem {
+  id: number;
+  teamId: string;
+  userId: string;
+  username: string;
+  logKind: 'action' | 'login' | string;
+  category: string;
+  action: string;
+  targetId: string;
+  content: string;
+  ipAddr: string;
+  createdTime: string;
+}
+
+export interface ExtensionItem {
+  id: string;
+  teamId: string;
+  name: string;
+  version: string;
+  description: string;
+  iconData: string;
+  sourceType: 'local' | 'store' | string;
+  storeUrl: string;
+  chromeExtId: string;
+  localPath: string;
+  hasPackage: boolean;
+  enabled: boolean;
+  scope: 'all' | 'selected' | string;
+  pinMode: number; // 0=default, 1=always pin, 2=never pin
+  targetBrowserIds: string[];
+  targetGroupIds: string[];
+  uploaderId: string;
+  uploaderName: string;
+  createdTime: string;
+  updatedTime: string;
 }
 
 export interface DashboardStats {
@@ -207,6 +311,113 @@ export interface AppSettings {
   serverPort: number;
 }
 
+export interface BookmarkItem {
+  title: string;
+  url: string;
+  folder: string;
+}
+
+export interface AutoFillCredential {
+  id: string;
+  url: string;
+  username: string;
+  password: string;
+}
+
+export interface ExtendedSettings {
+  openAtLogin: boolean;
+  softwareLaunch: 'normal' | 'maximized' | 'tray' | string;
+  closeAction: 'exit' | 'tray' | string;
+  badgeMode: 'none' | 'seq' | 'name' | 'remark' | 'id' | string;
+  browserOpenForm: 'remember' | 'position' | 'maximize' | 'minimize' | string;
+  pageZoom: number;
+  cacheDir: string;
+  autoDeleteCacheDays: number;
+  downloadDir: string;
+  downloadMode: 'per_window' | 'same_dir' | string;
+  promptForDownload: boolean;
+  batchOpenIntervalMs: number;
+  perfGuardEnabled: boolean;
+  maxMemPercent: number;
+  minFreeDiskGb: number;
+  processProtectMinutes: number;
+  autoPasteDelayMs: number;
+  sysProxyMode: 'auto' | 'none' | 'custom' | string;
+  sysProxyPort: number;
+  extractWaitingMs: number;
+  localApiPort: number;
+  localApiAuthEnabled: boolean;
+  localApiToken: string;
+  defaultWindowPrefs: {
+    stopWhileNetError: boolean;
+    stopWhileIpChange: boolean;
+    stopWhileCountryChange: boolean;
+    clearCacheFilesBeforeLaunch: boolean;
+    muteAudio: boolean;
+    disableNotifications: boolean;
+    disableGpu: boolean;
+    defaultOs: string;
+    defaultResolution: string;
+    defaultWebRTC: string;
+    defaultCanvas: string;
+    defaultWebGL: string;
+    defaultAudio: string;
+  };
+  bookmarksMode: 'merge' | 'replace' | string;
+  bookmarks: BookmarkItem[];
+  autoFillCredentials: AutoFillCredential[];
+  proxyBlacklist: string;
+  staticNoProxyRules: { host: string; types: string[] }[];
+}
+
+export interface RpaStep {
+  type: 'open_url' | 'delay' | 'scroll' | 'click' | 'input' | 'eval' | string;
+  url?: string;
+  ms?: number;
+  pixels?: number;
+  selector?: string;
+  text?: string;
+  script?: string;
+  waitMs?: number;
+}
+
+export interface RpaTask {
+  id: string;
+  teamId: string;
+  name: string;
+  taskType: 'rpa' | 'cookie_robot' | string;
+  browserIds: string[];
+  steps: RpaStep[];
+  frequency: 'once' | 'daily' | 'weekly' | 'cron' | string;
+  cronExpr: string;
+  concurrency: number;
+  timeoutSec: number;
+  status: 'idle' | 'running' | 'paused' | string;
+  lastRunTime: string;
+  createdBy: string;
+  createdTime: string;
+}
+
+export interface RpaLogItem {
+  id: number;
+  taskId: string;
+  browserId: string;
+  browserSeq: number;
+  status: string;
+  content: string;
+  createdTime: string;
+}
+
+export interface UserSecurityInfo {
+  id: string;
+  username: string;
+  name: string;
+  email: string;
+  twoFactorEnabled: boolean;
+  requireDeletePwd: boolean;
+  requireTransferPwd: boolean;
+}
+
 export interface PagedResult<T> {
   page: number;
   pageSize: number;
@@ -214,7 +425,18 @@ export interface PagedResult<T> {
   list: T[];
 }
 
-export type NavTab = 'browsers' | 'groups' | 'proxies' | 'employees';
+export type NavTab =
+  | 'dashboard'
+  | 'browsers'
+  | 'synchronizer'
+  | 'rpa'
+  | 'groups'
+  | 'proxies'
+  | 'extensions'
+  | 'employees'
+  | 'recycle'
+  | 'logs'
+  | 'settings';
 
 declare global {
   interface Window {
@@ -235,11 +457,79 @@ declare global {
       closeAllBrowsers: () => Promise<unknown>;
       bringToFront: (id: string) => Promise<boolean>;
       clearCache: (ids: string[], exceptExtensions?: boolean) => Promise<string[]>;
+      clearCookies: (ids: string[]) => Promise<string[]>;
       arrangeFlexable: (seqlist?: number[], orderBy?: string) => Promise<{ arranged: number }>;
       arrangeCustom: (payload: Record<string, unknown>) => Promise<{ arranged: number }>;
       kernelStatus: () => Promise<KernelStatus>;
       setKernelPath: (path: string) => Promise<KernelStatus>;
       downloadKernel: () => Promise<{ started: boolean }>;
+      inspectExtensionDir: (dirPath: string) => Promise<{
+        name: string;
+        version: string;
+        description: string;
+        iconData: string;
+        sourceType: string;
+        localPath: string;
+        chromeExtId: string;
+        packageBase64: string;
+      }>;
+      fetchStoreExtension: (url: string) => Promise<{
+        name: string;
+        version: string;
+        description: string;
+        iconData: string;
+        sourceType: string;
+        storeUrl: string;
+        chromeExtId: string;
+        localPath: string;
+        packageBase64: string;
+      }>;
+      applyAppSettings: (cfg: { openAtLogin?: boolean; closeAction?: string }) => Promise<boolean>;
+      clearAllLocalCache: () => Promise<{ cleared: number }>;
+      autoCleanOldCache: (days: number) => Promise<{ cleared: number }>;
+      syncOpenedWindows: () => Promise<{ id: string; seq: number; pid: number; http: string; ws: string }[]>;
+      syncStatus: () => Promise<{
+        active: boolean;
+        paused: boolean;
+        masterId: string;
+        followerIds: string[];
+        clickDelayMin: number;
+        clickDelayMax: number;
+        typingDelayMs: number;
+      }>;
+      syncStart: (opts: {
+        masterId: string;
+        followerIds: string[];
+        clickDelayMin?: number;
+        clickDelayMax?: number;
+        typingDelayMs?: number;
+        autoArrange?: boolean;
+      }) => Promise<unknown>;
+      syncStop: () => Promise<unknown>;
+      syncPause: (paused: boolean) => Promise<unknown>;
+      syncInputText: (opts: {
+        mode: 'unified' | 'diff';
+        text?: string;
+        lines?: string[];
+        clearBefore?: boolean;
+      }) => Promise<{ count: number }>;
+      syncTabsAction: (opts: {
+        action: 'sync_from_master' | 'open_urls' | 'close_others' | 'close_blank' | 'activate_all';
+        urls?: string[];
+        openFirstInCurrent?: boolean;
+      }) => Promise<unknown>;
+      runRpaTask: (task: RpaTask) => Promise<{ taskId: string; total: number }>;
+      stopRpaTask: (taskId: string) => Promise<{ stopped: boolean }>;
+      cloudSyncPush: (profileId: string) => Promise<{ profileId: string; sizeBytes: number; updatedTime: string }>;
+      cloudSyncPull: (profileId: string) => Promise<{ restored: number; updatedTime?: string }>;
+      checkAgent: (payload: {
+        proxyType: string;
+        host: string;
+        port: number;
+        proxyUserName?: string;
+        proxyPassword?: string;
+      }) => Promise<IpGeoResult>;
+      checkProxyById: (id: string) => Promise<ProxyItem>;
     };
   }
 }

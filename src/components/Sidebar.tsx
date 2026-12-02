@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AppWindow, FolderKanban, Globe, Users, ChevronLeft, ChevronRight } from 'lucide-react';
+import { LayoutDashboard, AppWindow, Layers, Bot, FolderKanban, Globe, Puzzle, Users, Trash2, FileText, Settings, ChevronLeft, ChevronRight } from 'lucide-react';
 import type { NavTab, UserAccount } from '../types';
 
 interface SidebarProps {
@@ -9,10 +9,17 @@ interface SidebarProps {
 }
 
 const MENU_ITEMS: { key: NavTab; label: string; icon: React.FC<{ className?: string }>; perm?: string }[] = [
+  { key: 'dashboard', label: '首页', icon: LayoutDashboard },
   { key: 'browsers', label: '浏览器窗口', icon: AppWindow, perm: 'browser:list' },
+  { key: 'synchronizer', label: '同步器', icon: Layers, perm: 'browser:open' },
+  { key: 'rpa', label: 'RPA自动化', icon: Bot, perm: 'browser:open' },
   { key: 'groups', label: '分组管理', icon: FolderKanban, perm: 'group:list' },
   { key: 'proxies', label: '代理IP', icon: Globe, perm: 'proxy:list' },
+  { key: 'extensions', label: '扩展中心', icon: Puzzle, perm: 'extensions:index' },
   { key: 'employees', label: '员工管理', icon: Users, perm: 'user:manage' },
+  { key: 'recycle', label: '窗口回收站', icon: Trash2, perm: 'recycle:list' },
+  { key: 'logs', label: '操作日志', icon: FileText, perm: 'logs:list' },
+  { key: 'settings', label: '系统设置', icon: Settings, perm: 'setting:manage' },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onSelectTab, user }) => {

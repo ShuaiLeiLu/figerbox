@@ -1,5 +1,7 @@
 //! Pure-Rust zero-dependency salted SHA-256 password hashing & RBAC permission catalog.
 
+pub mod totp;
+
 use rand::RngCore;
 
 /// All granular RBAC permission codes mirrored 1:1 from BitBrowser's `menuList`.
@@ -8,6 +10,7 @@ pub const ALL_PERMISSIONS: &[&str] = &[
     "browser:open",
     "browser:create:single",
     "browser:update:single",
+    "browser:delete:recycle",
     "browser:delete:forever",
     "browser:share",
     "browser:transform",
@@ -21,6 +24,15 @@ pub const ALL_PERMISSIONS: &[&str] = &[
     "proxy:edit",
     "proxy:delete",
     "proxy:check",
+    "recycle:list",
+    "recycle:recover:selection",
+    "recycle:recover:all",
+    "recycle:delete:selection",
+    "recycle:delete:all",
+    "extensions:index",
+    "extensions:manage",
+    "logs:list",
+    "setting:manage",
     "user:manage",
 ];
 
@@ -29,6 +41,7 @@ pub const LEADER_PERMISSIONS: &[&str] = &[
     "browser:open",
     "browser:create:single",
     "browser:update:single",
+    "browser:delete:recycle",
     "browser:delete:forever",
     "browser:share",
     "browser:transform",
@@ -42,6 +55,14 @@ pub const LEADER_PERMISSIONS: &[&str] = &[
     "proxy:edit",
     "proxy:delete",
     "proxy:check",
+    "recycle:list",
+    "recycle:recover:selection",
+    "recycle:recover:all",
+    "recycle:delete:selection",
+    "extensions:index",
+    "extensions:manage",
+    "logs:list",
+    "setting:manage",
 ];
 
 pub const MEMBER_PERMISSIONS: &[&str] = &[
@@ -51,6 +72,8 @@ pub const MEMBER_PERMISSIONS: &[&str] = &[
     "group:list",
     "proxy:list",
     "proxy:check",
+    "recycle:list",
+    "extensions:index",
 ];
 
 /// Generate a random 32-byte hex session token.

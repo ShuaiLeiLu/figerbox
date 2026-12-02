@@ -1,36 +1,31 @@
 # ==============================================================================
 # BitBrowser Lite - Rust Backend (Linux Docker Container)
 # ==============================================================================
-FROM public.ecr.aws/docker/library/rust:1-slim-bookworm AS builder
+FROM rust:1-slim-bookworm AS builder
 
 WORKDIR /app
 
-# Configure China-friendly mirrors with fallback if needed & install OpenSSL build deps
-RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || true \
-    && apt-get update \
+# Install OpenSSL build dependencies.
+RUN apt-get update \
     && apt-get install -y --no-install-recommends pkg-config libssl-dev ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-
-# Configure rsproxy sparse index for fast crate downloads
-RUN mkdir -p /usr/local/cargo && printf '[source.crates-io]\nreplace-with = "rsproxy-sparse"\n[source.rsproxy-sparse]\nregistry = "sparse+https://rsproxy.cn/index/"\n[net]\ngit-fetch-with-cli = true\n' > /usr/local/cargo/config.toml
 
 # Cache dependencies first
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir -p src && echo "fn main() {}" > src/main.rs \
-    && cargo build --release \
+    && cargo build --locked --release \
     && rm -rf src
 
 # Build the real Rust backend binary
 COPY src ./src
-RUN touch src/main.rs && cargo build --release
+RUN touch src/main.rs && cargo build --locked --release
 
 # ------------------------------------------------------------------------------
 # Runtime Stage (minimal Debian slim with libsqlite3 + libssl3 + curl)
 # ------------------------------------------------------------------------------
-FROM docker.m.daocloud.io/library/debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim AS runtime
 
-RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || true \
-    && apt-get update \
+RUN apt-get update \
     && apt-get install -y --no-install-recommends libsqlite3-0 libssl3 ca-certificates curl tzdata \
     && rm -rf /var/lib/apt/lists/*
 

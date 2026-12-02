@@ -1,0 +1,14 @@
+[Unit]
+Description=Protect host and private networks from FingerBox container requests
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/opt/fingerbox/network.env
+ExecStart=/opt/fingerbox/network-guard.sh ${PRODUCTION_HOST}
+RemainAfterExit=yes
+
+[Install]
+WantedBy=docker.service
