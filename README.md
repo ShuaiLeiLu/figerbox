@@ -13,9 +13,9 @@
 
 ## 正式环境与发布
 
-- 正式 API 使用 `https://47.102.96.126:8443`。生产地址由 `config/production.json` 管理，GitHub 构建的 Windows 安装包直接使用该地址。
+- GitHub 构建的 Windows 安装包预配置正式 API 地址。
 - 推送至 `main` 会触发 GitHub Actions。工作流构建 Linux Docker 镜像和 Windows x64 安装包，通过 SSH 触发服务器下载并校验镜像归档，核验 HTTPS 后创建 GitHub Release。Release 附带安装包、Docker 镜像归档和 SHA-256 校验文件。
-- 服务器通过 Docker Compose 运行 Rust 后端和 Caddy。SQLite 使用独立持久卷。Caddy 在 8443 提供 HTTPS，并共享宿主机 443 上现有 Caddy 为同一 IP 管理的证书卷。新建生产数据库通过登录页注册团队主账号。
+- 服务器通过 Docker Compose 运行 Rust 后端和 Caddy。SQLite 使用独立持久卷，Caddy 提供 HTTPS。新建生产数据库通过登录页注册团队主账号。
 - 生产部署使用 GitHub `production` 环境中的 `PRODUCTION_SSH_PRIVATE_KEY` 和 `PRODUCTION_SSH_KNOWN_HOSTS`。服务器上的受限 SSH 密钥调用 `/opt/fingerbox/deploy.sh`，健康检查失败时恢复到上一个可用版本。
 
 ## 本地开发
