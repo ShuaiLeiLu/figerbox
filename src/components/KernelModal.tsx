@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X, Cpu, FolderOpen, Download, CheckCircle2, AlertCircle } from 'lucide-react';
-import { api } from '../api';
+import { api, getBackendUrl } from '../api';
 import type { AppSettings, KernelStatus } from '../types';
 
 interface KernelModalProps {
@@ -183,11 +183,11 @@ export const KernelModal: React.FC<KernelModalProps> = ({
                 </div>
                 <div className="space-y-1">
                   <label className="block text-[12px] font-medium text-[#475569]">
-                    本地 Rust API 地址
+                    Rust API 地址
                   </label>
                   <input
                     readOnly
-                    value={`http://127.0.0.1:${settings.serverPort}`}
+                    value={getBackendUrl()}
                     className="w-full h-8 px-2.5 rounded-md border border-[#e5ebf5] bg-[#f8fafc] text-[#64748b] text-[12px]"
                   />
                 </div>

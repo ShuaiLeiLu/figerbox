@@ -26,6 +26,7 @@ import type {
 declare const __PRODUCTION_BACKEND_URL__: string;
 
 const productionBackendUrl = __PRODUCTION_BACKEND_URL__;
+export const isProductionBuild = Boolean(productionBackendUrl);
 const localBackendUrl = 'http://127.0.0.1:54545';
 const TOKEN_KEY = productionBackendUrl ? 'fingerbox_production_auth_token' : 'fingerbox_auth_token';
 const SERVER_URL_KEY = 'fingerbox_server_url';

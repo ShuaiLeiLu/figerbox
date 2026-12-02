@@ -12,7 +12,7 @@ import {
   Bookmark,
   ShieldCheck,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, getBackendUrl, isProductionBuild } from '../api';
 import type { AutoFillCredential, ExtendedSettings, UserAccount } from '../types';
 
 interface SettingsPageProps {
@@ -26,7 +26,7 @@ const CATEGORIES = [
   { id: 'ui', label: '界面与交互' },
   { id: 'browser', label: '缓存与下载' },
   { id: 'windows', label: '多窗口与防护' },
-  { id: 'network', label: '网络与 Local API' },
+  { id: 'network', label: isProductionBuild ? '网络与 API' : '网络与 Local API' },
 ];
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotify }) => {
@@ -500,59 +500,67 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
                 <div className="flex items-center gap-2">
                   <ShieldCheck className="w-4 h-4 text-[#2563eb]" />
                   <div>
-                    <h3 className="font-semibold text-[#1e293b]">网络代理与 Local API 鉴权</h3>
-                    <p className="text-[12px] text-[#94a3b8]">
-                      供 Playwright / Puppeteer / Selenium 自动化脚本通过本地 API 端口调用。
-                    </p>
+                    <h3 className="font-semibold text-[#1e293b]">
+                      {isProductionBuild ? '网络代理与 API' : '网络代理与 Local API 鉴权'}
+                    </h3>
+                    {!isProductionBuild && (
+                      <p className="text-[12px] text-[#94a3b8]">
+                        供 Playwright / Puppeteer / Selenium 自动化脚本通过本地 API 端口调用。
+                      </p>
+                    )}
                   </div>
                 </div>
                 <div className="flex items-center justify-between py-1">
-                  <div className="font-medium text-[#334155]">Local API 端口</div>
+                  <div className="font-medium text-[#334155]">{isProductionBuild ? '正式 API 地址' : 'Local API 地址'}</div>
                   <span className="px-2.5 py-1 rounded bg-[#f1f5f9] font-mono text-[12.5px] text-[#1e293b]">
-                    http://127.0.0.1:{cfg.localApiPort}
+                    {getBackendUrl()}
                   </span>
                 </div>
-                <div className="flex items-center justify-between py-1">
-                  <div>
-                    <div className="font-medium text-[#334155]">允许使用 Local API Token</div>
-                    <div className="text-[12px] text-[#94a3b8]">
-                      开启后，外部脚本可通过 <code>X-API-KEY</code> 请求头调用。关闭后仅接受有效登录会话。
+                {!isProductionBuild && (
+                  <>
+                    <div className="flex items-center justify-between py-1">
+                      <div>
+                        <div className="font-medium text-[#334155]">允许使用 Local API Token</div>
+                        <div className="text-[12px] text-[#94a3b8]">
+                          开启后，外部脚本可通过 <code>X-API-KEY</code> 请求头调用。关闭后仅接受有效登录会话。
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        disabled={!cfg.localApiToken}
+                        checked={cfg.localApiAuthEnabled}
+                        onChange={(e) => setCfg({ ...cfg, localApiAuthEnabled: e.target.checked })}
+                        className="w-4 h-4 accent-[#2563eb]"
+                      />
                     </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    disabled={!cfg.localApiToken}
-                    checked={cfg.localApiAuthEnabled}
-                    onChange={(e) => setCfg({ ...cfg, localApiAuthEnabled: e.target.checked })}
-                    className="w-4 h-4 accent-[#2563eb]"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <div className="text-[12.5px] font-medium text-[#334155] flex items-center gap-1.5">
-                    <KeyRound className="w-3.5 h-3.5 text-[#2563eb]" /> Local API Token
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      readOnly
-                      value={cfg.localApiToken || ''}
-                      className="flex-1 h-[34px] px-3 rounded-[8px] border border-[#dce4f2] bg-[#f8fafc] font-mono text-[12px] text-[#334155]"
-                    />
-                    <button
-                      onClick={handleCopyToken}
-                      disabled={!cfg.localApiToken}
-                      className="h-[34px] px-3 rounded-[8px] border border-[#dce4f2] text-[12px] text-[#334155] hover:border-[#2563eb] inline-flex items-center gap-1"
-                    >
-                      <Copy className="w-3.5 h-3.5" /> 复制
-                    </button>
-                    <button
-                      onClick={handleResetToken}
-                      disabled={!cfg.localApiToken}
-                      className="h-[34px] px-3 rounded-[8px] bg-[#eff5ff] text-[#2563eb] text-[12px] hover:bg-[#e0ecff] inline-flex items-center gap-1"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" /> 重置 Token
-                    </button>
-                  </div>
-                </div>
+                    <div className="space-y-1.5">
+                      <div className="text-[12.5px] font-medium text-[#334155] flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5 text-[#2563eb]" /> Local API Token
+                      </div>
+                      <div className="flex gap-2">
+                        <input
+                          readOnly
+                          value={cfg.localApiToken || ''}
+                          className="flex-1 h-[34px] px-3 rounded-[8px] border border-[#dce4f2] bg-[#f8fafc] font-mono text-[12px] text-[#334155]"
+                        />
+                        <button
+                          onClick={handleCopyToken}
+                          disabled={!cfg.localApiToken}
+                          className="h-[34px] px-3 rounded-[8px] border border-[#dce4f2] text-[12px] text-[#334155] hover:border-[#2563eb] inline-flex items-center gap-1"
+                        >
+                          <Copy className="w-3.5 h-3.5" /> 复制
+                        </button>
+                        <button
+                          onClick={handleResetToken}
+                          disabled={!cfg.localApiToken}
+                          className="h-[34px] px-3 rounded-[8px] bg-[#eff5ff] text-[#2563eb] text-[12px] hover:bg-[#e0ecff] inline-flex items-center gap-1"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" /> 重置 Token
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
                 <div className="flex items-center justify-between py-1">
                   <div className="font-medium text-[#334155]">动态代理提取 IP 成功后等待时间 (ms)</div>
                   <input

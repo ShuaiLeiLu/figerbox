@@ -7,6 +7,10 @@ on:
 
 permissions: {}
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   backend:
     if: github.ref == 'refs/heads/main'
@@ -44,10 +48,11 @@ jobs:
           docker build --platform linux/amd64 --tag "$image" ./backend
           docker run --detach --name backend-check --env BIT_ENV=production --publish 127.0.0.1:54545:54545 "$image"
           trap 'docker logs --tail 30 backend-check; docker rm --force --volumes backend-check' EXIT
-          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:54545/health |
+          curl --fail --silent --show-error --retry 15 --retry-all-errors --retry-delay 1 http://127.0.0.1:54545/health |
             jq -e '.success and (.data.service == "bitbrowser-lite-rust")'
           curl --fail --silent --show-error --json '{"username":"admin","password":"admin123"}' http://127.0.0.1:54545/auth/login |
             jq -e '.success == false'
+          test "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' http://127.0.0.1:54545/configs/all)" = 401
           proxy_image=$(sed -n 's/^    image: \(caddy:.*\)$/\1/p' deploy/compose.yml)
           docker pull --platform linux/amd64 "$proxy_image"
           docker run --rm --env PRODUCTION_HOST --volume "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" "$proxy_image" \
@@ -76,6 +81,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
+        shell: pwsh
       - name: Download and verify the Chromium runtime
         shell: pwsh
         env:
