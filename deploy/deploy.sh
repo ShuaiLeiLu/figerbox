@@ -2,14 +2,15 @@
 set -Eeuo pipefail
 umask 077
 
-command_pattern='^deploy ([0-9a-f]{40}) ([0-9]{1,3}(\.[0-9]{1,3}){3}) ([0-9]{1,5})$'
+command_pattern='^(deploy|deploy-artifact) ([0-9a-f]{40}) ([0-9]{1,3}(\.[0-9]{1,3}){3}) ([0-9]{1,5})$'
 if [[ ! ${SSH_ORIGINAL_COMMAND:-} =~ $command_pattern ]]; then
   echo 'Expected a deploy command with a commit SHA, production IP and HTTPS port.' >&2
   exit 2
 fi
-export RELEASE_SHA=${BASH_REMATCH[1]}
-export PRODUCTION_HOST=${BASH_REMATCH[2]}
-export PRODUCTION_PORT=${BASH_REMATCH[4]}
+mode=${BASH_REMATCH[1]}
+export RELEASE_SHA=${BASH_REMATCH[2]}
+export PRODUCTION_HOST=${BASH_REMATCH[3]}
+export PRODUCTION_PORT=${BASH_REMATCH[5]}
 
 root=/opt/fingerbox
 releases=$root/releases
@@ -19,8 +20,33 @@ flock -w 120 9
 staging=$(mktemp -d "$root/incoming.XXXXXX")
 trap 'rm -rf -- "$staging"' EXIT
 
-tar -xf - -C "$staging" compose.yml Caddyfile FingerBox-Docker-linux-amd64.tar.gz
-docker load --input "$staging/FingerBox-Docker-linux-amd64.tar.gz"
+docker_archive=FingerBox-Docker-linux-amd64.tar.gz
+if [[ $mode == deploy-artifact ]]; then
+  IFS= read -r artifact_url
+  IFS= read -r artifact_sha256
+  if [[ ! $artifact_url =~ ^https://[a-z0-9]+\.blob\.core\.windows\.net/ ||
+    $artifact_url == *\"* || $artifact_url == *\\* || ! $artifact_sha256 =~ ^[0-9a-f]{64}$ ]]; then
+    echo 'Invalid GitHub artifact download metadata.' >&2
+    exit 2
+  fi
+  tar -xf - -C "$staging" compose.yml Caddyfile
+  echo 'Downloading the GitHub Docker artifact on the production server.'
+  printf 'url = "%s"\n' "$artifact_url" | curl --config - --fail --silent --show-error \
+    --connect-timeout 10 --max-time 240 --retry 2 --output "$staging/docker-artifact.zip"
+  python3 - "$staging/docker-artifact.zip" "$staging/$docker_archive" "$docker_archive" <<'PYTHON'
+import shutil
+import sys
+import zipfile
+
+source, destination, entry = sys.argv[1:]
+with zipfile.ZipFile(source) as archive, archive.open(entry) as image, open(destination, 'wb') as output:
+    shutil.copyfileobj(image, output)
+PYTHON
+  (cd "$staging"; printf '%s  %s\n' "$artifact_sha256" "$docker_archive" | sha256sum --check --status)
+else
+  tar -xf - -C "$staging" compose.yml Caddyfile "$docker_archive"
+fi
+docker load --input "$staging/$docker_archive"
 docker image inspect "fingerbox-production-backend:$RELEASE_SHA" >/dev/null
 
 candidate=$releases/$RELEASE_SHA
