@@ -45,9 +45,6 @@ jobs:
           NODE
       - name: Build and smoke-test the production backend
         id: image
-        env:
-          PRODUCTION_HOST: ${{ steps.config.outputs.production_host }}
-          PRODUCTION_PORT: ${{ steps.config.outputs.production_port }}
         run: |
           image="fingerbox-production-backend:$GITHUB_SHA"
           docker build --platform linux/amd64 --tag "$image" ./backend
@@ -58,11 +55,7 @@ jobs:
           curl --fail --silent --show-error --json '{"username":"admin","password":"admin123"}' http://127.0.0.1:54545/auth/login |
             jq -e '.success == false'
           test "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' http://127.0.0.1:54545/configs/all)" = 401
-          proxy_image=$(sed -n 's/^    image: \(caddy:.*\)$/\1/p' deploy/compose.yml)
-          docker pull --platform linux/amd64 "$proxy_image"
-          docker run --rm --env PRODUCTION_HOST --env PRODUCTION_PORT --volume "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" "$proxy_image" \
-            caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile
-          docker save "$image" "$proxy_image" | gzip -1 > FingerBox-Docker-linux-amd64.tar.gz
+          docker save "$image" | gzip -1 > FingerBox-Docker-linux-amd64.tar.gz
           digest=$(sha256sum FingerBox-Docker-linux-amd64.tar.gz | cut -d ' ' -f 1)
           printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
@@ -166,7 +159,7 @@ jobs:
             --header 'Accept: application/vnd.github+json' \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$DOCKER_ARTIFACT_ID/zip")
           : "${artifact_url:?GitHub artifact download redirect is missing}"
-          { printf '%s\n' "$artifact_url" "$DOCKER_ARCHIVE_SHA256"; tar -cf - compose.yml Caddyfile; } |
+          { printf '%s\n' "$artifact_url" "$DOCKER_ARCHIVE_SHA256"; tar -cf - compose.yml; } |
             ssh -T -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o IdentitiesOnly=yes \
               -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -i "$ssh_dir/key" \
               "root@$PRODUCTION_HOST" "deploy-artifact $GITHUB_SHA $PRODUCTION_HOST $PRODUCTION_PORT"

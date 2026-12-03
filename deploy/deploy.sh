@@ -29,7 +29,7 @@ if [[ $mode == deploy-artifact ]]; then
     echo 'Invalid GitHub artifact download metadata.' >&2
     exit 2
   fi
-  tar -xf - -C "$staging" compose.yml Caddyfile
+  tar -xf - -C "$staging" compose.yml
   echo 'Downloading the GitHub Docker artifact on the production server.'
   printf 'url = "%s"\n' "$artifact_url" | curl --config - --fail --silent --show-error \
     --connect-timeout 10 --max-time 240 --retry 2 --output "$staging/docker-artifact.zip"
@@ -44,7 +44,7 @@ with zipfile.ZipFile(source) as archive, archive.open(entry) as image, open(dest
 PYTHON
   (cd "$staging"; printf '%s  %s\n' "$artifact_sha256" "$docker_archive" | sha256sum --check --status)
 else
-  tar -xf - -C "$staging" compose.yml Caddyfile "$docker_archive"
+  tar -xf - -C "$staging" compose.yml "$docker_archive"
 fi
 docker load --input "$staging/$docker_archive"
 docker image inspect "fingerbox-production-backend:$RELEASE_SHA" >/dev/null
@@ -52,13 +52,11 @@ docker image inspect "fingerbox-production-backend:$RELEASE_SHA" >/dev/null
 candidate=$releases/$RELEASE_SHA
 previous=$(readlink "$root/current" || true)
 mkdir -p "$candidate"
-for file in compose.yml Caddyfile; do
-  if [[ -f "$candidate/$file" ]]; then
-    cmp "$staging/$file" "$candidate/$file"
-  else
-    install -m 644 "$staging/$file" "$candidate/$file"
-  fi
-done
+if [[ -f "$candidate/compose.yml" ]]; then
+  cmp "$staging/compose.yml" "$candidate/compose.yml"
+else
+  install -m 644 "$staging/compose.yml" "$candidate/compose.yml"
+fi
 printf 'RELEASE_SHA=%s\nPRODUCTION_HOST=%s\nPRODUCTION_PORT=%s\n' \
   "$RELEASE_SHA" "$PRODUCTION_HOST" "$PRODUCTION_PORT" > "$candidate/release.env"
 
@@ -76,7 +74,7 @@ check_https() {
 }
 
 compose "$candidate" config --quiet
-if compose "$candidate" up --detach --wait --wait-timeout 60; then
+if compose "$candidate" up --detach --no-deps --wait --wait-timeout 60 backend; then
   for attempt in {1..30}; do
     if check_https; then
       ln -s "$candidate" "$staging/current"
@@ -98,8 +96,8 @@ compose "$candidate" ps --all >&2 || true
 echo 'Deployment logs are available on the server in /opt/fingerbox/failed-deployment.log.' >&2
 if [[ -n $previous && $previous != "$candidate" ]]; then
   echo "Restoring production release ${previous##*/}." >&2
-  (unset RELEASE_SHA PRODUCTION_HOST PRODUCTION_PORT; compose "$previous" up --detach --wait --wait-timeout 60)
+  (unset RELEASE_SHA PRODUCTION_HOST PRODUCTION_PORT; compose "$previous" up --detach --no-deps --wait --wait-timeout 60 backend)
 elif [[ -z $previous ]]; then
-  compose "$candidate" down
+  compose "$candidate" stop backend
 fi
 exit 1

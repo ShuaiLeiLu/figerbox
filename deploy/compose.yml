@@ -1,6 +1,7 @@
 services:
   backend:
     image: fingerbox-production-backend:${RELEASE_SHA:?Set RELEASE_SHA}
+    container_name: fingerbox-backend
     pull_policy: never
     restart: unless-stopped
     environment:
@@ -15,33 +16,10 @@ services:
     cap_drop:
       - ALL
 
-  caddy:
-    image: caddy:2.11.9-alpine
-    pull_policy: never
-    restart: unless-stopped
-    environment:
-      PRODUCTION_HOST: ${PRODUCTION_HOST:?Set PRODUCTION_HOST}
-      PRODUCTION_PORT: ${PRODUCTION_PORT:?Set PRODUCTION_PORT}
-    ports:
-      - "${PRODUCTION_PORT}:${PRODUCTION_PORT}"
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-      - caddy-config:/config
-    networks:
-      - production
-    depends_on:
-      backend:
-        condition: service_healthy
-
 networks:
   production:
-    driver_opts:
-      com.docker.network.bridge.name: br-fingerbox
+    external: true
+    name: fingerbox-production_production
 
 volumes:
   backend-data:
-  caddy-data:
-    external: true
-    name: zhisuan-production_caddy-data
-  caddy-config:
