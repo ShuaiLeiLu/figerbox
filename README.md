@@ -6,7 +6,7 @@
 
 - **Docker Rust 后端容器（`bitbrowser-lite-backend`）**：`backend/Dockerfile` + `docker-compose.yml`
   - 监听 `127.0.0.1:54545`（独立端口，不与原版比特浏览器 `54345` 冲突），**不在本机编译或运行任何 `bitbrowser-backend.exe`**
-  - **SQLite 持久化**：容器内动态链接 `libsqlite3.so.0`（WAL 模式），数据持久化至 Docker Volume `bitbrowser_lite_data:/data/db.sqlite`
+  - **PostgreSQL 持久化**：后端通过 `BIT_DATABASE_URL` 或 `BIT_DATABASE_URL_FILE` 连接已有实例。Docker 数据卷用于缓存和本地文件。
   - **完整业务与指纹引擎**：`axum` 提供 1:1 兼容原版的 `/browser/*`、`/group/*`、`/proxy/*`、`/checkagent`、`/browser/build-args`、`/stats`、`/configs/*`、`/sse` 接口
 - **Electron 桌面端（Windows 宿主机）**：`electron/main.cjs` + `electron/host-browser.cjs` + React 18 / Tailwind CSS
   - 仅连接 Docker 后端（`http://127.0.0.1:54545`），只负责宿主机桌面 GUI 能力：拉起本地 C++ 指纹内核 `adryfish/fingerprint-chromium 148.0.7778.215`、宿主机本地回环代理账密桥接（HTTP Basic / SOCKS5 RFC 1929 / SSH `-D`）、CDP 窗口宫格平铺/地理定位/优雅关闭、以及本地 `BrowserCache/<id>` 管理。
@@ -15,13 +15,14 @@
 
 - GitHub 构建的 Windows 安装包预配置正式 API 地址。
 - 推送至 `main` 会触发 GitHub Actions。工作流构建 Linux Docker 镜像和 Windows x64 安装包，通过 SSH 触发服务器下载并校验镜像归档，核验 HTTPS 后创建 GitHub Release。Release 附带安装包、Docker 镜像归档和 SHA-256 校验文件。
-- 服务器通过 Docker Compose 运行 `fingerbox-backend`，SQLite 使用独立持久卷。生产 HTTPS 由服务器 `/opt/caddy` 的共享 Caddy 提供，转发至后端容器。新建生产数据库通过登录页注册团队主账号。
+- 生产环境通过 Docker Compose 运行 `fingerbox-backend`，通过内部 Docker 网络连接已有 `postgres` 实例中的 FingerBox 独立数据库。连接信息存放在服务器的私有文件中。生产 HTTPS 由服务器 `/opt/caddy` 的共享 Caddy 提供。首次使用时，在登录页注册团队主账号。
 - 生产部署使用 GitHub `production` 环境中的 `PRODUCTION_SSH_PRIVATE_KEY` 和 `PRODUCTION_SSH_KNOWN_HOSTS`。服务器上的受限 SSH 密钥调用 `/opt/fingerbox/deploy.sh`，健康检查失败时恢复到上一个可用版本。
 
 ## 本地开发
 
 ```powershell
 # 1. 启动 Docker 中的 Rust 后端（首次会自动构建镜像）
+$env:BIT_DATABASE_URL = 'postgresql://USER:PASSWORD@host.docker.internal:5432/fingerbox?sslmode=disable'
 docker compose up -d --build
 
 # 2. 启动桌面端（或直接运行一键脚本，脚本会自动检查/启动 Docker 后端再打开 Electron）

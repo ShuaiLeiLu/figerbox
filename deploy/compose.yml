@@ -6,11 +6,16 @@ services:
     restart: unless-stopped
     environment:
       BIT_ENV: production
+      BIT_DATABASE_URL_FILE: /run/secrets/database_url
       TZ: Asia/Shanghai
     volumes:
       - backend-data:/data
+    secrets:
+      - database_url
     networks:
-      - production
+      production:
+        gw_priority: 1
+      database:
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -20,6 +25,13 @@ networks:
   production:
     external: true
     name: fingerbox-production_production
+  database:
+    external: true
+    name: fingerbox-db
 
 volumes:
   backend-data:
+
+secrets:
+  database_url:
+    file: /opt/fingerbox/secrets/database-url

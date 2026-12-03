@@ -17,6 +17,20 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: fingerbox
+          POSTGRES_USER: fingerbox
+          POSTGRES_PASSWORD: ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fingerbox -d fingerbox"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 15
     outputs:
       production_url: ${{ steps.config.outputs.production_url }}
       production_host: ${{ steps.config.outputs.production_host }}
@@ -48,13 +62,24 @@ jobs:
         run: |
           image="fingerbox-production-backend:$GITHUB_SHA"
           docker build --platform linux/amd64 --tag "$image" ./backend
-          docker run --detach --name backend-check --env BIT_ENV=production --publish 127.0.0.1:54545:54545 "$image"
+          docker run --detach --name backend-check --env BIT_ENV=production \
+            --add-host host.docker.internal:host-gateway \
+            --env 'BIT_DATABASE_URL=postgresql://fingerbox:ci-only@host.docker.internal:5432/fingerbox?sslmode=disable' \
+            --publish 127.0.0.1:54545:54545 "$image"
           trap 'docker logs --tail 30 backend-check; docker rm --force --volumes backend-check' EXIT
           curl --fail --silent --show-error --retry 15 --retry-all-errors --retry-delay 1 http://127.0.0.1:54545/health |
             jq -e '.success and (.data.service == "bitbrowser-lite-rust")'
           curl --fail --silent --show-error --json '{"username":"admin","password":"admin123"}' http://127.0.0.1:54545/auth/login |
             jq -e '.success == false'
           test "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' http://127.0.0.1:54545/configs/all)" = 401
+          token=$(curl --fail --silent --show-error --json '{"username":"pg_ci","password":"ci-only"}' \
+            http://127.0.0.1:54545/auth/register | jq -er '.data.token')
+          curl --fail --silent --show-error --header "Authorization: Bearer $token" \
+            --json '{"groupName":"PostgreSQL CI"}' http://127.0.0.1:54545/group/add |
+            jq -e '.success'
+          curl --fail --silent --show-error --header "Authorization: Bearer $token" \
+            --json '{"page":0,"pageSize":10,"keyword":"postgresql"}' http://127.0.0.1:54545/group/list |
+            jq -e '.success and (.data.totalNum == 1)'
           docker save "$image" | gzip -1 > FingerBox-Docker-linux-amd64.tar.gz
           digest=$(sha256sum FingerBox-Docker-linux-amd64.tar.gz | cut -d ' ' -f 1)
           printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
@@ -159,7 +184,7 @@ jobs:
             --header 'Accept: application/vnd.github+json' \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$DOCKER_ARTIFACT_ID/zip")
           : "${artifact_url:?GitHub artifact download redirect is missing}"
-          { printf '%s\n' "$artifact_url" "$DOCKER_ARCHIVE_SHA256"; tar -cf - compose.yml; } |
+          { printf '%s\n' "$artifact_url" "$DOCKER_ARCHIVE_SHA256"; tar -cf - compose.yml migrate-legacy.py; } |
             ssh -T -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o IdentitiesOnly=yes \
               -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -i "$ssh_dir/key" \
               "root@$PRODUCTION_HOST" "deploy-artifact $GITHUB_SHA $PRODUCTION_HOST $PRODUCTION_PORT"
