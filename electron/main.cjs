@@ -5,6 +5,7 @@ const http = require('http');
 const https = require('https');
 const { HostBrowserManager } = require('./host-browser.cjs');
 const { DesktopBridge } = require('./desktop-bridge.cjs');
+const { DesktopLocalApiServer } = require('./local-api.cjs');
 const {
   detectExternalBrowsers,
   fetchExternalLocalApi,
@@ -24,6 +25,7 @@ let tray = null;
 let closeAction = 'exit'; // 'exit' | 'tray'
 let hostBrowser = null;
 let desktopBridge = null;
+let localApiServer = null;
 let isQuitting = false;
 
 function ensureTray() {
@@ -273,13 +275,17 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     hostBrowser = new HostBrowserManager(APP_ROOT, app.getPath('userData'), currentBackendUrl);
     desktopBridge = new DesktopBridge(hostBrowser);
+    localApiServer = new DesktopLocalApiServer(hostBrowser);
     setupIpc();
+    // Start BitBrowser-compatible desktop Local API on 127.0.0.1:54545 (zero-token localhost reuse of logged-in desktop session)
+    await localApiServer.start();
     // Open the login screen even if the API is still starting.
     await waitForDockerBackend(2500);
     createMainWindow();
   });
 
   app.on('before-quit', async (e) => {
+    localApiServer?.stop();
     desktopBridge?.stop();
     const hasWindows = hostBrowser && (hostBrowser.running.size > 0 || hostBrowser.opening.size > 0);
     if (hasWindows && !isQuitting) {
