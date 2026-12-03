@@ -1032,6 +1032,7 @@ class HostBrowserManager {
   async _openBrowser(id, extraArgs) {
     let bridgeKey;
     let child;
+    let autoFillScript = '';
     try {
       this._notifyOpening(id, '正在准备环境配置...', 'info');
 
@@ -1211,11 +1212,8 @@ class HostBrowserManager {
           try { if (fs.existsSync(histFile)) fs.rmSync(histFile, { force: true }); } catch {}
         }
 
-        // Built-in AutoFill Helper Extension if profile or global credentials configured
-        const autoFillDir = this._prepareAutoFillExtension(profile, extCfg?.autoFillCredentials || []);
-        if (autoFillDir) {
-          extPaths.push(autoFillDir);
-        }
+        // Built-in AutoFill script (injected via CDP Target.setAutoAttach so it works in Chromium 148 even when --load-extension is restricted)
+        autoFillScript = this._buildAutoFillScript(profile, extCfg?.autoFillCredentials || []);
 
         // Global Chrome Bookmarks injection (merge or replace)
         if (extCfg && Array.isArray(extCfg.bookmarks) && extCfg.bookmarks.length > 0) {
@@ -1324,8 +1322,19 @@ class HostBrowserManager {
         await Promise.all(postTasks);
       }
 
-      if (this.stopRequestedIds.has(id)) throw new Error('已取消打开');
-      if (child.exitCode !== null || child.signalCode !== null) throw new Error('Chromium 已退出');
+      // Attach persistent CDP AutoFill watcher (auto-fills Email, SPA Step-2 Password, and Step-3 live 2FA across all tabs)
+      const autoFillWatcher = autoFillScript
+        ? this._startAutoFillCdpWatcher(endpoints.wsEndpoint, autoFillScript)
+        : null;
+
+      if (this.stopRequestedIds.has(id)) {
+        try { autoFillWatcher && autoFillWatcher.close(); } catch {}
+        throw new Error('已取消打开');
+      }
+      if (child.exitCode !== null || child.signalCode !== null) {
+        try { autoFillWatcher && autoFillWatcher.close(); } catch {}
+        throw new Error('Chromium 已退出');
+      }
       const driver = path.join(path.dirname(chromeExe), 'chromedriver.exe');
       const info = {
         id,
@@ -1338,11 +1347,13 @@ class HostBrowserManager {
         driver: fs.existsSync(driver) ? driver : '',
         proc: child,
         bridgeKey,
+        autoFillWatcher,
       };
       this.running.set(id, info);
 
       const registered = this._api('/browser/event/opened', 'POST', this._openResult(info)).catch(() => {});
       child.once('exit', async () => {
+        try { autoFillWatcher && autoFillWatcher.close(); } catch {}
         if (this.running.get(id) === info && !this.closing.has(id)) {
           this.running.delete(id);
           this.proxyPool.release(id, info.bridgeKey);
@@ -1942,29 +1953,366 @@ class HostBrowserManager {
     }
   }
 
-  _prepareAutoFillExtension(profile, globalCreds = []) {
+  _buildAutoFillScript(profile, globalCreds = []) {
     const rules = [];
-    const profileTargetUrl = (profile.url || profile.platform || '').trim();
-    if (profileTargetUrl && profile.username) {
-      rules.push({
-        url: profileTargetUrl,
-        username: profile.username,
-        password: profile.password || '',
-      });
+    const rawProfileUrls = String(profile.url || '')
+      .split(/[\r\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (profile.platform && !rawProfileUrls.includes(profile.platform.trim())) {
+      rawProfileUrls.push(profile.platform.trim());
     }
-    if (profile.platform && profile.url && profile.platform !== profile.url && profile.username) {
-      rules.push({
-        url: profile.platform,
-        username: profile.username,
-        password: profile.password || '',
-      });
+    if (profile.username || profile.password || profile.faSecretKey) {
+      const targetUrls = rawProfileUrls.length ? rawProfileUrls : ['accounts.google.com'];
+      for (const u of targetUrls) {
+        rules.push({
+          url: u,
+          username: profile.username || '',
+          password: profile.password || '',
+          faSecretKey: profile.faSecretKey || '',
+        });
+      }
+      if (/@gmail\.com$/i.test(profile.username || '') || /gmail|google/i.test(profile.platform || '')) {
+        rules.push({
+          url: 'https://accounts.google.com/',
+          username: profile.username || '',
+          password: profile.password || '',
+          faSecretKey: profile.faSecretKey || '',
+        });
+      }
     }
     for (const c of globalCreds || []) {
-      if (c && c.url && c.username) {
-        rules.push({ url: c.url, username: c.username, password: c.password || '' });
+      if (c && c.url && (c.username || c.password)) {
+        rules.push({
+          url: c.url,
+          username: c.username || '',
+          password: c.password || '',
+          faSecretKey: c.faSecretKey || '',
+        });
       }
     }
     if (rules.length === 0) return '';
+
+    return `
+      (function() {
+        if (window.__fbAutoFillMounted) return;
+        const protoOk = location.protocol === 'http:' || location.protocol === 'https:';
+        if (!protoOk) return;
+        const rules = ${JSON.stringify(rules)};
+        const host = location.hostname.toLowerCase();
+        const href = location.href.toLowerCase();
+        const rootDomain = (h) => {
+          const parts = String(h || '').toLowerCase().split('.').filter(Boolean);
+          return parts.length >= 2 ? parts.slice(-2).join('.') : parts.join('.');
+        };
+        const curRoot = rootDomain(host);
+        const match = rules.find((r) => {
+          const raw = String(r.url || '').trim();
+          if (!raw) return false;
+          try {
+            const u = new URL(/^https?:\\/\\//i.test(raw) ? raw : 'https://' + raw);
+            const rh = u.hostname.toLowerCase();
+            if (!rh.includes('.')) return false;
+            return host === rh || host.endsWith('.' + rh) || rh.endsWith('.' + host) || (curRoot && curRoot === rootDomain(rh));
+          } catch {
+            return href.includes(raw.toLowerCase());
+          }
+        });
+        if (!match) return;
+        window.__fbAutoFillMounted = true;
+
+        const extractBase32 = (input) => {
+          let raw = String(input || '').trim();
+          if (!raw) return '';
+          if (/^otpauth:\\/\\//i.test(raw)) {
+            try {
+              const s = new URL(raw).searchParams.get('secret');
+              if (s) raw = s;
+            } catch {}
+          }
+          return raw.toUpperCase().replace(/[^A-Z2-7]/g, '');
+        };
+        const base32ToBytes = (input) => {
+          const alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+          const cleaned = extractBase32(input);
+          let bits = 0, val = 0;
+          const out = [];
+          for (const ch of cleaned) {
+            const idx = alpha.indexOf(ch);
+            if (idx < 0) continue;
+            val = (val << 5) | idx;
+            bits += 5;
+            if (bits >= 8) { out.push((val >>> (bits - 8)) & 0xff); bits -= 8; }
+          }
+          return new Uint8Array(out);
+        };
+        const sha1 = (bytes) => {
+          const len = bytes.length, bitLen = len * 8;
+          const padded = new Uint8Array(Math.ceil((len + 9) / 64) * 64);
+          padded.set(bytes);
+          padded[len] = 0x80;
+          const dv = new DataView(padded.buffer);
+          dv.setUint32(padded.length - 8, Math.floor(bitLen / 0x100000000), false);
+          dv.setUint32(padded.length - 4, bitLen >>> 0, false);
+          let h0 = 0x67452301, h1 = 0xefcdab89, h2 = 0x98badcfe, h3 = 0x10325476, h4 = 0xc3d2e1f0;
+          const w = new Int32Array(80);
+          const rol = (v, n) => ((v << n) | (v >>> (32 - n))) | 0;
+          for (let i = 0; i < padded.length; i += 64) {
+            for (let t = 0; t < 16; t++) w[t] = dv.getInt32(i + t * 4, false);
+            for (let t = 16; t < 80; t++) w[t] = rol(w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16], 1);
+            let a = h0, b = h1, c = h2, d = h3, e = h4;
+            for (let t = 0; t < 80; t++) {
+              let f, k;
+              if (t < 20) { f = (b & c) | ((~b) & d); k = 0x5a827999; }
+              else if (t < 40) { f = b ^ c ^ d; k = 0x6ed9eba1; }
+              else if (t < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdc; }
+              else { f = b ^ c ^ d; k = 0xca62c1d6; }
+              const tmp = (rol(a, 5) + f + e + k + w[t]) | 0;
+              e = d; d = c; c = rol(b, 30); b = a; a = tmp;
+            }
+            h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0; h4 = (h4 + e) | 0;
+          }
+          const out = new Uint8Array(20);
+          const odv = new DataView(out.buffer);
+          odv.setInt32(0, h0, false); odv.setInt32(4, h1, false); odv.setInt32(8, h2, false);
+          odv.setInt32(12, h3, false); odv.setInt32(16, h4, false);
+          return out;
+        };
+        const computeTotp = (secret) => {
+          const kb = base32ToBytes(secret);
+          if (!kb.length) return '';
+          const counter = Math.floor(Math.floor(Date.now() / 1000) / 30);
+          const msg = new Uint8Array(8);
+          const dv = new DataView(msg.buffer);
+          dv.setUint32(0, Math.floor(counter / 0x100000000), false);
+          dv.setUint32(4, counter >>> 0, false);
+          const k = kb.length > 64 ? sha1(kb) : kb;
+          const ipad = new Uint8Array(64 + 8), opad = new Uint8Array(84);
+          for (let i = 0; i < 64; i++) { const b = i < k.length ? k[i] : 0; ipad[i] = b ^ 0x36; opad[i] = b ^ 0x5c; }
+          ipad.set(msg, 64); opad.set(sha1(ipad), 64);
+          const sig = sha1(opad);
+          const off = sig[19] & 0x0f;
+          const code = (((sig[off] & 0x7f) << 24) | ((sig[off + 1] & 0xff) << 16) | ((sig[off + 2] & 0xff) << 8) | (sig[off + 3] & 0xff)) % 1000000;
+          return String(code).padStart(6, '0');
+        };
+
+        const isVisible = (el) => {
+          if (!el || el.disabled || el.readOnly) return false;
+          if (el.getAttribute('aria-hidden') === 'true' || el.type === 'hidden') return false;
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 10 && r.height > 10;
+        };
+
+        const filledSet = new WeakSet();
+        const setVal = (el, val) => {
+          if (!el || !val || filledSet.has(el) || el.value) return false;
+          filledSet.add(el);
+          try { el.focus(); } catch {}
+          const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+          if (proto && proto.set) proto.set.call(el, val); else el.value = val;
+          el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+          return true;
+        };
+
+        const findVisible = (selector) => {
+          const all = document.querySelectorAll(selector);
+          for (const el of all) {
+            if (isVisible(el)) return el;
+          }
+          return null;
+        };
+
+        const fill = () => {
+          if (match.password) {
+            const pwd = findVisible('input[type="password"], input[name="Passwd"], input[autocomplete="current-password"]');
+            if (pwd) setVal(pwd, match.password);
+          }
+          if (match.faSecretKey) {
+            const otp = findVisible('input#totpPin, input[name="totpPin"], input[autocomplete="one-time-code"], input[name*="totp" i], input[name*="2fa" i], input[aria-label*="code" i][type="tel"], input[aria-label*="验证码"]');
+            if (otp) {
+              const code = computeTotp(match.faSecretKey);
+              if (code) setVal(otp, code);
+            }
+          }
+          if (match.username) {
+            const user = findVisible('input#identifierId, input[type="email"], input[name="identifier"], input[autocomplete="username"], input[name*="user" i], input[name*="email" i], input[name*="login" i]');
+            if (user) setVal(user, match.username);
+          }
+        };
+
+        const mount = () => {
+          const root = document.documentElement || document.body;
+          if (!root) return;
+          fill();
+          let debounceTimer = null;
+          const scheduleFill = () => {
+            if (debounceTimer) clearTimeout(debounceTimer);
+            debounceTimer = setTimeout(fill, 160);
+          };
+          const obs = new MutationObserver(scheduleFill);
+          obs.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'aria-hidden', 'type'] });
+          window.addEventListener('hashchange', scheduleFill);
+          window.addEventListener('popstate', scheduleFill);
+          let ticks = 0;
+          const iv = setInterval(() => {
+            fill();
+            if (++ticks > 150) clearInterval(iv);
+          }, 700);
+        };
+
+        if (document.readyState === 'loading') {
+          document.addEventListener('DOMContentLoaded', mount, { once: true });
+        } else {
+          mount();
+        }
+      })();
+    `;
+  }
+
+  _startAutoFillCdpWatcher(browserWsUrl, scriptSource) {
+    if (!browserWsUrl || !scriptSource) return null;
+    try {
+      const u = new URL(browserWsUrl);
+      const socket = net.connect(Number(u.port), u.hostname);
+      const key = crypto.randomBytes(16).toString('base64');
+      let upgraded = false;
+      let buf = Buffer.alloc(0);
+      let msgChunks = [];
+      let seq = 1;
+      const attached = new Set();
+
+      const sendFrame = (text) => {
+        if (socket.destroyed) return;
+        const payload = Buffer.from(text, 'utf8');
+        const mask = crypto.randomBytes(4);
+        let header;
+        if (payload.length < 126) {
+          header = Buffer.alloc(2);
+          header[0] = 0x81;
+          header[1] = 0x80 | payload.length;
+        } else if (payload.length < 65536) {
+          header = Buffer.alloc(4);
+          header[0] = 0x81;
+          header[1] = 0x80 | 126;
+          header.writeUInt16BE(payload.length, 2);
+        } else {
+          header = Buffer.alloc(10);
+          header[0] = 0x81;
+          header[1] = 0x80 | 127;
+          header.writeBigUInt64BE(BigInt(payload.length), 2);
+        }
+        const masked = Buffer.alloc(payload.length);
+        for (let i = 0; i < payload.length; i++) masked[i] = payload[i] ^ mask[i & 3];
+        try { socket.write(Buffer.concat([header, mask, masked])); } catch {}
+      };
+
+      const sendCdp = (method, params = {}, sessionId) => {
+        const msg = sessionId ? { id: seq++, method, params, sessionId } : { id: seq++, method, params };
+        sendFrame(JSON.stringify(msg));
+      };
+
+      socket.on('connect', () => {
+        try { socket.setNoDelay(true); } catch {}
+        socket.write(
+          `GET ${u.pathname}${u.search} HTTP/1.1\r\n` +
+          `Host: ${u.host}\r\n` +
+          `Upgrade: websocket\r\n` +
+          `Connection: Upgrade\r\n` +
+          `Sec-WebSocket-Key: ${key}\r\n` +
+          `Sec-WebSocket-Version: 13\r\n\r\n`
+        );
+      });
+
+      socket.on('data', (chunk) => {
+        buf = Buffer.concat([buf, chunk]);
+        if (!upgraded) {
+          const idx = buf.indexOf('\r\n\r\n');
+          if (idx === -1) return;
+          const head = buf.slice(0, idx).toString('utf8');
+          if (!head.includes(' 101 ')) {
+            try { socket.destroy(); } catch {}
+            return;
+          }
+          upgraded = true;
+          buf = buf.slice(idx + 4);
+          sendCdp('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+        }
+
+        while (buf.length >= 2) {
+          const b0 = buf[0];
+          const b1 = buf[1];
+          const fin = (b0 & 0x80) !== 0;
+          const opcode = b0 & 0x0f;
+          const masked = (b1 & 0x80) !== 0;
+          let len = b1 & 0x7f;
+          let offset = 2;
+          if (len === 126) {
+            if (buf.length < 4) return;
+            len = buf.readUInt16BE(2);
+            offset = 4;
+          } else if (len === 127) {
+            if (buf.length < 10) return;
+            len = Number(buf.readBigUInt64BE(2));
+            offset = 10;
+          }
+          const maskLen = masked ? 4 : 0;
+          if (buf.length < offset + maskLen + len) return;
+          let payload = buf.slice(offset + maskLen, offset + maskLen + len);
+          if (masked) {
+            const m = buf.slice(offset, offset + 4);
+            const unmasked = Buffer.alloc(len);
+            for (let i = 0; i < len; i++) unmasked[i] = payload[i] ^ m[i & 3];
+            payload = unmasked;
+          }
+          buf = buf.slice(offset + maskLen + len);
+
+          if (opcode === 0x08) {
+            try { socket.destroy(); } catch {}
+            return;
+          }
+          if (opcode === 0x09) {
+            try { socket.write(Buffer.from([0x8a, 0x80, 0, 0, 0, 0])); } catch {}
+            continue;
+          }
+          if (opcode === 0x01 || opcode === 0x00) {
+            msgChunks.push(payload);
+            if (fin) {
+              const full = Buffer.concat(msgChunks).toString('utf8');
+              msgChunks = [];
+              try {
+                const m = JSON.parse(full);
+                if (m.method === 'Target.attachedToTarget' && m.params?.targetInfo?.type === 'page') {
+                  const sid = m.params.sessionId;
+                  if (sid && !attached.has(sid)) {
+                    attached.add(sid);
+                    sendCdp('Page.enable', {}, sid);
+                    sendCdp('Page.addScriptToEvaluateOnNewDocument', { source: scriptSource }, sid);
+                    sendCdp('Runtime.evaluate', { expression: scriptSource }, sid);
+                  }
+                }
+              } catch {}
+            }
+          }
+        }
+      });
+
+      socket.on('error', () => {});
+      return {
+        close: () => {
+          try { socket.destroy(); } catch {}
+        },
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  _prepareAutoFillExtension(profile, globalCreds = []) {
+    const contentJs = this._buildAutoFillScript(profile, globalCreds);
+    if (!contentJs) return '';
     const extDir = path.join(this.userDataDir, 'AutoFillExt', profile.id);
     fs.mkdirSync(extDir, { recursive: true });
     fs.writeFileSync(
@@ -1973,12 +2321,13 @@ class HostBrowserManager {
         {
           manifest_version: 3,
           name: 'FingerBox AutoFill Helper',
-          version: '1.0.0',
+          version: '1.1.0',
           content_scripts: [
             {
               matches: ['http://*/*', 'https://*/*'],
               js: ['content.js'],
               run_at: 'document_idle',
+              all_frames: true,
             },
           ],
         },
@@ -1986,36 +2335,6 @@ class HostBrowserManager {
         2
       )
     );
-    const contentJs = `
-      (function() {
-        const rules = ${JSON.stringify(rules)};
-        const href = location.href.toLowerCase();
-        const match = rules.find(r => {
-          try {
-            const u = new URL(r.url.startsWith('http') ? r.url : 'https://' + r.url);
-            return location.hostname.toLowerCase().includes(u.hostname.toLowerCase());
-          } catch {
-            return href.includes(String(r.url || '').toLowerCase());
-          }
-        });
-        if (!match) return;
-        const setVal = (el, val) => {
-          if (!el || el.value) return;
-          const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
-          if (proto && proto.set) proto.set.call(el, val); else el.value = val;
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-        };
-        const fill = () => {
-          const pwd = document.querySelector('input[type="password"]');
-          if (pwd && match.password) setVal(pwd, match.password);
-          const user = document.querySelector('input[type="email"], input[name*="user" i], input[name*="email" i], input[name*="login" i], input[type="text"]');
-          if (user && match.username) setVal(user, match.username);
-        };
-        fill();
-        setTimeout(fill, 1200);
-      })();
-    `;
     fs.writeFileSync(path.join(extDir, 'content.js'), contentJs, 'utf8');
     return extDir;
   }
