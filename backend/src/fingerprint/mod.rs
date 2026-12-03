@@ -233,8 +233,6 @@ pub fn build_chromium_args_str(
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
         "--disable-background-mode".into(),
-        "--disable-blink-features=AutomationControlled".into(),
-        "--disable-infobars".into(),
         "--password-store=basic".into(),
         "--metrics-recording-only".into(),
         "--no-service-autorun".into(),

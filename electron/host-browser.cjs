@@ -1294,7 +1294,14 @@ class HostBrowserManager {
       const workbenchUrl = pathToFileURL(workbenchPath).href;
 
       // Align CLI flags with profile's exact Chrome version & UA so even initial requests match
-      let flagArgs = (buildRes.args || []).filter((a) => String(a).startsWith('--'));
+      // Strip --disable-blink-features=AutomationControlled & --disable-infobars so Chrome never shows
+      // the unsupported-flag warning bar (we don't pass --enable-automation, so navigator.webdriver is already false!)
+      let flagArgs = (buildRes.args || []).filter((a) => {
+        const s = String(a).trim();
+        if (!s.startsWith('--')) return false;
+        if (s === '--disable-blink-features=AutomationControlled' || s === '--disable-infobars') return false;
+        return true;
+      });
       if (effectiveVer.full) {
         flagArgs = flagArgs.filter((a) => !String(a).startsWith('--fingerprint-brand-version='));
         flagArgs.push(`--fingerprint-brand-version=${effectiveVer.full}`);

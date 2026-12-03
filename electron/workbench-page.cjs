@@ -485,7 +485,13 @@ function buildWorkbenchHtml(data) {
         <div class="account-left">
           <div class="account-row">
             <div class="platform-box">
-              <div class="platform-badge">${escapeHtml((data.platform || data.name || 'W').slice(0, 1).toUpperCase())}</div>
+              <div class="platform-badge">${escapeHtml(
+                String(data.platform || data.name || 'W')
+                  .replace(/^https?:\/\/(www\.)?/i, '')
+                  .trim()
+                  .slice(0, 1)
+                  .toUpperCase() || 'W'
+              )}</div>
               <div class="platform-meta">
                 <div class="platform-top">
                   <span class="platform-name">${escapeHtml(data.platform || '账号平台')}</span>
@@ -807,11 +813,40 @@ function writeWorkbenchPage(userDataDir, profile, opts = {}) {
   const safeId = String(profile.id || 'default').replace(/[^a-zA-Z0-9_-]/g, '');
   const htmlPath = path.join(dir, `${safeId}.html`);
 
-  const rawUrls = String(profile.url || '')
-    .split(/[\r\n,]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const openUrls = rawUrls.map((u) => (/^https?:\/\//i.test(u) ? u : `https://${u}`));
+  const normalizeLaunchUrl = (raw) => {
+    const t = String(raw || '').trim();
+    if (!t) return '';
+    if (/^(https?|chrome-extension):\/\//i.test(t)) return t;
+    if (/^[a-z0-9-]+(\.[a-z0-9-]+)+([/:?#].*)?$/i.test(t)) return `https://${t}`;
+    const presetMap = {
+      'gmail邮箱': 'https://accounts.google.com/',
+      'gmail': 'https://accounts.google.com/',
+      'google': 'https://www.google.com/',
+      'youtube': 'https://www.youtube.com/',
+      '抖音': 'https://www.douyin.com/',
+      'tiktok': 'https://www.tiktok.com/',
+      'facebook': 'https://www.facebook.com/',
+      'instagram': 'https://www.instagram.com/',
+      'twitter': 'https://x.com/',
+      'x': 'https://x.com/',
+      'amazon': 'https://www.amazon.com/',
+      '亚马逊': 'https://www.amazon.com/',
+      'shopee': 'https://shopee.com/',
+      'paypal': 'https://www.paypal.com/',
+    };
+    return presetMap[t.toLowerCase()] || '';
+  };
+
+  const openUrls = [];
+  const pushUrl = (u) => {
+    const norm = normalizeLaunchUrl(u);
+    if (norm && !openUrls.includes(norm)) openUrls.push(norm);
+  };
+  // Include both platform URL/preset (e.g. https://www.douyin.com) and explicit open URLs
+  pushUrl(profile.platform);
+  for (const part of String(profile.url || '').split(/[\r\n,]+/)) {
+    pushUrl(part);
+  }
 
   const geo = opts.geoResult || {};
   const px = opts.proxyCfg || {};
