@@ -1073,11 +1073,19 @@ async function deepCaptureExternalProfiles(opts = {}) {
           // Headless Chromium reports synthetic 800x600 screen; ignore it so FingerBox keeps normal desktop resolution
           const res = usedHeadless && rawRes === '800x600' ? '' : rawRes;
           const cleanUa = String(runtimeFp.userAgent || '').replace(/HeadlessChrome\//g, 'Chrome/');
+          const uaVerMatch = cleanUa.match(/Chrome\/(\d{2,3})(?:\.(\d+\.\d+\.\d+))?/i);
+          const detectedMajor = uaVerMatch ? uaVerMatch[1] : '';
+          const detectedFull =
+            uaVerMatch && uaVerMatch[2] && uaVerMatch[2] !== '0.0.0'
+              ? `${uaVerMatch[1]}.${uaVerMatch[2]}`
+              : '';
           item.fingerprint = {
             ...item.fingerprint,
             ostype: osInfo.ostype,
             osName: osInfo.osName,
             os: runtimeFp.os || osInfo.os,
+            coreVersion: detectedMajor || item.fingerprint.coreVersion,
+            brandVersion: detectedFull || item.fingerprint.brandVersion,
             userAgent: cleanUa || item.fingerprint.userAgent,
             resolution: res || item.fingerprint.resolution,
             resolutionType: res ? '1' : item.fingerprint.resolutionType,
@@ -1095,6 +1103,19 @@ async function deepCaptureExternalProfiles(opts = {}) {
             doNotTrack: runtimeFp.doNotTrack || item.fingerprint.doNotTrack,
           };
         }
+      }
+      // Also preserve YunLogin's plain-JSON google.services.signin_scoped_device_id when available locally
+      if (provider === 'yunlogin' && sid) {
+        try {
+          const yunPref = path.join('C:\\.YunLogin\\User Data', `Shop-${sid}`, 'Default', 'Preferences');
+          if (fs.existsSync(yunPref)) {
+            const prefObj = JSON.parse(fs.readFileSync(yunPref, 'utf8'));
+            const devId = prefObj?.google?.services?.signin_scoped_device_id;
+            if (devId && typeof devId === 'string') {
+              item.fingerprint.deviceId = devId;
+            }
+          }
+        } catch {}
       }
     } catch {
       // Keep original metadata if capture fails for one window

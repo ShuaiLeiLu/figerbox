@@ -713,7 +713,23 @@ class HostBrowserManager {
     return null;
   }
 
-  async findChromeExecutable(preloadedSettings = null) {
+  async findChromeExecutable(preloadedSettings = null, preferredCoreVersion = '') {
+    const prefVer = String(preferredCoreVersion || '').trim().split('.')[0];
+    const candidateRoots = [
+      path.join(process.resourcesPath || '', 'runtime', 'chrome-bin'),
+      path.join(this.userDataDir, 'chrome-bin'),
+      path.join(this.appRoot, 'runtime', 'chrome-bin'),
+    ];
+    // 1. Multi-kernel routing: if profile requests a specific major version (e.g. 147, 141, 144, 150)
+    // and that exact binary directory is installed, launch the exact native kernel!
+    if (prefVer && /^\d{2,3}$/.test(prefVer)) {
+      for (const binRoot of candidateRoots) {
+        if (!binRoot) continue;
+        const exactDir = path.join(binRoot, prefVer);
+        const exactExe = this._scanChromeInDir(exactDir);
+        if (exactExe) return exactExe;
+      }
+    }
     if (this.cachedKernelPath && fs.existsSync(this.cachedKernelPath)) {
       return this.cachedKernelPath;
     }
@@ -726,11 +742,6 @@ class HostBrowserManager {
     } catch {
       // ignore if backend not ready yet
     }
-    const candidateRoots = [
-      path.join(process.resourcesPath || '', 'runtime', 'chrome-bin'),
-      path.join(this.userDataDir, 'chrome-bin'),
-      path.join(this.appRoot, 'runtime', 'chrome-bin'),
-    ];
     for (const binRoot of candidateRoots) {
       if (!binRoot) continue;
       const found = this._scanChromeInDir(binRoot);
@@ -972,7 +983,19 @@ class HostBrowserManager {
     return { cleared };
   }
 
-  _applyPreferencesPatch(userDataDir, patch) {
+  _getLocalDeviceId(profileId, fp = {}) {
+    const fromFp = String(fp.deviceId || fp.signinScopedDeviceId || '').trim();
+    if (fromFp) return fromFp;
+    if (!profileId) return '';
+    try {
+      const safeId = String(profileId).replace(/[^a-zA-Z0-9_-]/g, '');
+      const f = path.join(this.userDataDir, 'LocalDeviceIds', `${safeId}.txt`);
+      if (fs.existsSync(f)) return fs.readFileSync(f, 'utf8').trim();
+    } catch {}
+    return '';
+  }
+
+  _applyPreferencesPatch(userDataDir, patch, profile = null) {
     const defDir = path.join(userDataDir, 'Default');
     fs.mkdirSync(defDir, { recursive: true });
     const prefPath = path.join(defDir, 'Preferences');
@@ -995,6 +1018,15 @@ class HostBrowserManager {
         } else {
           prefs[k] = v;
         }
+      }
+    }
+    // Sync Google signin_scoped_device_id so migrated environments preserve their device UUID
+    if (profile) {
+      const deviceId = this._getLocalDeviceId(profile.id, profile.browserFingerPrint || {});
+      if (deviceId) {
+        prefs.google = prefs.google || {};
+        prefs.google.services = prefs.google.services || {};
+        prefs.google.services.signin_scoped_device_id = deviceId;
       }
     }
     fs.writeFileSync(prefPath, JSON.stringify(prefs, null, 2), 'utf8');
@@ -1046,9 +1078,10 @@ class HostBrowserManager {
         ),
       ]);
 
-      const chromeExe = await this.findChromeExecutable(settings);
+      const effectiveVer = this._resolveEffectiveCoreVersion(profile);
+      const chromeExe = await this.findChromeExecutable(settings, effectiveVer.major);
       if (!chromeExe) {
-        throw new Error('未找到指纹 Chromium 148 内核，请先点击顶部【内核状态】下载或指定 chrome.exe 路径');
+        throw new Error('未找到指纹 Chromium 内核，请先点击顶部【内核状态】下载或指定 chrome.exe 路径');
       }
 
       // Performance guard (matching BitBrowser jc.check())
@@ -1243,7 +1276,11 @@ class HostBrowserManager {
         // Non-fatal if extension merge temporarily fails
       }
 
-      this._applyPreferencesPatch(userDataDir, buildRes.preferencesPatch);
+      this._applyPreferencesPatch(userDataDir, buildRes.preferencesPatch, profile);
+
+      // Build aligned UA / Client-Hints override (Chrome 147 / 141 / 148) + full hardware fingerprint spoof script
+      const uaOverride = this._buildUserAgentOverride(profile, effectiveVer);
+      const fingerprintScript = this._buildFingerprintSpoofScript(profile, uaOverride);
 
       // Generate FingerBox Startup Security Workbench Page (IP / Proxy / Account / 2FA / Live Fingerprint)
       const localCookieRaw = this.getLocalProfileCookie(id) || (profile.cookie ? String(profile.cookie).trim() : '');
@@ -1251,16 +1288,24 @@ class HostBrowserManager {
       const workbenchPath = writeWorkbenchPage(this.userDataDir, profile, {
         geoResult,
         proxyCfg,
-        coreVersion: this._extractVersionFromPath(chromeExe).split('.')[0] || '148',
+        coreVersion: effectiveVer.major || this._extractVersionFromPath(chromeExe).split('.')[0] || '148',
         localCookieCount,
       });
       const workbenchUrl = pathToFileURL(workbenchPath).href;
 
-      // Replace positional startup URLs with Workbench tab so cookies finish CDP-injecting before user opens target sites via 一键启动
-      const flagArgs = (buildRes.args || []).filter((a) => String(a).startsWith('--'));
+      // Align CLI flags with profile's exact Chrome version & UA so even initial requests match
+      let flagArgs = (buildRes.args || []).filter((a) => String(a).startsWith('--'));
+      if (effectiveVer.full) {
+        flagArgs = flagArgs.filter((a) => !String(a).startsWith('--fingerprint-brand-version='));
+        flagArgs.push(`--fingerprint-brand-version=${effectiveVer.full}`);
+      }
+      if (uaOverride && uaOverride.userAgent) {
+        flagArgs = flagArgs.filter((a) => !String(a).startsWith('--user-agent='));
+        flagArgs.push(`--user-agent=${uaOverride.userAgent}`);
+      }
       buildRes.args = [...flagArgs, workbenchUrl];
 
-      this._notifyOpening(id, '正在启动 Chromium 148 窗口...', 'info');
+      this._notifyOpening(id, `正在启动 Chromium ${effectiveVer.major || '148'} 窗口...`, 'info');
       if (this.stopRequestedIds.has(id)) throw new Error('已取消打开');
       child = spawn(chromeExe, buildRes.args, {
         detached: false,
@@ -1270,6 +1315,13 @@ class HostBrowserManager {
 
       const startupError = new Promise((_, reject) => child.once('error', reject));
       const endpoints = await Promise.race([waitForCdp(debugPort), startupError]);
+
+      // Attach persistent CDP Controller (enforces exact Chrome 147/141 UA+ClientHints, WebGL GPU, Screen Resolution, DeviceMemory & 3-step AutoFill on EVERY tab before first request/JS)
+      const autoFillWatcher = this._startBrowserCdpController(endpoints.wsEndpoint, {
+        uaOverride,
+        fingerprintScript,
+        autoFillScript,
+      });
 
       // Run geolocation override & inject-once cookie sync in parallel
       const postTasks = [];
@@ -1322,11 +1374,6 @@ class HostBrowserManager {
         await Promise.all(postTasks);
       }
 
-      // Attach persistent CDP AutoFill watcher (auto-fills Email, SPA Step-2 Password, and Step-3 live 2FA across all tabs)
-      const autoFillWatcher = autoFillScript
-        ? this._startAutoFillCdpWatcher(endpoints.wsEndpoint, autoFillScript)
-        : null;
-
       if (this.stopRequestedIds.has(id)) {
         try { autoFillWatcher && autoFillWatcher.close(); } catch {}
         throw new Error('已取消打开');
@@ -1343,7 +1390,7 @@ class HostBrowserManager {
         debugPort,
         ws: endpoints.wsEndpoint,
         http: endpoints.httpEndpoint,
-        coreVersion: endpoints.coreVersion || this._extractVersionFromPath(chromeExe).split('.')[0],
+        coreVersion: effectiveVer.major || endpoints.coreVersion || this._extractVersionFromPath(chromeExe).split('.')[0],
         driver: fs.existsSync(driver) ? driver : '',
         proc: child,
         bridgeKey,
@@ -2172,8 +2219,237 @@ class HostBrowserManager {
     `;
   }
 
-  _startAutoFillCdpWatcher(browserWsUrl, scriptSource) {
-    if (!browserWsUrl || !scriptSource) return null;
+  _resolveEffectiveCoreVersion(profile) {
+    const fp = (profile && profile.browserFingerPrint) || {};
+    const ua = String(fp.userAgent || '');
+    const uaMatch = ua.match(/Chrome\/(\d{2,3})(?:\.(\d+\.\d+\.\d+))?/i);
+    const bvMatch = String(fp.brandVersion || '').match(/^(\d{2,3})(?:\.(\d+\.\d+\.\d+))?/);
+    const cvRaw = String(fp.coreVersion || '').trim();
+    const cvMatch = cvRaw.match(/^(\d{2,3})/);
+
+    // Prefer explicit UA version (e.g. YunLogin Chrome/147 or Chrome/141) over default 148
+    let major = '';
+    let full = '';
+    if (uaMatch && uaMatch[1]) {
+      major = uaMatch[1];
+      if (uaMatch[2] && uaMatch[2] !== '0.0.0') {
+        full = `${uaMatch[1]}.${uaMatch[2]}`;
+      }
+    }
+    if (!major && cvMatch) major = cvMatch[1];
+    if (!major && bvMatch) major = bvMatch[1];
+    if (!major) major = '148';
+
+    if (!full && bvMatch && bvMatch[1] === major && bvMatch[2]) {
+      full = `${bvMatch[1]}.${bvMatch[2]}`;
+    }
+    if (!full) {
+      const knownFull = {
+        '150': '150.0.7871.186',
+        '148': '148.0.7778.215',
+        '147': '147.0.7727.56',
+        '146': '146.0.7680.153',
+        '145': '145.0.7632.116',
+        '144': '144.0.7559.132',
+        '143': '143.0.7499.169',
+        '142': '142.0.7444.175',
+        '141': '141.0.7390.123',
+        '140': '140.0.7339.127',
+      };
+      full = knownFull[major] || `${major}.0.0.0`;
+    }
+    return { major, full };
+  }
+
+  _buildUserAgentOverride(profile, effectiveVer) {
+    const fp = (profile && profile.browserFingerPrint) || {};
+    const ver = effectiveVer || this._resolveEffectiveCoreVersion(profile);
+    const osNameLower = String(fp.osName || 'Windows').toLowerCase();
+    const isMac = osNameLower.includes('mac');
+    const isLinux = osNameLower.includes('linux');
+    const platform = isMac ? 'MacIntel' : isLinux ? 'Linux x86_64' : 'Win32';
+    const chPlatform = isMac ? 'macOS' : isLinux ? 'Linux' : 'Windows';
+    const platformVersion = String(fp.platformVersion || (isMac ? '14.5.0' : isLinux ? '6.6.0' : '14.0.0')).trim();
+    const architecture = String(fp.architecture || (isMac ? 'arm' : 'x86')).trim();
+    const bitness = String(fp.bitness || 64);
+
+    let userAgent = String(fp.userAgent || '').trim();
+    if (!userAgent) {
+      userAgent = isMac
+        ? `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${ver.major}.0.0.0 Safari/537.36`
+        : isLinux
+        ? `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${ver.major}.0.0.0 Safari/537.36`
+        : `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${ver.major}.0.0.0 Safari/537.36`;
+    }
+
+    const notABrand = Number(ver.major) % 2 === 0 ? 'Not)A;Brand' : 'Not.A/Brand';
+    const notABrandVer = Number(ver.major) % 2 === 0 ? '99' : '8';
+    const userAgentMetadata = {
+      brands: [
+        { brand: 'Google Chrome', version: String(ver.major) },
+        { brand: notABrand, version: notABrandVer },
+        { brand: 'Chromium', version: String(ver.major) },
+      ],
+      fullVersionList: [
+        { brand: 'Google Chrome', version: String(ver.full) },
+        { brand: notABrand, version: `${notABrandVer}.0.0.0` },
+        { brand: 'Chromium', version: String(ver.full) },
+      ],
+      platform: chPlatform,
+      platformVersion,
+      architecture,
+      model: '',
+      mobile: String(fp.ostype || '').toLowerCase() === 'android' || String(fp.ostype || '').toLowerCase() === 'ios',
+      bitness,
+      wow64: false,
+    };
+
+    const payload = { userAgent, platform, userAgentMetadata };
+    if (fp.languages && !fp.isIpCreateLanguage) {
+      payload.acceptLanguage = String(fp.languages).trim();
+    }
+    return payload;
+  }
+
+  _buildFingerprintSpoofScript(profile, uaOverride = null) {
+    const fp = (profile && profile.browserFingerPrint) || {};
+    const webglVendor = String(fp.webglVendor || '').trim();
+    const webglRenderer = String(fp.webglRenderer || '').trim();
+    const deviceMemory = Number(fp.deviceMemory || 0);
+    const hardwareConcurrency = Number(fp.hardwareConcurrency || 0);
+    const dpr = Number(fp.devicePixelRatio || 0);
+    const colorDepth = Number(fp.colorDepth || 24);
+    let screenW = 0;
+    let screenH = 0;
+    const resMatch = String(fp.resolution || '').match(/(\d{3,4})\s*[xX×*]\s*(\d{3,4})/);
+    if (resMatch) {
+      screenW = Number(resMatch[1]);
+      screenH = Number(resMatch[2]);
+    }
+    const uaMeta = uaOverride && uaOverride.userAgentMetadata ? uaOverride.userAgentMetadata : null;
+    if (!webglVendor && !webglRenderer && !deviceMemory && !hardwareConcurrency && !screenW && !uaMeta) {
+      return '';
+    }
+    const cfg = {
+      webglVendor,
+      webglRenderer,
+      deviceMemory: Number.isFinite(deviceMemory) && deviceMemory > 0 ? deviceMemory : 0,
+      hardwareConcurrency: Number.isFinite(hardwareConcurrency) && hardwareConcurrency > 0 ? hardwareConcurrency : 0,
+      screenW,
+      screenH,
+      dpr: Number.isFinite(dpr) && dpr > 0 ? dpr : 0,
+      colorDepth: Number.isFinite(colorDepth) && colorDepth > 0 ? colorDepth : 24,
+      uaMeta,
+    };
+
+    return `
+      (function() {
+        if (window.__fbFpSpoofed) return;
+        window.__fbFpSpoofed = true;
+        const CFG = ${JSON.stringify(cfg)};
+
+        // Preserve native Function.prototype.toString appearance for overridden getters/methods
+        const nativeStrings = new WeakMap();
+        const origToString = Function.prototype.toString;
+        const markNative = (fn, name) => {
+          nativeStrings.set(fn, 'function ' + name + '() { [native code] }');
+          return fn;
+        };
+        const patchedToString = function toString() {
+          if (nativeStrings.has(this)) return nativeStrings.get(this);
+          return origToString.call(this);
+        };
+        nativeStrings.set(patchedToString, 'function toString() { [native code] }');
+        try {
+          Object.defineProperty(Function.prototype, 'toString', { value: patchedToString, writable: true, configurable: true });
+        } catch {}
+
+        const defineGetter = (obj, prop, val) => {
+          try {
+            const getter = markNative(function() { return val; }, 'get ' + prop);
+            Object.defineProperty(obj, prop, { get: getter, configurable: true, enumerable: true });
+          } catch {}
+        };
+
+        // 1. WebGL Vendor & Renderer (WebGL1 + WebGL2)
+        if (CFG.webglVendor || CFG.webglRenderer) {
+          const patchWebGL = (Ctor) => {
+            if (!Ctor || !Ctor.prototype || !Ctor.prototype.getParameter) return;
+            const origGetParam = Ctor.prototype.getParameter;
+            const wrapped = markNative(function getParameter(pname) {
+              if (pname === 37445 && CFG.webglVendor) return CFG.webglVendor;
+              if (pname === 37446 && CFG.webglRenderer) return CFG.webglRenderer;
+              return origGetParam.apply(this, arguments);
+            }, 'getParameter');
+            try {
+              Object.defineProperty(Ctor.prototype, 'getParameter', { value: wrapped, writable: true, configurable: true });
+            } catch {}
+          };
+          patchWebGL(window.WebGLRenderingContext);
+          patchWebGL(window.WebGL2RenderingContext);
+        }
+
+        // 2. Screen Resolution & Color Depth & DPR
+        if (CFG.screenW > 0 && CFG.screenH > 0 && window.Screen && Screen.prototype) {
+          defineGetter(Screen.prototype, 'width', CFG.screenW);
+          defineGetter(Screen.prototype, 'height', CFG.screenH);
+          defineGetter(Screen.prototype, 'availWidth', CFG.screenW);
+          defineGetter(Screen.prototype, 'availHeight', Math.max(200, CFG.screenH - 40));
+          defineGetter(Screen.prototype, 'colorDepth', CFG.colorDepth);
+          defineGetter(Screen.prototype, 'pixelDepth', CFG.colorDepth);
+        }
+        if (CFG.dpr > 0) {
+          defineGetter(window, 'devicePixelRatio', CFG.dpr);
+        }
+
+        // 3. Device Memory & Hardware Concurrency & Client Hints (userAgentData)
+        if (window.Navigator && Navigator.prototype) {
+          if (CFG.deviceMemory > 0) {
+            defineGetter(Navigator.prototype, 'deviceMemory', CFG.deviceMemory);
+          }
+          if (CFG.hardwareConcurrency > 0) {
+            defineGetter(Navigator.prototype, 'hardwareConcurrency', CFG.hardwareConcurrency);
+          }
+          if (CFG.uaMeta && navigator.userAgentData) {
+            const m = CFG.uaMeta;
+            const fullVer = (m.fullVersionList && m.fullVersionList[0] && m.fullVersionList[0].version) || '';
+            const fakeUad = {
+              brands: m.brands || [],
+              mobile: Boolean(m.mobile),
+              platform: m.platform || 'Windows',
+              toJSON: markNative(function toJSON() {
+                return { brands: m.brands || [], mobile: Boolean(m.mobile), platform: m.platform || 'Windows' };
+              }, 'toJSON'),
+              getHighEntropyValues: markNative(async function getHighEntropyValues(hints) {
+                const base = {
+                  brands: m.brands || [],
+                  mobile: Boolean(m.mobile),
+                  platform: m.platform || 'Windows',
+                };
+                const map = {
+                  architecture: m.architecture || 'x86',
+                  bitness: m.bitness || '64',
+                  fullVersionList: m.fullVersionList || [],
+                  model: m.model || '',
+                  platformVersion: m.platformVersion || '14.0.0',
+                  uaFullVersion: fullVer,
+                  wow64: Boolean(m.wow64),
+                };
+                for (const h of Array.isArray(hints) ? hints : []) {
+                  if (h in map) base[h] = map[h];
+                }
+                return base;
+              }, 'getHighEntropyValues'),
+            };
+            defineGetter(Navigator.prototype, 'userAgentData', fakeUad);
+          }
+        }
+      })();
+    `;
+  }
+
+  _startBrowserCdpController(browserWsUrl, { uaOverride, fingerprintScript, autoFillScript } = {}) {
+    if (!browserWsUrl || (!uaOverride && !fingerprintScript && !autoFillScript)) return null;
     try {
       const u = new URL(browserWsUrl);
       const socket = net.connect(Number(u.port), u.hostname);
@@ -2210,9 +2486,12 @@ class HostBrowserManager {
       };
 
       const sendCdp = (method, params = {}, sessionId) => {
-        const msg = sessionId ? { id: seq++, method, params, sessionId } : { id: seq++, method, params };
+        const id = seq++;
+        const msg = sessionId ? { id, method, params, sessionId } : { id, method, params };
         sendFrame(JSON.stringify(msg));
+        return id;
       };
+      const pendingResumeById = new Map(); // cdpId -> sessionId to resume once setup ack arrives
 
       socket.on('connect', () => {
         try { socket.setNoDelay(true); } catch {}
@@ -2238,7 +2517,9 @@ class HostBrowserManager {
           }
           upgraded = true;
           buf = buf.slice(idx + 4);
-          sendCdp('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+          // waitForDebuggerOnStart=true guarantees UA/ClientHints + WebGL/Screen/Memory overrides
+          // are applied BEFORE any new tab/iframe sends its first HTTP request or executes JS!
+          sendCdp('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
         }
 
         while (buf.length >= 2) {
@@ -2284,13 +2565,50 @@ class HostBrowserManager {
               msgChunks = [];
               try {
                 const m = JSON.parse(full);
-                if (m.method === 'Target.attachedToTarget' && m.params?.targetInfo?.type === 'page') {
-                  const sid = m.params.sessionId;
+                if (m.id && pendingResumeById.has(m.id)) {
+                  const resumeSid = pendingResumeById.get(m.id);
+                  pendingResumeById.delete(m.id);
+                  sendCdp('Runtime.runIfWaitingForDebugger', {}, resumeSid);
+                } else if (m.method === 'Target.attachedToTarget') {
+                  const sid = m.params?.sessionId;
+                  const ttype = m.params?.targetInfo?.type;
+                  const waiting = Boolean(m.params?.waitingForDebugger);
                   if (sid && !attached.has(sid)) {
                     attached.add(sid);
-                    sendCdp('Page.enable', {}, sid);
-                    sendCdp('Page.addScriptToEvaluateOnNewDocument', { source: scriptSource }, sid);
-                    sendCdp('Runtime.evaluate', { expression: scriptSource }, sid);
+                    let lastSetupId = 0;
+                    if (ttype === 'page' || ttype === 'iframe') {
+                      lastSetupId = sendCdp('Page.enable', {}, sid);
+                      if (uaOverride) {
+                        lastSetupId = sendCdp('Emulation.setUserAgentOverride', uaOverride, sid);
+                      }
+                      if (fingerprintScript) {
+                        lastSetupId = sendCdp('Page.addScriptToEvaluateOnNewDocument', { source: fingerprintScript }, sid);
+                      }
+                      if (autoFillScript) {
+                        lastSetupId = sendCdp('Page.addScriptToEvaluateOnNewDocument', { source: autoFillScript }, sid);
+                      }
+                      if (!waiting) {
+                        if (fingerprintScript) {
+                          sendCdp('Runtime.evaluate', { expression: fingerprintScript }, sid);
+                          sendCdp('Runtime.evaluate', { expression: 'window.__fbRefreshLiveFingerprint && window.__fbRefreshLiveFingerprint();' }, sid);
+                        }
+                        if (autoFillScript) {
+                          sendCdp('Runtime.evaluate', { expression: autoFillScript }, sid);
+                        }
+                      }
+                      lastSetupId = sendCdp('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sid);
+                    } else if (uaOverride && (ttype === 'worker' || ttype === 'service_worker' || ttype === 'shared_worker')) {
+                      lastSetupId = sendCdp('Emulation.setUserAgentOverride', uaOverride, sid);
+                    }
+                    if (waiting) {
+                      if (lastSetupId > 0) {
+                        pendingResumeById.set(lastSetupId, sid);
+                      } else {
+                        sendCdp('Runtime.runIfWaitingForDebugger', {}, sid);
+                      }
+                    }
+                  } else if (sid && waiting) {
+                    sendCdp('Runtime.runIfWaitingForDebugger', {}, sid);
                   }
                 }
               } catch {}

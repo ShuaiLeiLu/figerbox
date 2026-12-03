@@ -556,7 +556,7 @@ function buildWorkbenchHtml(data) {
     }
 
     // 1. Live Runtime Fingerprint Detection (verifies real active Chromium fingerprint)
-    (function renderLiveFingerprint() {
+    function renderLiveFingerprint() {
       const ua = navigator.userAgent || '';
       const m = ua.match(/Chrome\\/(\\d+)/);
       if (m) document.getElementById('fp-core').textContent = m[1];
@@ -588,7 +588,9 @@ function buildWorkbenchHtml(data) {
       } catch {
         document.getElementById('fp-webgl').textContent = '-';
       }
-    })();
+    }
+    window.__fbRefreshLiveFingerprint = renderLiveFingerprint;
+    renderLiveFingerprint();
 
     // 2. Live Exit IP Refresh (runs directly inside this Chromium window's network/proxy!)
     async function refreshLiveIp(silent) {
