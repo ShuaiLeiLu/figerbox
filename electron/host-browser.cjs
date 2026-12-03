@@ -1540,9 +1540,11 @@ class HostBrowserManager {
     return true;
   }
 
-  async arrangeFlexable(seqlist = [], orderBy = 'asc') {
+  async arrangeFlexable(seqlist = [], orderBy = 'asc', ids) {
     let opened = Array.from(this.running.values());
-    if (seqlist && seqlist.length > 0) {
+    if (ids) {
+      opened = opened.filter((b) => ids.includes(b.id));
+    } else if (seqlist && seqlist.length > 0) {
       opened = opened.filter((b) => seqlist.includes(b.seq));
     }
     if (opened.length === 0) return { arranged: 0 };
@@ -1559,6 +1561,7 @@ class HostBrowserManager {
       spaceY: 0,
       offsetX: 50,
       offsetY: 50,
+      ids,
       seqlist,
       orderBy,
     });
@@ -1584,6 +1587,7 @@ class HostBrowserManager {
     const width = Math.max(300, Number(req.width) || 640);
     const height = Math.max(200, Number(req.height) || 480);
 
+    let arranged = 0;
     for (let i = 0; i < opened.length; i++) {
       const b = opened[i];
       let left;
@@ -1597,9 +1601,11 @@ class HostBrowserManager {
         left = (req.startX || 0) + wa.x + col * (width + (req.spaceX || 0));
         top = (req.startY || 0) + wa.y + row * (height + (req.spaceY || 0));
       }
-      await cdpSetWindowBounds(b.ws, b.http, left, top, width, height).catch(() => {});
+      const applied = await cdpSetWindowBounds(b.ws, b.http, left, top, width, height)
+        .then(() => true, () => false);
+      if (applied) arranged++;
     }
-    return { arranged: opened.length };
+    return { arranged };
   }
 
   // ==================== Extensions Engine (1:1 BitBrowser) ====================

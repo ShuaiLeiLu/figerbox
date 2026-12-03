@@ -1488,12 +1488,16 @@ async fn check_agent(_auth: AuthUser, Json(req): Json<CheckAgentReq>) -> Json<Ap
 
 async fn window_bounds(
     State(st): State<AppState>,
-    Json(req): Json<WindowBoundsRequest>,
-) -> Json<ApiResponse<Value>> {
-    match st.browser.arrange_bounds(&req).await {
-        Ok(count) => Json(ApiResponse::ok(json!({ "arranged": count }))),
-        Err(e) => Json(ApiResponse::err(e.to_string())),
+    auth: AuthUser,
+    Json(mut layout): Json<WindowBoundsRequest>,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    layout.ids = arrangement_window_ids(&st, &auth, &layout.ids, &layout.seqlist).await?;
+    if layout.ids.is_empty() {
+        return Ok(Json(ApiResponse::ok(json!({ "arranged": 0 }))));
     }
+    layout.seqlist.clear();
+    let result = st.desktop.call(&auth.user.id, Command::ArrangeCustom { layout }).await?;
+    Ok(Json(ApiResponse::ok(result)))
 }
 
 #[derive(Deserialize, Default)]
@@ -1508,13 +1512,40 @@ fn default_asc_str() -> String { "asc".into() }
 
 async fn window_bounds_flexable(
     State(st): State<AppState>,
+    auth: AuthUser,
     body: Option<Json<FlexableBoundsReq>>,
-) -> Json<ApiResponse<Value>> {
-    let req = body.map(|b| b.0).unwrap_or_default();
-    match st.browser.arrange_flexable(&req.seqlist, &req.order_by).await {
-        Ok(count) => Json(ApiResponse::ok(json!({ "arranged": count }))),
-        Err(e) => Json(ApiResponse::err(e.to_string())),
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    let request = body.map(|b| b.0).unwrap_or_default();
+    let ids = arrangement_window_ids(&st, &auth, &[], &request.seqlist).await?;
+    if ids.is_empty() {
+        return Ok(Json(ApiResponse::ok(json!({ "arranged": 0 }))));
     }
+    let command = Command::ArrangeFlexable { ids, order_by: request.order_by };
+    let result = st.desktop.call(&auth.user.id, command).await?;
+    Ok(Json(ApiResponse::ok(result)))
+}
+
+async fn arrangement_window_ids(
+    st: &AppState,
+    auth: &AuthUser,
+    requested_ids: &[String],
+    requested_sequences: &[i64],
+) -> Result<Vec<String>, ApiError> {
+    lifecycle_permission(auth, "browser:open")?;
+    for id in requested_ids {
+        profile_permission(st, auth, id)?;
+    }
+    let opened = st.browser.get_opened_list().await;
+    Ok(opened.into_iter()
+        .filter(|window| {
+            if !requested_ids.is_empty() {
+                return requested_ids.contains(&window.id);
+            }
+            (requested_sequences.is_empty() || requested_sequences.contains(&window.seq))
+                && st.db.can_access_profile(&auth.user, &window.id).unwrap_or(false)
+        })
+        .map(|window| window.id)
+        .collect())
 }
 
 // ==================== KERNEL & CONFIG ROUTES ====================

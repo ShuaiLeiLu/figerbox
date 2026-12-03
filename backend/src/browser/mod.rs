@@ -59,7 +59,7 @@ pub struct OpenBrowserResult {
     pub driver: String,
 }
 
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowBoundsRequest {
     #[serde(default = "default_box")]

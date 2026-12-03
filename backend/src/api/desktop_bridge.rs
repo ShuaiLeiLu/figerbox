@@ -1,4 +1,5 @@
 use super::{auth_routes::AuthUser, AppState};
+use crate::browser::WindowBoundsRequest;
 use crate::models::ApiResponse;
 use axum::{
     body::Body,
@@ -35,6 +36,8 @@ pub(super) enum Command {
     Close { id: String },
     CloseMany { ids: Vec<String> },
     BringToFront { id: String },
+    ArrangeCustom { layout: WindowBoundsRequest },
+    ArrangeFlexable { ids: Vec<String>, #[serde(rename = "orderBy")] order_by: String },
 }
 
 #[derive(Serialize)]
@@ -215,4 +218,34 @@ pub(super) async fn reply(
         let _ = pending.send(if reply.success { Ok(reply.value) } else { Err(reply.error) });
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Command;
+    use crate::browser::WindowBoundsRequest;
+    use serde_json::{json, to_value};
+
+    #[test]
+    fn arrangement_commands_preserve_the_selected_windows_and_layout() {
+        let layout: WindowBoundsRequest = serde_json::from_value(json!({
+            "ids": ["qa1"], "type": "diagonal", "startX": 12, "orderBy": "desc"
+        }))
+        .unwrap();
+        let custom = to_value(Command::ArrangeCustom { layout }).unwrap();
+        assert_eq!(custom["operation"], "arrangeCustom");
+        assert_eq!(custom["layout"]["ids"], json!(["qa1"]));
+        assert_eq!(custom["layout"]["startX"], 12);
+        assert_eq!(custom["layout"]["orderBy"], "desc");
+
+        let flexable = to_value(Command::ArrangeFlexable {
+            ids: vec!["qa2".into()],
+            order_by: "desc".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            flexable,
+            json!({"operation":"arrangeFlexable","ids":["qa2"],"orderBy":"desc"})
+        );
+    }
 }

@@ -87,7 +87,7 @@ class DesktopBridge {
     }
   }
 
-  async execute({ operation, id, ids, args }) {
+  async execute({ operation, id, ids, args, layout, orderBy }) {
     switch (operation) {
       case 'open':
         return this.browser.openBrowser(id, args);
@@ -105,6 +105,10 @@ class DesktopBridge {
       }
       case 'bringToFront':
         return this.browser.bringToFront(id);
+      case 'arrangeCustom':
+        return this.browser.arrangeCustom(layout);
+      case 'arrangeFlexable':
+        return this.browser.arrangeFlexable([], orderBy, ids);
       default:
         throw new Error('不支持的桌面窗口操作');
     }
