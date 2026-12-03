@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Apple,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  ChevronDown,
   ExternalLink,
   Loader2,
   Monitor,
@@ -16,12 +17,13 @@ import {
   Terminal,
 } from 'lucide-react';
 import { Menu, TableEmpty, type MenuEntry } from '../ui';
-import type { BrowserProfile } from '../../types';
+import type { BrowserProfile, Group } from '../../types';
 
 export type SortColumn = 'seq' | 'createdTime' | 'lastOpenTime';
 
 interface WindowTableProps {
   list: BrowserProfile[];
+  groups: Group[];
   loading: boolean;
   filtered: boolean;
   showOwner: boolean;
@@ -34,6 +36,8 @@ interface WindowTableProps {
   onToggleOne: (id: string) => void;
   onCreate: () => void;
   onEdit: (item: BrowserProfile) => void;
+  onChangeGroup: (item: BrowserProfile, groupId: string) => Promise<void>;
+  onQuickCreateGroup: (item: BrowserProfile, groupName: string) => Promise<void>;
   onOpen: (item: BrowserProfile) => void;
   onClose: (item: BrowserProfile) => void;
   onStopOpening: (item: BrowserProfile) => void;
@@ -95,8 +99,42 @@ const ProxyCell: React.FC<{ item: BrowserProfile }> = ({ item }) => {
 };
 
 export const WindowTable: React.FC<WindowTableProps> = (props) => {
-  const { list, selectedIds, sortBy, sortDir, openingMessages } = props;
+  const { list, groups, selectedIds, sortBy, sortDir, openingMessages } = props;
   const allChecked = list.length > 0 && list.every((x) => selectedIds.includes(x.id));
+  const [editingGroupRowId, setEditingGroupRowId] = useState<string | null>(null);
+  const [creatingGroupRowId, setCreatingGroupRowId] = useState<string | null>(null);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [savingGroupRowId, setSavingGroupRowId] = useState<string | null>(null);
+
+  const commitInlineGroup = async (item: BrowserProfile, val: string) => {
+    if (val === '__new__') {
+      setEditingGroupRowId(null);
+      setCreatingGroupRowId(item.id);
+      setNewGroupName('');
+      return;
+    }
+    setEditingGroupRowId(null);
+    if ((item.groupId || '') === val) return;
+    setSavingGroupRowId(item.id);
+    try {
+      await props.onChangeGroup(item, val);
+    } finally {
+      setSavingGroupRowId(null);
+    }
+  };
+
+  const commitNewGroup = async (item: BrowserProfile) => {
+    const trimmed = newGroupName.trim();
+    setCreatingGroupRowId(null);
+    setNewGroupName('');
+    if (!trimmed) return;
+    setSavingGroupRowId(item.id);
+    try {
+      await props.onQuickCreateGroup(item, trimmed);
+    } finally {
+      setSavingGroupRowId(null);
+    }
+  };
 
   const sortHeader = (col: SortColumn, label: string, className: string) => {
     const active = sortBy === col;
@@ -175,14 +213,62 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
                   </td>
 
                   <td className="!py-3.5 overflow-hidden">
-                    <span
-                      className={`block truncate text-caption ${
-                        item.groupName ? 'text-ink-80' : 'text-ink-48'
-                      }`}
-                      title={item.groupName || '默认分组'}
-                    >
-                      {item.groupName || '默认分组'}
-                    </span>
+                    {creatingGroupRowId === item.id ? (
+                      <input
+                        autoFocus
+                        value={newGroupName}
+                        onChange={(e) => setNewGroupName(e.target.value)}
+                        onBlur={() => commitNewGroup(item)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            commitNewGroup(item);
+                          } else if (e.key === 'Escape') {
+                            setCreatingGroupRowId(null);
+                            setNewGroupName('');
+                          }
+                        }}
+                        placeholder="新分组名，回车确认"
+                        className="field !h-7 !px-2 !text-fine w-full"
+                      />
+                    ) : editingGroupRowId === item.id ? (
+                      <select
+                        autoFocus
+                        value={item.groupId || ''}
+                        onChange={(e) => commitInlineGroup(item, e.target.value)}
+                        onBlur={() => setEditingGroupRowId(null)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') setEditingGroupRowId(null);
+                        }}
+                        aria-label={`修改窗口 ${item.name} 的分组`}
+                        className="field !h-7 !px-1.5 !text-fine w-full"
+                      >
+                        <option value="">默认分组</option>
+                        {groups.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.groupName}
+                          </option>
+                        ))}
+                        <option value="__new__">+ 新建分组...</option>
+                      </select>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={savingGroupRowId === item.id}
+                        onClick={() => setEditingGroupRowId(item.id)}
+                        title={`点击直接修改分组（当前：${item.groupName || '默认分组'}）`}
+                        className={`group/grp inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 -ml-1.5 rounded-xs hover:bg-black/[0.05] transition-colors text-caption ${
+                          item.groupName ? 'text-ink-80' : 'text-ink-48'
+                        }`}
+                      >
+                        <span className="truncate">{item.groupName || '默认分组'}</span>
+                        {savingGroupRowId === item.id ? (
+                          <Loader2 className="w-3 h-3 animate-spin shrink-0 text-primary" />
+                        ) : (
+                          <ChevronDown className="w-3 h-3 shrink-0 opacity-0 group-hover/grp:opacity-60 group-hover:opacity-45 transition-opacity" />
+                        )}
+                      </button>
+                    )}
                   </td>
 
                   <td className="!py-3.5 overflow-hidden">

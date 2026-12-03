@@ -392,6 +392,44 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
     }
   };
 
+  const handleInlineChangeGroup = async (item: BrowserProfile, newGroupId: string) => {
+    const targetName = newGroupId ? groups.find((g) => g.id === newGroupId)?.groupName || '' : '';
+    const prevList = list;
+    setList((curr) =>
+      curr.map((row) =>
+        row.id === item.id ? { ...row, groupId: newGroupId, groupName: targetName } : row
+      )
+    );
+    try {
+      await api.batchUpdateGroup([item.id], newGroupId);
+      onNotify(`#${item.seq} 已移至「${targetName || '默认分组'}」`, 'success');
+      onStatsChange();
+      if (groupId && groupId !== newGroupId) {
+        loadList().catch(() => {});
+      }
+    } catch (e: unknown) {
+      setList(prevList);
+      notifyError(e);
+    }
+  };
+
+  const handleQuickCreateGroup = async (item: BrowserProfile, groupName: string) => {
+    try {
+      const existing = groups.find((g) => g.groupName.trim().toLowerCase() === groupName.trim().toLowerCase());
+      const created = existing || (await api.addGroup({ groupName: groupName.trim(), sortNum: 0, remark: '' }));
+      await api.batchUpdateGroup([item.id], created.id);
+      setList((curr) =>
+        curr.map((row) =>
+          row.id === item.id ? { ...row, groupId: created.id, groupName: created.groupName } : row
+        )
+      );
+      onNotify(`#${item.seq} 已移至分组「${created.groupName}」`, 'success');
+      onStatsChange();
+    } catch (e: unknown) {
+      notifyError(e);
+    }
+  };
+
   const handleRandomFingerprint = async (item: BrowserProfile) => {
     try {
       await api.randomFingerprint(item.browserFingerPrint.osName, item.id);
@@ -447,20 +485,17 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
           />
         }
       >
-        <button onClick={() => setExternalImportOpen(true)} className="btn btn-pearl">
-          <FolderInput className="w-4 h-4" />
-          <span>外部导入</span>
-        </button>
         <Menu
-          width={180}
+          width={184}
           items={[
             { label: '批量创建窗口', onSelect: () => setBatchCreateOpen(true) },
-            { label: '批量导入窗口', onSelect: () => setIoMode('import') },
-            { label: '导入其他指纹浏览器…', onSelect: () => setExternalImportOpen(true) },
+            { label: '批量导入 (CSV)', onSelect: () => setIoMode('import') },
+            { label: '从其他指纹浏览器导入…', onSelect: () => setExternalImportOpen(true) },
+            'divider',
             { label: '批量更新窗口信息', onSelect: () => setIoMode('batchUpdate') },
           ]}
         >
-          <span>批量创建</span>
+          <span>批量与导入</span>
           <ChevronDown className="w-4 h-4" />
         </Menu>
         <button onClick={() => openEditor(null)} className="btn btn-primary">
@@ -548,6 +583,7 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
 
       <WindowTable
         list={list}
+        groups={groups}
         loading={loading}
         filtered={filterTab !== 'all' || Boolean(groupId || ownerId || keyword.trim())}
         showOwner={currentUser.userType <= 3}
@@ -559,6 +595,9 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
         onToggleAll={toggleAll}
         onToggleOne={toggleOne}
         onCreate={() => openEditor(null)}
+        onEdit={(item) => openEditor(item)}
+        onChangeGroup={handleInlineChangeGroup}
+        onQuickCreateGroup={handleQuickCreateGroup}
         onOpen={handleOpenBrowser}
         onClose={handleCloseBrowser}
         onStopOpening={(item) => api.stopOpeningBrowser(item.id).catch(notifyError)}
