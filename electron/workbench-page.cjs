@@ -640,13 +640,38 @@ function buildWorkbenchHtml(data) {
       refreshLiveIp(true);
     }
 
-    // 3. One-Click Launch all configured platform/open URLs
+    // 3. One-Click Launch all configured platform/open URLs (native <a> click avoids popup blocker + instant visual feedback)
     const launchBtn = document.getElementById('launch-all-btn');
-    if (launchBtn && DATA.openUrls && DATA.openUrls.length) {
+    if (launchBtn) {
       launchBtn.addEventListener('click', () => {
-        DATA.openUrls.forEach((u) => {
+        const urls = Array.isArray(DATA.openUrls) ? DATA.openUrls.filter(Boolean) : [];
+        if (!urls.length) {
+          showToast('该窗口未配置打开网址，请先在编辑窗口中设置');
+          return;
+        }
+        showToast('正在打开目标页面...');
+        urls.forEach((u, idx) => {
           const target = /^https?:\\/\\//i.test(u) ? u : ('https://' + u);
-          window.open(target, '_blank', 'noopener');
+          if (idx === 0) {
+            const a = document.createElement('a');
+            a.href = target;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+          } else {
+            const w = window.open(target, '_blank');
+            if (!w) {
+              const a = document.createElement('a');
+              a.href = target;
+              a.target = '_blank';
+              a.rel = 'noopener noreferrer';
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+            }
+          }
         });
       });
     }

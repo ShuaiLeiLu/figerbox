@@ -528,7 +528,8 @@ class LocalProxyBridgePool {
         client.removeListener('data', onClientData);
 
         upstream = net.connect(Number(cfg.port), cfg.host, () => {
-          upstream.write(Buffer.from([0x05, 0x01, 0x02]));
+          try { upstream.setNoDelay(true); client.setNoDelay(true); } catch {}
+          upstream.write(Buffer.from([0x05, 0x02, 0x00, 0x02]));
         });
         upstream.on('error', cleanup);
         const onUpData = (uChunk) => {
@@ -2970,10 +2971,10 @@ class HostBrowserManager {
     ];
 
     try {
-      // Race all 3 GeoIP providers in parallel so the fastest responder wins (instead of waiting 9s+9s+9s serially!)
+      // Race all 3 GeoIP providers in parallel so the fastest responder wins (9s timeout accommodates high-latency residential proxies without delaying fast proxies)
       const result = await Promise.any(
         providers.map(async (p) => {
-          const json = await this._fetchGeoJsonHost(effectiveCfg, p, 4500);
+          const json = await this._fetchGeoJsonHost(effectiveCfg, p, 9000);
           const parsed = p.parse(json);
           if (!parsed) throw new Error(`${p.name} returned empty geo`);
           return parsed;
