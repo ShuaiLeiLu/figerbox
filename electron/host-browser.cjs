@@ -21,8 +21,10 @@ const tls = require('tls');
 const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
+const { pathToFileURL } = require('url');
 const { spawn } = require('child_process');
 const { screen } = require('electron');
+const { writeWorkbenchPage } = require('./workbench-page.cjs');
 
 const KERNEL_DOWNLOAD_URL =
   'https://github.com/adryfish/fingerprint-chromium/releases/download/148.0.7778.215/ungoogled-chromium_148.0.7778.215-1.1_windows_x64.zip';
@@ -1175,6 +1177,21 @@ class HostBrowserManager {
       }
 
       this._applyPreferencesPatch(userDataDir, buildRes.preferencesPatch);
+
+      // Generate FingerBox Startup Security Workbench Page (IP / Proxy / Account / 2FA / Live Fingerprint)
+      const localCookieRaw = this.getLocalProfileCookie(id) || (profile.cookie ? String(profile.cookie).trim() : '');
+      const localCookieCount = localCookieRaw ? this._parseCookiesForCdp(localCookieRaw, profile.url || profile.platform || '').length : 0;
+      const workbenchPath = writeWorkbenchPage(this.userDataDir, profile, {
+        geoResult,
+        proxyCfg,
+        coreVersion: this._extractVersionFromPath(chromeExe).split('.')[0] || '148',
+        localCookieCount,
+      });
+      const workbenchUrl = pathToFileURL(workbenchPath).href;
+
+      // Replace positional startup URLs with Workbench tab so cookies finish CDP-injecting before user opens target sites via 一键启动
+      const flagArgs = (buildRes.args || []).filter((a) => String(a).startsWith('--'));
+      buildRes.args = [...flagArgs, workbenchUrl];
 
       await this._notifyOpening(id, '正在启动 Chromium 148 窗口...', 'info');
       if (this.stopRequestedIds.has(id)) throw new Error('已取消打开');
