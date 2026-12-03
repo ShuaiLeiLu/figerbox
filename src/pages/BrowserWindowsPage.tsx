@@ -74,8 +74,24 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
   const [groupId, setGroupId] = useState(initialGroupFilter);
   const [ownerId, setOwnerId] = useState(initialOwnerFilter);
   const [keyword, setKeyword] = useState('');
-  const [sortBy, setSortBy] = useState<SortColumn>('seq');
-  const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
+  const [sortBy, setSortBy] = useState<SortColumn>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('fingerbox_windows_sort_v1') || '{}');
+      if (saved.sortBy === 'seq' || saved.sortBy === 'createdTime' || saved.sortBy === 'lastOpenTime') {
+        return saved.sortBy;
+      }
+    } catch {}
+    return 'seq';
+  });
+  const [sortDir, setSortDir] = useState<'desc' | 'asc'>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('fingerbox_windows_sort_v1') || '{}');
+      if (saved.sortDir === 'asc' || saved.sortDir === 'desc') {
+        return saved.sortDir;
+      }
+    } catch {}
+    return 'asc';
+  });
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
@@ -136,12 +152,16 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
   }, [page, pageSize, groupId, ownerId, filterTab, sortBy, sortDir, refreshToken]);
 
   const toggleSort = (col: SortColumn) => {
+    let nextBy: SortColumn = col;
+    let nextDir: 'asc' | 'desc' = col === 'seq' ? 'asc' : 'desc';
     if (sortBy === col) {
-      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
-    } else {
-      setSortBy(col);
-      setSortDir('desc');
+      nextDir = sortDir === 'desc' ? 'asc' : 'desc';
     }
+    setSortBy(nextBy);
+    setSortDir(nextDir);
+    try {
+      localStorage.setItem('fingerbox_windows_sort_v1', JSON.stringify({ sortBy: nextBy, sortDir: nextDir }));
+    } catch {}
   };
 
   const allChecked = list.length > 0 && list.every((item) => selectedIds.includes(item.id));
