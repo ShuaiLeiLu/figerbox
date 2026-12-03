@@ -891,6 +891,7 @@ class HostBrowserManager {
         path.join(defDir, 'Network', 'Cookies-journal'),
         path.join(defDir, 'Cookies'),
         path.join(defDir, 'Cookies-journal'),
+        path.join(cacheRoot, id, '.fingerbox_cookie_hash'),
       ];
       for (const target of cookieTargets) {
         try {
@@ -1213,10 +1214,34 @@ class HostBrowserManager {
         );
       }
 
-      // Inject local-only cookies into Chromium via CDP Storage.setCookies (cookies never upload to server)
+      // Inject local-only cookies into Chromium via CDP Storage.setCookies ONLY when
+      // this profile cache has not yet received this exact cookie payload (e.g. first launch
+      // after import, or after user pasted/restored updated cookies).
+      // Never overwrite Chromium's live Cookies DB on subsequent launches, otherwise freshly
+      // logged-in sessions and rotating tokens (e.g. Google DBSC / __Secure-1PSIDTS) get wiped!
       const effectiveCookie = this.getLocalProfileCookie(id) || (profile.cookie ? String(profile.cookie).trim() : '');
       if (effectiveCookie) {
-        await this._injectCookiesViaCdp(endpoints.wsEndpoint, endpoints.httpEndpoint, effectiveCookie, profile.url || profile.platform || '').catch(() => {});
+        const cookieMarkerPath = path.join(userDataDir, '.fingerbox_cookie_hash');
+        const nextHash = this._cookieHash(effectiveCookie);
+        let prevHash = '';
+        try {
+          if (fs.existsSync(cookieMarkerPath)) {
+            prevHash = fs.readFileSync(cookieMarkerPath, 'utf8').trim();
+          }
+        } catch {}
+        if (prevHash !== nextHash) {
+          const injectRes = await this._injectCookiesViaCdp(
+            endpoints.wsEndpoint,
+            endpoints.httpEndpoint,
+            effectiveCookie,
+            profile.url || profile.platform || ''
+          ).catch(() => ({ injected: 0 }));
+          if (injectRes && injectRes.injected > 0) {
+            try {
+              fs.writeFileSync(cookieMarkerPath, nextHash, 'utf8');
+            } catch {}
+          }
+        }
       }
 
       if (this.stopRequestedIds.has(id)) throw new Error('已取消打开');
@@ -1667,6 +1692,10 @@ class HostBrowserManager {
     return { paths, pinIds, unpinIds };
   }
 
+  _cookieHash(rawCookie) {
+    return crypto.createHash('sha256').update(String(rawCookie || '').trim(), 'utf8').digest('hex');
+  }
+
   _parseCookiesForCdp(rawCookie, fallbackUrl = '') {
     const str = String(rawCookie || '').trim();
     if (!str) return [];
@@ -1686,6 +1715,22 @@ class HostBrowserManager {
       return undefined;
     };
 
+    const normPriority = (v) => {
+      const s = String(v || '').toLowerCase();
+      if (s === 'low') return 'Low';
+      if (s === 'medium') return 'Medium';
+      if (s === 'high') return 'High';
+      return undefined;
+    };
+
+    const normSourceScheme = (v) => {
+      const s = String(v || '').toLowerCase();
+      if (s === 'secure') return 'Secure';
+      if (s === 'nonsecure' || s === 'non_secure') return 'NonSecure';
+      if (s === 'unset') return 'Unset';
+      return undefined;
+    };
+
     // 1. JSON array or object (BitBrowser / AdsPower / YunLogin / EditThisCookie / Cookie-Editor)
     if (str.startsWith('[') || str.startsWith('{')) {
       try {
@@ -1694,22 +1739,54 @@ class HostBrowserManager {
         const out = [];
         for (const c of arr) {
           if (!c || !c.name) continue;
-          const domain = String(c.domain || c.host || defaultDomain || '').trim();
-          const url = c.url ? String(c.url) : domain ? `https://${domain.replace(/^\./, '')}${c.path || '/'}` : undefined;
+          const name = String(c.name);
+          let domain = String(c.domain || c.host || defaultDomain || '').trim();
+          const isHostPrefix = name.startsWith('__Host-');
+          const isSecurePrefix = name.startsWith('__Secure-');
+          if (isHostPrefix && domain.startsWith('.')) {
+            domain = domain.replace(/^\.+/, '');
+          }
+          const isHostOnly = Boolean(c.hostOnly) || isHostPrefix || (domain && !domain.startsWith('.'));
+          const cookiePath = isHostPrefix ? '/' : String(c.path || '/');
+          const ss = normSameSite(c.sameSite);
+          const secure = Boolean(c.secure) || isHostPrefix || isSecurePrefix || ss === 'None';
+          const scheme = secure ? 'https' : 'http';
+          const hostForUrl = domain ? domain.replace(/^\.+/, '') : '';
+          const url = c.url ? String(c.url) : hostForUrl ? `${scheme}://${hostForUrl}${cookiePath}` : undefined;
           if (!domain && !url) continue;
+
           const item = {
-            name: String(c.name),
+            name,
             value: String(c.value ?? ''),
-            domain: domain || undefined,
-            url: domain ? undefined : url,
-            path: String(c.path || '/'),
-            secure: Boolean(c.secure),
+            path: cookiePath,
+            secure,
             httpOnly: Boolean(c.httpOnly),
           };
-          const ss = normSameSite(c.sameSite);
+          // For host-only / __Host- cookies, CDP requires either url (without domain) or exact host without leading dot
+          if (isHostOnly && url) {
+            item.url = url;
+          } else if (domain) {
+            item.domain = domain;
+          } else if (url) {
+            item.url = url;
+          }
           if (ss) item.sameSite = ss;
           const exp = Number(c.expirationDate ?? c.expires ?? c.expiry ?? 0);
           if (exp > 0 && Number.isFinite(exp)) item.expires = exp;
+          const prio = normPriority(c.priority);
+          if (prio) item.priority = prio;
+          const srcScheme = normSourceScheme(c.sourceScheme);
+          if (srcScheme) item.sourceScheme = srcScheme;
+          const srcPort = Number(c.sourcePort);
+          if (Number.isInteger(srcPort) && srcPort > 0 && srcPort <= 65535) {
+            item.sourcePort = srcPort;
+          }
+          if (typeof c.sameParty === 'boolean') {
+            item.sameParty = c.sameParty;
+          }
+          if (c.partitionKey && (typeof c.partitionKey === 'string' || typeof c.partitionKey === 'object')) {
+            item.partitionKey = c.partitionKey;
+          }
           out.push(item);
         }
         return out;
@@ -1767,8 +1844,20 @@ class HostBrowserManager {
     } catch {
       const page = await cdpGetFirstPage(httpEndpoint).catch(() => null);
       if (page && page.webSocketDebuggerUrl) {
-        await cdpSend(page.webSocketDebuggerUrl, 'Network.setCookies', { cookies }, 6000).catch(() => {});
-        return { injected: cookies.length };
+        try {
+          await cdpSend(page.webSocketDebuggerUrl, 'Network.setCookies', { cookies }, 6000);
+          return { injected: cookies.length };
+        } catch {
+          // Fall back to per-cookie injection so one malformed entry doesn't drop the rest
+          let okCount = 0;
+          for (const c of cookies) {
+            try {
+              const res = await cdpSend(page.webSocketDebuggerUrl, 'Network.setCookie', c, 2000);
+              if (res && res.success !== false) okCount++;
+            } catch {}
+          }
+          return { injected: okCount };
+        }
       }
       return { injected: 0 };
     }
@@ -2369,13 +2458,19 @@ class HostBrowserManager {
     return { id, createdTime };
   }
 
-  restoreLocalProfileCookie(id) {
+  async restoreLocalProfileCookie(id) {
     if (!id) throw new Error('缺少窗口 ID');
     const bp = this._localCookieBackupFile(id);
     if (!fs.existsSync(bp)) throw new Error('本地暂无该窗口的 Cookie 备份');
     const parsed = JSON.parse(fs.readFileSync(bp, 'utf8'));
     if (parsed && parsed.cookiesJson) {
       this.saveLocalProfileCookie(id, parsed.cookiesJson);
+      // Clear injection marker so restoring a backup forces re-injection on next launch
+      try {
+        const cacheRoot = await this.getCacheRoot();
+        const marker = path.join(cacheRoot, id, '.fingerbox_cookie_hash');
+        if (fs.existsSync(marker)) fs.rmSync(marker, { force: true });
+      } catch {}
     }
     return { cookiesJson: parsed.cookiesJson || '', createdTime: parsed.createdTime || '' };
   }
