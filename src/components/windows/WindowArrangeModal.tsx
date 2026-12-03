@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { LayoutGrid } from 'lucide-react';
 import { api } from '../../api';
-import { Field, Modal } from '../ui';
+import { Field, Modal, Segment } from '../ui';
 
 interface WindowArrangeModalProps {
   open: boolean;
@@ -74,58 +74,59 @@ export const WindowArrangeModal: React.FC<WindowArrangeModalProps> = ({
         </button>
       </>}
     >
-      <div className="flex items-center gap-3">
-        <span className="w-20 text-ink-60">排列方式</span>
-        <label className="flex items-center gap-1.5 cursor-pointer">
-          <input type="radio" checked={type === 'box'} onChange={() => setType('box')} />
-          宫格排列 (Box)
-        </label>
-        <label className="flex items-center gap-1.5 cursor-pointer">
-          <input type="radio" checked={type === 'diagonal'} onChange={() => setType('diagonal')} />
-          对角线排列 (Diagonal)
-        </label>
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-fine font-semibold text-ink-80">排列方式</span>
+        <Segment
+          label="排列方式"
+          value={type}
+          onChange={setType}
+          options={[
+            ['box', '宫格排列'],
+            ['diagonal', '对角线排列'],
+          ]}
+        />
       </div>
 
       <div className="grid grid-cols-2 gap-3">
         <Field label="起始 X">
-          <input type="number" value={startX} onChange={(e) => setStartX(+e.target.value)} className="field w-full" />
+          <input type="number" value={startX} onChange={(e) => setStartX(+e.target.value)} className="field w-full tnum" />
         </Field>
         <Field label="起始 Y">
-          <input type="number" value={startY} onChange={(e) => setStartY(+e.target.value)} className="field w-full" />
+          <input type="number" value={startY} onChange={(e) => setStartY(+e.target.value)} className="field w-full tnum" />
         </Field>
         <Field label="窗口宽度 (px)">
-          <input type="number" value={width} onChange={(e) => setWidth(+e.target.value)} className="field w-full" />
+          <input type="number" value={width} onChange={(e) => setWidth(+e.target.value)} className="field w-full tnum" />
         </Field>
         <Field label="窗口高度 (px)">
-          <input type="number" value={height} onChange={(e) => setHeight(+e.target.value)} className="field w-full" />
+          <input type="number" value={height} onChange={(e) => setHeight(+e.target.value)} className="field w-full tnum" />
         </Field>
       </div>
 
       {type === 'box' ? (
         <div className="grid grid-cols-3 gap-3">
           <Field label="每行列数">
-            <input type="number" min={1} value={col} onChange={(e) => setCol(+e.target.value || 1)} className="field w-full" />
+            <input type="number" min={1} value={col} onChange={(e) => setCol(+e.target.value || 1)} className="field w-full tnum" />
           </Field>
           <Field label="横向间距">
-            <input type="number" value={spaceX} onChange={(e) => setSpaceX(+e.target.value)} className="field w-full" />
+            <input type="number" value={spaceX} onChange={(e) => setSpaceX(+e.target.value)} className="field w-full tnum" />
           </Field>
           <Field label="纵向间距">
-            <input type="number" value={spaceY} onChange={(e) => setSpaceY(+e.target.value)} className="field w-full" />
+            <input type="number" value={spaceY} onChange={(e) => setSpaceY(+e.target.value)} className="field w-full tnum" />
           </Field>
         </div>
       ) : (
         <div className="grid grid-cols-2 gap-3">
           <Field label="横向偏移 (offsetX)">
-            <input type="number" value={offsetX} onChange={(e) => setOffsetX(+e.target.value)} className="field w-full" />
+            <input type="number" value={offsetX} onChange={(e) => setOffsetX(+e.target.value)} className="field w-full tnum" />
           </Field>
           <Field label="纵向偏移 (offsetY)">
-            <input type="number" value={offsetY} onChange={(e) => setOffsetY(+e.target.value)} className="field w-full" />
+            <input type="number" value={offsetY} onChange={(e) => setOffsetY(+e.target.value)} className="field w-full tnum" />
           </Field>
         </div>
       )}
 
-      <div className="flex items-center gap-3 pt-1">
-        <span className="w-20 text-ink-60">窗口顺序</span>
+      <div className="flex items-center justify-between gap-3 pt-1">
+        <span className="text-fine font-semibold text-ink-80">窗口顺序</span>
         <select
           value={orderBy}
           onChange={(e) => setOrderBy(e.target.value as 'asc' | 'desc')}

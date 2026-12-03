@@ -42,4 +42,11 @@ contextBridge.exposeInMainWorld('bitElectron', {
   cloudSyncPull: (profileId) => ipcRenderer.invoke('cloud-sync-pull', profileId),
   checkAgent: (payload) => ipcRenderer.invoke('host-check-agent', payload),
   checkProxyById: (id) => ipcRenderer.invoke('host-check-proxy-by-id', id),
+  detectExternalBrowsers: () => ipcRenderer.invoke('external-detect-browsers'),
+  fetchExternalLocalApi: (opts) => ipcRenderer.invoke('external-fetch-local-api', opts),
+  deepCaptureExternalProfiles: (opts) => ipcRenderer.invoke('external-deep-capture', opts),
+  saveLocalProfileCookie: (id, cookieStr) => ipcRenderer.invoke('local-cookie-save', id, cookieStr),
+  getLocalProfileCookie: (id) => ipcRenderer.invoke('local-cookie-get', id),
+  backupLocalProfileCookie: (id, cookieStr) => ipcRenderer.invoke('local-cookie-backup', id, cookieStr),
+  restoreLocalProfileCookie: (id) => ipcRenderer.invoke('local-cookie-restore', id),
 });

@@ -16,7 +16,7 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
     <SectionHeading title="指纹设置" />
     <div className="space-y-4">
       {/* 5.1 浏览器与系统 */}
-      <div className="rounded-sm border border-divider bg-pearl p-4 space-y-3">
+      <div className="rounded-md border border-black/[0.05] bg-parchment/75 p-4 space-y-3">
         <div className="text-caption font-semibold text-ink-80">浏览器与系统</div>
         <div className="grid grid-cols-3 gap-3">
           <Field label="浏览器内核版本">
@@ -67,7 +67,7 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
       </div>
 
       {/* 5.2 区域与网络 */}
-      <div className="rounded-sm border border-divider bg-pearl p-4 space-y-3">
+      <div className="rounded-md border border-black/[0.05] bg-parchment/75 p-4 space-y-3">
         <div className="text-caption font-semibold text-ink-80">区域与网络</div>
         <div className="grid grid-cols-2 gap-3">
           <div>
@@ -185,7 +185,7 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
       </div>
 
       {/* 5.3 显示与图形 */}
-      <div className="rounded-sm border border-divider bg-pearl p-4 space-y-3">
+      <div className="rounded-md border border-black/[0.05] bg-parchment/75 p-4 space-y-3">
         <div className="text-caption font-semibold text-ink-80">显示与图形</div>
         <div className="grid grid-cols-3 gap-3">
           <Field label="窗口宽度">
@@ -301,7 +301,7 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
       </div>
 
       {/* 5.4 媒体与设备 + 5.5 安全与隐私 */}
-      <div className="rounded-sm border border-divider bg-pearl p-4 space-y-3">
+      <div className="rounded-md border border-black/[0.05] bg-parchment/75 p-4 space-y-3">
         <div className="text-caption font-semibold text-ink-80">媒体与设备 · 安全与隐私</div>
         <div className="grid grid-cols-3 gap-3">
           <Field label="AudioContext">
@@ -391,7 +391,7 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
       </div>
 
       {/* 5.6 硬件与高级 */}
-      <div className="rounded-sm border border-divider bg-pearl p-4 space-y-3">
+      <div className="rounded-md border border-black/[0.05] bg-parchment/75 p-4 space-y-3">
         <div className="text-caption font-semibold text-ink-80">硬件与高级</div>
         <div className="grid grid-cols-3 gap-3">
           <Field label="CPU 核心数">

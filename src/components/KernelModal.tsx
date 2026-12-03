@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, Cpu, Download, FolderOpen } from 'lucide-react';
 import { api, getBackendUrl } from '../api';
-import { Field, Modal } from './ui';
+import { Field, Modal, Switch } from './ui';
 import type { AppSettings, KernelStatus } from '../types';
 
 interface KernelModalProps {
@@ -105,9 +105,9 @@ export const KernelModal: React.FC<KernelModalProps> = ({
       </>}
     >
       {/* Kernel section */}
-      <div className="rounded-sm border border-hairline p-3.5 bg-pearl space-y-2.5">
-        <div className="flex items-center justify-between">
-          <span className="font-semibold text-ink">C++ 指纹浏览器内核 (fingerprint-chromium)</span>
+      <div className="panel space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-caption font-semibold text-ink">C++ 指纹浏览器内核 (fingerprint-chromium)</span>
           {kernel?.ready ? (
             <span className="tag tag-success">
               <CheckCircle2 className="w-3.5 h-3.5" /> Chrome {kernel.version} 就绪
@@ -119,23 +119,23 @@ export const KernelModal: React.FC<KernelModalProps> = ({
           )}
         </div>
 
-        <div className="tag">
+        <div className="px-3 py-2 rounded-sm bg-canvas border border-black/[0.06] font-mono text-fine text-ink-60 break-all">
           {kernel?.executablePath || '未检测到 chrome.exe，请点击一键下载或手动选择路径'}
         </div>
 
         {kernel?.downloading && (
-          <div className="space-y-1">
-            <div className="w-full h-2 bg-parchment rounded-full overflow-hidden">
+          <div className="space-y-1.5">
+            <div className="w-full h-1.5 bg-black/[0.08] rounded-full overflow-hidden">
               <div
-                className="h-full bg-primary transition-all duration-300"
+                className="h-full bg-primary rounded-full transition-all duration-300"
                 style={{ width: `${Math.min(100, Math.max(2, kernel.downloadPercent))}%` }}
               />
             </div>
-            <div className="text-fine text-primary">{kernel.downloadMessage}</div>
+            <div className="text-fine text-primary tnum">{kernel.downloadMessage}</div>
           </div>
         )}
 
-        <div className="flex items-center gap-2 pt-1">
+        <div className="flex items-center gap-2 pt-0.5">
           <button
             onClick={handleDownloadKernel}
             disabled={kernel?.downloading}
@@ -156,12 +156,12 @@ export const KernelModal: React.FC<KernelModalProps> = ({
 
       {settings && (
         <>
-          <Field label="浏览器缓存目录 (UserDataDir 根目录)" className="space-y-1.5">
+          <Field label="浏览器缓存目录 (UserDataDir 根目录)">
             <div className="flex gap-2">
               <input
                 value={settings.cacheDir}
                 onChange={(e) => setSettings({ ...settings, cacheDir: e.target.value })}
-                className="field flex-1"
+                className="field flex-1 font-mono text-fine"
               />
               <button
                 onClick={handlePickCacheDir}
@@ -173,7 +173,7 @@ export const KernelModal: React.FC<KernelModalProps> = ({
           </Field>
 
           <div className="grid grid-cols-2 gap-3">
-            <Field label="批量打开间隔 (ms)" className="space-y-1">
+            <Field label="批量打开间隔 (ms)">
               <input
                 type="number"
                 min={200}
@@ -182,29 +182,32 @@ export const KernelModal: React.FC<KernelModalProps> = ({
                 onChange={(e) =>
                   setSettings({ ...settings, batchOpenIntervalMs: Number(e.target.value) || 1000 })
                 }
-                className="field w-full"
+                className="field w-full tnum"
               />
             </Field>
-            <Field label="Rust API 地址" className="space-y-1">
+            <Field label="后端服务地址">
               <input
                 readOnly
                 value={getBackendUrl()}
-                className="field w-full"
+                className="field w-full font-mono text-fine text-ink-60"
               />
             </Field>
           </div>
 
-          <div className="rounded-sm border border-hairline p-3 space-y-2.5">
-            <label className="flex items-center gap-2 text-fine font-semibold text-ink cursor-pointer">
-              <input
-                type="checkbox"
+          <div className="panel space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-caption font-semibold text-ink">启动前性能保护</div>
+                <div className="text-fine text-ink-60 mt-0.5">在内存占用过高或磁盘空间不足时阻止批量打开窗口</div>
+              </div>
+              <Switch
                 checked={settings.perfGuardEnabled}
-                onChange={(e) => setSettings({ ...settings, perfGuardEnabled: e.target.checked })}
+                onChange={(v) => setSettings({ ...settings, perfGuardEnabled: v })}
+                label="启用启动前性能保护"
               />
-              启用启动前性能保护（同原版内存/磁盘阈值守卫）
-            </label>
+            </div>
             {settings.perfGuardEnabled && (
-              <div className="grid grid-cols-2 gap-3 pt-1">
+              <div className="grid grid-cols-2 gap-3 pt-2 border-t border-divider">
                 <Field label="最大内存占用阈值 (%)">
                   <input
                     type="number"
@@ -214,7 +217,7 @@ export const KernelModal: React.FC<KernelModalProps> = ({
                     onChange={(e) =>
                       setSettings({ ...settings, maxMemPercent: Number(e.target.value) || 95 })
                     }
-                    className="field w-full"
+                    className="field w-full tnum"
                   />
                 </Field>
                 <Field label="最小缓存盘剩余空间 (GB)">
@@ -226,7 +229,7 @@ export const KernelModal: React.FC<KernelModalProps> = ({
                     onChange={(e) =>
                       setSettings({ ...settings, minFreeDiskGb: Number(e.target.value) || 1 })
                     }
-                    className="field w-full"
+                    className="field w-full tnum"
                   />
                 </Field>
               </div>

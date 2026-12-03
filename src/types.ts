@@ -418,6 +418,50 @@ export interface UserSecurityInfo {
   requireTransferPwd: boolean;
 }
 
+export interface ExternalProviderStatus {
+  id: string;
+  name: string;
+  defaultUrl: string;
+  activeUrl: string;
+  port: number;
+  online: boolean;
+  hint: string;
+}
+
+export interface ExternalInstallationInfo {
+  provider: string;
+  name: string;
+  dataPath: string;
+  profileDirCount: number;
+  note: string;
+}
+
+export interface ExternalBrowserDetection {
+  providers: ExternalProviderStatus[];
+  installations: ExternalInstallationInfo[];
+}
+
+export interface NormalizedExternalProfile {
+  source: string;
+  sourceId: string;
+  name: string;
+  groupName: string;
+  platform: string;
+  url: string;
+  username: string;
+  password: string;
+  faSecretKey: string;
+  remark: string;
+  tags: string;
+  cookie: string;
+  proxyType: string;
+  host: string;
+  port: number;
+  proxyUserName: string;
+  proxyPassword: string;
+  fingerprint: Partial<BrowserFingerPrint>;
+}
+
 export interface PagedResult<T> {
   page: number;
   pageSize: number;
@@ -530,6 +574,24 @@ declare global {
         proxyPassword?: string;
       }) => Promise<IpGeoResult>;
       checkProxyById: (id: string) => Promise<ProxyItem>;
+      detectExternalBrowsers: () => Promise<ExternalBrowserDetection>;
+      fetchExternalLocalApi: (opts: {
+        provider: string;
+        baseUrl: string;
+        apiKey?: string;
+        method?: string;
+        maxCount?: number;
+      }) => Promise<NormalizedExternalProfile[]>;
+      deepCaptureExternalProfiles: (opts: {
+        provider: string;
+        baseUrl: string;
+        apiKey?: string;
+        items: NormalizedExternalProfile[];
+      }) => Promise<NormalizedExternalProfile[]>;
+      saveLocalProfileCookie: (id: string, cookieStr: string) => Promise<boolean>;
+      getLocalProfileCookie: (id: string) => Promise<string>;
+      backupLocalProfileCookie: (id: string, cookieStr: string) => Promise<{ id: string; createdTime: string }>;
+      restoreLocalProfileCookie: (id: string) => Promise<{ cookiesJson: string; createdTime: string }>;
     };
   }
 }

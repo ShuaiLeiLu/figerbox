@@ -306,14 +306,14 @@ export const ExtensionsPage: React.FC<ExtensionsPageProps> = ({ currentUser, gro
             description="可以上传本地 Chrome 扩展目录（含 manifest.json），也可以粘贴 Chrome 应用商店链接自动下载。"
           />
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="max-w-[1280px] mx-auto grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {list.map((ext) => (
               <div
                 key={ext.id}
-                className="card flex flex-col justify-between"
+                className="hig-card p-5 flex flex-col justify-between hover:shadow-card-hover transition-shadow"
               >
-                <div className="flex items-start gap-3">
-                  <div className="w-11 h-11 rounded-sm bg-parchment border border-hairline shrink-0 flex items-center justify-center overflow-hidden">
+                <div className="flex items-start gap-3.5">
+                  <div className="w-11 h-11 rounded-md bg-parchment border border-black/[0.06] shrink-0 flex items-center justify-center overflow-hidden">
                     {ext.iconData ? (
                       <img src={ext.iconData} alt={ext.name} className="w-9 h-9 object-contain" />
                     ) : (
@@ -403,7 +403,7 @@ export const ExtensionsPage: React.FC<ExtensionsPageProps> = ({ currentUser, gro
             </button>
           </>}
         >
-          <p className="text-fine text-ink-60 bg-pearl border border-hairline rounded-sm p-2.5 leading-relaxed">
+          <p className="panel !py-2.5 text-fine text-ink-60 leading-relaxed">
             温馨提示：标准的 Chrome 扩展文件夹中包含一个 <code>manifest.json</code> 文件，请选择 <code>manifest.json</code> 所在的根目录文件夹。
           </p>
           <Field label="扩展文件目录">
@@ -477,7 +477,7 @@ export const ExtensionsPage: React.FC<ExtensionsPageProps> = ({ currentUser, gro
             </button>
           </>}
         >
-          <p className="text-fine text-ink-60 bg-pearl border border-hairline rounded-sm p-2.5 leading-relaxed">
+          <p className="panel !py-2.5 text-fine text-ink-60 leading-relaxed">
             温馨提示：输入 Google Chrome 应用商店指定扩展的详情页面 URL，自动识别并下载解压扩展。
           </p>
           <Field label="扩展详情 URL">
@@ -544,23 +544,25 @@ export const ExtensionsPage: React.FC<ExtensionsPageProps> = ({ currentUser, gro
               <button
                 type="button"
                 onClick={() => setSettingScope('all')}
-                className={`p-3 rounded-sm border text-left ${settingScope === 'all'
-                    ? 'border-primary bg-parchment'
-                    : 'border-hairline hover:border-hairline'
-                  }`}
+                className={`p-3 rounded-md border text-left transition-all ${
+                  settingScope === 'all'
+                    ? 'border-primary bg-primary-soft shadow-xs'
+                    : 'border-black/[0.08] bg-canvas hover:border-black/[0.15]'
+                }`}
               >
-                <div className="font-semibold text-ink">所有窗口</div>
+                <div className={`font-semibold ${settingScope === 'all' ? 'text-primary' : 'text-ink'}`}>所有窗口</div>
                 <div className="text-fine text-ink-60 mt-0.5">所有窗口均会开启此扩展</div>
               </button>
               <button
                 type="button"
                 onClick={() => setSettingScope('selected')}
-                className={`p-3 rounded-sm border text-left ${settingScope === 'selected'
-                    ? 'border-primary bg-parchment'
-                    : 'border-hairline hover:border-hairline'
-                  }`}
+                className={`p-3 rounded-md border text-left transition-all ${
+                  settingScope === 'selected'
+                    ? 'border-primary bg-primary-soft shadow-xs'
+                    : 'border-black/[0.08] bg-canvas hover:border-black/[0.15]'
+                }`}
               >
-                <div className="font-semibold text-ink">指定窗口</div>
+                <div className={`font-semibold ${settingScope === 'selected' ? 'text-primary' : 'text-ink'}`}>指定窗口</div>
                 <div className="text-fine text-ink-60 mt-0.5">手动选择指定窗口或分组开启</div>
               </button>
             </div>
@@ -572,7 +574,7 @@ export const ExtensionsPage: React.FC<ExtensionsPageProps> = ({ currentUser, gro
                 <div className="text-fine font-semibold text-ink-80 mb-1.5">
                   指定分组（已选 {settingGroupIds.length}）
                 </div>
-                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-auto p-2 rounded-sm border border-hairline bg-pearl">
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-auto p-2.5 rounded-md border border-black/[0.06] bg-parchment/80">
                   {groups.length === 0 ? (
                     <span className="text-fine text-ink-60">暂无分组</span>
                   ) : (
@@ -581,10 +583,11 @@ export const ExtensionsPage: React.FC<ExtensionsPageProps> = ({ currentUser, gro
                       return (
                         <label
                           key={g.id}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm text-fine cursor-pointer border ${checked
-                              ? 'bg-parchment border-primary text-primary'
-                              : 'bg-white border-hairline text-ink-80'
-                            }`}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm text-fine cursor-pointer border transition-colors ${
+                            checked
+                              ? 'bg-primary-soft border-primary text-primary font-semibold'
+                              : 'bg-canvas border-black/[0.08] text-ink-80 hover:border-black/[0.15]'
+                          }`}
                         >
                           <input
                             type="checkbox"
@@ -606,7 +609,7 @@ export const ExtensionsPage: React.FC<ExtensionsPageProps> = ({ currentUser, gro
                 <div className="text-fine font-semibold text-ink-80 mb-1.5">
                   指定窗口（已选 {settingBrowserIds.length}）
                 </div>
-                <div className="max-h-36 overflow-auto p-2 rounded-sm border border-hairline bg-pearl space-y-1">
+                <div className="max-h-36 overflow-auto p-2 rounded-md border border-black/[0.06] bg-parchment/80 space-y-1">
                   {allBrowsers.length === 0 ? (
                     <span className="text-fine text-ink-60">暂无窗口</span>
                   ) : (
@@ -615,7 +618,7 @@ export const ExtensionsPage: React.FC<ExtensionsPageProps> = ({ currentUser, gro
                       return (
                         <label
                           key={b.id}
-                          className="flex items-center gap-2 px-2 py-1 rounded-xs hover:bg-white text-fine cursor-pointer"
+                          className="flex items-center gap-2 px-2 py-1 rounded-xs hover:bg-canvas text-fine cursor-pointer"
                         >
                           <input
                             type="checkbox"

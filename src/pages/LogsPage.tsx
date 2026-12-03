@@ -39,7 +39,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({ currentUser, teamUsers, onNo
   const [total, setTotal] = useState(0);
   const [masked, setMasked] = useState(false);
   const [page, setPage] = useState(0);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(50);
   const [loading, setLoading] = useState(false);
 
   // Filters (1:1 BitBrowser logs SearchFilter)
@@ -297,12 +297,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({ currentUser, teamUsers, onNo
                       <>
                         <td className="font-semibold text-ink">{item.username}</td>
                         <td>
-                          <span
-                            className={`inline-flex px-2 py-0.5 rounded-xs text-fine font-semibold ${item.action === '退出'
-                                ? 'bg-parchment text-ink-60'
-                                : 'bg-success-soft text-success'
-                              }`}
-                          >
+                          <span className={`tag ${item.action === '退出' ? '' : 'tag-success'}`}>
                             {item.action}
                           </span>
                         </td>
@@ -365,10 +360,10 @@ export const LogsPage: React.FC<LogsPageProps> = ({ currentUser, teamUsers, onNo
             </button>
           </>}
         >
-          <p>您确认要屏蔽操作日志吗？屏蔽操作日志后，主账号和所有员工账号，均不会再显示任何操作日志。</p>
-          <p className="text-danger font-semibold">
-            注意：屏蔽操作日志为不可逆操作，一旦确认屏蔽，将永远不再显示操作日志！
-          </p>
+          <p className="text-ink-80">您确认要屏蔽操作日志吗？屏蔽操作日志后，主账号和所有员工账号，均不会再显示任何操作日志。</p>
+          <div className="p-3 rounded-md bg-danger-soft border border-danger/15 text-danger text-fine font-semibold">
+            注意：屏蔽操作日志为不可逆操作，一旦确认屏蔽，将永远不再显示操作日志。
+          </div>
         </Modal>
       )}
     </div>

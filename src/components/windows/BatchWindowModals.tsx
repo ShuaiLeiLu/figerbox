@@ -276,17 +276,21 @@ export const CloneWindowModal: React.FC<{
           <button
             type="button"
             onClick={() => setRandomFp(true)}
-            className={`p-2.5 rounded-sm border text-left ${randomFp ? 'border-primary bg-parchment' : 'border-hairline'}`}
+            className={`p-3 rounded-md border text-left transition-all ${
+              randomFp ? 'border-primary bg-primary-soft shadow-xs' : 'border-black/[0.08] bg-canvas hover:border-black/[0.15]'
+            }`}
           >
-            <div className="font-semibold text-ink">随机指纹</div>
+            <div className={`font-semibold ${randomFp ? 'text-primary' : 'text-ink'}`}>随机指纹</div>
             <div className="text-fine text-ink-60 mt-0.5">随机生成全新 UA 与指纹参数</div>
           </button>
           <button
             type="button"
             onClick={() => setRandomFp(false)}
-            className={`p-2.5 rounded-sm border text-left ${!randomFp ? 'border-primary bg-parchment' : 'border-hairline'}`}
+            className={`p-3 rounded-md border text-left transition-all ${
+              !randomFp ? 'border-primary bg-primary-soft shadow-xs' : 'border-black/[0.08] bg-canvas hover:border-black/[0.15]'
+            }`}
           >
-            <div className="font-semibold text-ink">克隆指纹</div>
+            <div className={`font-semibold ${!randomFp ? 'text-primary' : 'text-ink'}`}>克隆指纹</div>
             <div className="text-fine text-ink-60 mt-0.5">复制原窗口 UA 与指纹参数</div>
           </button>
         </div>
@@ -355,8 +359,8 @@ export const BatchConfigModal: React.FC<{
         </button>
       </>}
     >
-      <p className="text-fine text-ink-60 bg-pearl border border-hairline rounded-sm p-2.5">
-        需要对哪项进行修改，请勾选该项最左侧的勾选框，届时所有选中窗口的该项配置值将同步更新！
+      <p className="panel !py-2.5 text-fine text-ink-60">
+        需要对哪项进行修改，请勾选该项最左侧的勾选框，届时所有选中窗口的该项配置值将同步更新。
       </p>
       <div className="flex items-center gap-3">
         <input type="checkbox" checked={chkOs} onChange={(e) => setChkOs(e.target.checked)} />
@@ -545,7 +549,7 @@ export const ImportExportModal: React.FC<{
     >
       {(mode === 'import' || mode === 'batchUpdate') && (
         <>
-          <div className="text-fine text-ink-60 bg-pearl border border-hairline rounded-sm p-3 space-y-1">
+          <div className="panel !p-3 text-fine text-ink-60 space-y-1">
             {mode === 'batchUpdate' ? (
               <>
                 <div>1. 首先导出需要更新信息的窗口 CSV/Excel 文件；</div>
@@ -574,7 +578,7 @@ export const ImportExportModal: React.FC<{
 
       {mode === 'importCookies' && (
         <>
-          <div className="text-fine text-ink-60 bg-pearl border border-hairline rounded-sm p-3 space-y-1">
+          <div className="panel !p-3 text-fine text-ink-60 space-y-1">
             <div>1. 每个窗口 Cookie 使用单独一个 txt 文件，以窗口序号命名（如 <code>1.txt</code>、<code>123.txt</code>）；</div>
             <div>2. 支持一次多选最多 100 个 txt 文件批量更新对应序号窗口的 Cookie。</div>
           </div>

@@ -28,7 +28,7 @@ export const Pagination: React.FC<PaginationProps> = ({ page, pageSize, total, u
 
   return (
     <div className="page-footer">
-      <span>
+      <span className="tnum">
         共 {total} {unit}
       </span>
       <div className="flex items-center gap-2">

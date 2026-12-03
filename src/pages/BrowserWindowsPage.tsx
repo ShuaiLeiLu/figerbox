@@ -29,6 +29,7 @@ import {
   ImportExportModal,
   TagManagerModal,
 } from '../components/windows/BatchWindowModals';
+import { ExternalImportModal } from '../components/ExternalImportModal';
 
 interface BrowserWindowsPageProps {
   currentUser: UserAccount;
@@ -60,7 +61,7 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
   const [list, setList] = useState<BrowserProfile[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageSize, setPageSize] = useState(50);
   const [loading, setLoading] = useState(false);
 
   const [filterTab, setFilterTab] = useState<'all' | 'mine' | 'favorite' | 'opened' | 'shared'>('all');
@@ -81,6 +82,7 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [editingProfile, setEditingProfile] = useState<BrowserProfile | null>(null);
   const [arrangeModalOpen, setArrangeModalOpen] = useState(false);
+  const [externalImportOpen, setExternalImportOpen] = useState(false);
 
   // Batch modals
   const [batchGroupOpen, setBatchGroupOpen] = useState(false);
@@ -445,11 +447,16 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
           />
         }
       >
+        <button onClick={() => setExternalImportOpen(true)} className="btn btn-pearl">
+          <FolderInput className="w-4 h-4" />
+          <span>外部导入</span>
+        </button>
         <Menu
-          width={160}
+          width={180}
           items={[
             { label: '批量创建窗口', onSelect: () => setBatchCreateOpen(true) },
             { label: '批量导入窗口', onSelect: () => setIoMode('import') },
+            { label: '导入其他指纹浏览器…', onSelect: () => setExternalImportOpen(true) },
             { label: '批量更新窗口信息', onSelect: () => setIoMode('batchUpdate') },
           ]}
         >
@@ -713,6 +720,14 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
           const t = await api.listTags().catch(() => []);
           setTags(t || []);
         }}
+        onNotify={onNotify}
+      />
+      <ExternalImportModal
+        open={externalImportOpen}
+        groups={groups}
+        proxies={proxies}
+        onClose={() => setExternalImportOpen(false)}
+        onSuccess={refreshAll}
         onNotify={onNotify}
       />
     </div>

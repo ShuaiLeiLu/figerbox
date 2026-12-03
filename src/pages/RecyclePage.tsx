@@ -33,7 +33,7 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
   const [list, setList] = useState<RecycledProfile[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(50);
   const [loading, setLoading] = useState(false);
 
   // Filters (1:1 BitBrowser recycle SearchFilter)
@@ -317,11 +317,11 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
                   <td className="text-ink-80">{item.deletedByName || '-'}</td>
                   <td className="text-ink-60 tnum text-fine">{item.deletedTime}</td>
                   <td>
-                    <div className="inline-flex items-center gap-3">
+                    <div className="inline-flex items-center gap-2.5">
                       {hasPerm('recycle:recover:selection') && (
                         <button
                           onClick={() => openRecoverModal('selection', [item.id])}
-                          className="link"
+                          className="inline-flex items-center justify-center h-7 px-3 rounded-full bg-primary-soft text-primary text-fine font-semibold hover:bg-primary hover:text-white whitespace-nowrap"
                         >
                           恢复
                         </button>
@@ -329,7 +329,7 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
                       {hasPerm('recycle:delete:selection') && (
                         <button
                           onClick={() => setDeleteDialog({ mode: 'selection', ids: [item.id] })}
-                          className="link-danger"
+                          className="link-danger text-fine"
                         >
                           彻底删除
                         </button>
@@ -393,7 +393,7 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
             </button>
           </>}
         >
-          <p className="text-ink-60 leading-relaxed">
+          <p className="panel !py-2.5 text-fine text-ink-60 leading-relaxed">
             注意：此操作将恢复{recoverMode === 'all' ? '全部' : `选中的 ${recoverTargets.length} 个`}窗口至以下分组，若无分组，请前往{' '}
             <button
               type="button"
@@ -401,11 +401,11 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
                 setRecoverMode('none');
                 onJumpToGroups();
               }}
-              className="text-primary underline"
+              className="link"
             >
               分组管理
             </button>{' '}
-            进行创建！
+            进行创建。
           </p>
           <Field label="选择目标分组">
             <select
@@ -431,7 +431,7 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
           icon={<AlertTriangle className="w-5 h-5 text-danger" />}
           width={420}
           onClose={() => setDeleteDialog({ mode: 'none', ids: [] })}
-          bodyClassName="text-danger leading-relaxed"
+          bodyClassName=""
           footer={<>
             <button
               onClick={() => setDeleteDialog({ mode: 'none', ids: [] })}
@@ -448,9 +448,11 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
             </button>
           </>}
         >
-          {deleteDialog.mode === 'all'
-            ? '窗口删除后不可恢复，确认要删除回收站中的全部窗口吗？'
-            : `窗口删除后不可恢复，确认要彻底删除已选择的 ${deleteDialog.ids.length} 个窗口吗？`}
+          <div className="p-3 rounded-md bg-danger-soft border border-danger/15 text-danger text-caption leading-relaxed">
+            {deleteDialog.mode === 'all'
+              ? '窗口删除后不可恢复，确认要删除回收站中的全部窗口吗？'
+              : `窗口删除后不可恢复，确认要彻底删除已选择的 ${deleteDialog.ids.length} 个窗口吗？`}
+          </div>
         </Modal>
       )}
     </div>

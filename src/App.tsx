@@ -194,7 +194,12 @@ export const App: React.FC = () => {
 
         <main className="flex-1 min-w-0 overflow-hidden">
           {activeTab === 'dashboard' && (
-            <DashboardPage currentUser={user} onNavigate={setActiveTab} />
+            <DashboardPage
+              currentUser={user}
+              onNavigate={setActiveTab}
+              refreshToken={refreshToken}
+              onNotify={notify}
+            />
           )}
           {activeTab === 'browsers' && (
             <BrowserWindowsPage
@@ -288,7 +293,7 @@ export const App: React.FC = () => {
           <div
             key={t.id}
             role={t.type === 'error' ? 'alert' : 'status'}
-            className="flex items-start gap-2.5 max-w-[360px] px-4 py-2.5 rounded-lg bg-tile-1 text-white text-caption pointer-events-auto"
+            className="flex items-start gap-2.5 max-w-[360px] px-4 py-2.5 rounded-md bg-ink/95 backdrop-blur-md text-white text-caption shadow-popover pointer-events-auto"
           >
             {t.type === 'success' && <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0 text-success-dark" />}
             {t.type === 'error' && <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-warning-dark" />}

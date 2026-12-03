@@ -174,7 +174,8 @@ export const SynchronizerPage: React.FC<SynchronizerPageProps> = ({ onNotify }) 
         ) : (
           <>
             <span className="tag tag-success">
-              {syncPaused ? '已暂停' : `${selectedIds.length} 个窗口同步中...`}
+              <span className={`w-1.5 h-1.5 rounded-full ${syncPaused ? 'bg-warning-dark' : 'bg-success-dark animate-pulse'}`} />
+              {syncPaused ? '已暂停' : `${selectedIds.length} 个窗口同步中`}
             </span>
             <button
               onClick={handleTogglePause}
@@ -256,7 +257,7 @@ export const SynchronizerPage: React.FC<SynchronizerPageProps> = ({ onNotify }) 
                         <td className="font-semibold text-ink">{w.name}</td>
                         <td>
                           {isMaster ? (
-                            <span className="tag bg-ink text-white">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs bg-primary-soft text-primary text-micro font-semibold">
                               <Crown className="w-3 h-3" /> 主控
                             </span>
                           ) : checked ? (
@@ -264,7 +265,7 @@ export const SynchronizerPage: React.FC<SynchronizerPageProps> = ({ onNotify }) 
                               被控
                             </span>
                           ) : (
-                            <span className="text-ink-60 text-fine">未勾选</span>
+                            <span className="text-ink-48 text-fine">未勾选</span>
                           )}
                         </td>
                         <td>
@@ -293,140 +294,145 @@ export const SynchronizerPage: React.FC<SynchronizerPageProps> = ({ onNotify }) 
 
       {/* Tab 2: Sync Operations (Window Arrange + Text Management + Tab Sync) */}
       {subTab === 'actions' && (
-        <div className="flex-1 overflow-auto p-6 bg-parchment grid grid-cols-1 lg:grid-cols-2 gap-5 content-start text-caption">
-          {/* Window Layout */}
-          <section className="card space-y-4">
-            <h3 className="text-body font-semibold text-ink">
-              窗口排列与控制
-            </h3>
-            <div className="flex flex-wrap gap-2">
-              <button
-                onClick={async () => {
-                  const res = await api.arrangeFlexable([], 'asc');
-                  onNotify(`已自适应排列 ${res.arranged} 个窗口`, 'success');
-                }}
-                className="btn btn-pearl"
-              >
-                一键自适应排列
-              </button>
-              <button
-                onClick={() => handleTabsAction('activate_all')}
-                className="btn btn-pearl"
-              >
-                全部激活置顶
-              </button>
-            </div>
-          </section>
-
-          {/* Tab Sync & Bulk Open URLs */}
-          <section className="card space-y-4">
-            <h3 className="text-body font-semibold text-ink">
-              标签页同步管理
-            </h3>
-            <div className="flex flex-wrap gap-2">
-              <button
-                onClick={() => handleTabsAction('sync_from_master')}
-                className="btn btn-pearl"
-              >
-                同步主控标签页
-              </button>
-              <button
-                onClick={() => handleTabsAction('close_others')}
-                className="btn btn-pearl"
-              >
-                关闭其他标签页
-              </button>
-              <button
-                onClick={() => handleTabsAction('close_blank')}
-                className="btn btn-pearl"
-              >
-                关闭空白标签页
-              </button>
-            </div>
-            <textarea
-              rows={3}
-              value={urlsText}
-              onChange={(e) => setUrlsText(e.target.value)}
-              placeholder={'批量打开链接（每行一个网址），示例：\nhttps://google.com\nhttps://github.com'}
-              className="field w-full font-mono"
-            />
-            <div className="flex items-center justify-between">
-              <label className="inline-flex items-center gap-1.5 text-fine text-ink-80 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={openFirstCurrent}
-                  onChange={(e) => setOpenFirstCurrent(e.target.checked)}
-                />
-                <span>当前标签页打开首行</span>
-              </label>
-              <button
-                onClick={() => handleTabsAction('open_urls')}
-                className="btn btn-ghost"
-              >
-                批量打开链接
-              </button>
-            </div>
-          </section>
-
-          {/* Text Management (Unified / Diff) */}
-          <section className="lg:col-span-2 card space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-body font-semibold text-ink">
-                文本管理（同步输入）
-              </h3>
-              <div className="flex items-center gap-3 text-fine">
-                <label className="inline-flex items-center gap-1.5 cursor-pointer text-ink-80">
-                  <input
-                    type="checkbox"
-                    checked={clearBefore}
-                    onChange={(e) => setClearBefore(e.target.checked)}
-                  />
-                  <span>输入前清空原内容</span>
-                </label>
-                <Segment
-                  label="文本方式"
-                  value={textMode}
-                  onChange={setTextMode}
-                  options={[
-                    ['unified', '相同文本'],
-                    ['diff', '逐行分发'],
-                  ]}
-                />
+        <div className="flex-1 overflow-auto p-6 bg-parchment">
+          <div className="max-w-[1160px] mx-auto grid grid-cols-1 lg:grid-cols-2 gap-4 content-start text-caption">
+            {/* Window Layout */}
+            <section className="hig-card p-5 space-y-4">
+              <div>
+                <h3 className="text-body font-semibold text-ink">窗口排列与控制</h3>
+                <p className="mt-0.5 text-fine text-ink-60">快速整理屏幕中已打开的同步窗口位置</p>
               </div>
-            </div>
-            {textMode === 'unified' ? (
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={async () => {
+                    const res = await api.arrangeFlexable([], 'asc');
+                    onNotify(`已自适应排列 ${res.arranged} 个窗口`, 'success');
+                  }}
+                  className="btn btn-pearl"
+                >
+                  一键自适应排列
+                </button>
+                <button
+                  onClick={() => handleTabsAction('activate_all')}
+                  className="btn btn-pearl"
+                >
+                  全部激活置顶
+                </button>
+              </div>
+            </section>
+
+            {/* Tab Sync & Bulk Open URLs */}
+            <section className="hig-card p-5 space-y-3.5">
+              <div>
+                <h3 className="text-body font-semibold text-ink">标签页同步管理</h3>
+                <p className="mt-0.5 text-fine text-ink-60">统一控制全部同步窗口的标签页与批量打开网址</p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={() => handleTabsAction('sync_from_master')}
+                  className="btn btn-pearl"
+                >
+                  同步主控标签页
+                </button>
+                <button
+                  onClick={() => handleTabsAction('close_others')}
+                  className="btn btn-pearl"
+                >
+                  关闭其他标签页
+                </button>
+                <button
+                  onClick={() => handleTabsAction('close_blank')}
+                  className="btn btn-pearl"
+                >
+                  关闭空白标签页
+                </button>
+              </div>
               <textarea
                 rows={3}
-                value={unifiedText}
-                onChange={(e) => setUnifiedText(e.target.value)}
-                placeholder="输入要同步发送到所有窗口焦点输入框的相同文本..."
-                className="field w-full"
+                value={urlsText}
+                onChange={(e) => setUrlsText(e.target.value)}
+                placeholder={'批量打开链接（每行一个网址），示例：\nhttps://google.com\nhttps://github.com'}
+                className="field w-full font-mono text-fine"
               />
-            ) : (
-              <textarea
-                rows={4}
-                value={diffText}
-                onChange={(e) => setDiffText(e.target.value)}
-                placeholder="每行一条差异文本，将按窗口顺序依次分发输入到每个窗口..."
-                className="field w-full"
-              />
-            )}
-            <div className="flex justify-end">
-              <button
-                onClick={handleSendText}
-                className="btn btn-ghost"
-              >
-                同步输入到窗口
-              </button>
-            </div>
-          </section>
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-1.5 text-fine text-ink-80 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={openFirstCurrent}
+                    onChange={(e) => setOpenFirstCurrent(e.target.checked)}
+                  />
+                  <span>当前标签页打开首行</span>
+                </label>
+                <button
+                  onClick={() => handleTabsAction('open_urls')}
+                  className="inline-flex items-center justify-center h-8 px-4 rounded-full bg-primary-soft text-primary text-caption font-semibold hover:bg-primary hover:text-white"
+                >
+                  批量打开链接
+                </button>
+              </div>
+            </section>
+
+            {/* Text Management (Unified / Diff) */}
+            <section className="lg:col-span-2 hig-card p-5 space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-body font-semibold text-ink">文本管理（同步输入）</h3>
+                  <p className="mt-0.5 text-fine text-ink-60">向各同步窗口的焦点输入框分发相同或逐行差异文本</p>
+                </div>
+                <div className="flex items-center gap-3 text-fine">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-ink-80">
+                    <input
+                      type="checkbox"
+                      checked={clearBefore}
+                      onChange={(e) => setClearBefore(e.target.checked)}
+                    />
+                    <span>输入前清空原内容</span>
+                  </label>
+                  <Segment
+                    label="文本方式"
+                    value={textMode}
+                    onChange={setTextMode}
+                    options={[
+                      ['unified', '相同文本'],
+                      ['diff', '逐行分发'],
+                    ]}
+                  />
+                </div>
+              </div>
+              {textMode === 'unified' ? (
+                <textarea
+                  rows={3}
+                  value={unifiedText}
+                  onChange={(e) => setUnifiedText(e.target.value)}
+                  placeholder="输入要同步发送到所有窗口焦点输入框的相同文本..."
+                  className="field w-full"
+                />
+              ) : (
+                <textarea
+                  rows={4}
+                  value={diffText}
+                  onChange={(e) => setDiffText(e.target.value)}
+                  placeholder="每行一条差异文本，将按窗口顺序依次分发输入到每个窗口..."
+                  className="field w-full"
+                />
+              )}
+              <div className="flex justify-end">
+                <button
+                  onClick={handleSendText}
+                  className="inline-flex items-center justify-center h-8 px-4 rounded-full bg-primary-soft text-primary text-caption font-semibold hover:bg-primary hover:text-white"
+                >
+                  同步输入到窗口
+                </button>
+              </div>
+            </section>
+          </div>
         </div>
       )}
 
       {/* Tab 3: Sync Settings */}
       {subTab === 'settings' && (
         <div className="flex-1 overflow-auto p-6 bg-parchment">
-          <section className="card max-w-[720px]">
+          <section className="hig-card p-5 max-w-[760px] mx-auto">
             <h3 className="text-body font-semibold text-ink mb-2">防风控参数</h3>
             <SettingRow label="鼠标事件随机延迟" desc="被控窗口会在这个区间内随机延迟执行点击，避免动作完全一致">
               <input
@@ -434,7 +440,7 @@ export const SynchronizerPage: React.FC<SynchronizerPageProps> = ({ onNotify }) 
                 min={0}
                 value={clickDelayMin}
                 onChange={(e) => setClickDelayMin(Math.max(0, Number(e.target.value) || 0))}
-                className="field w-20 text-right"
+                className="field w-20 text-right tnum"
               />
               <span className="text-ink-60">~</span>
               <input
@@ -442,7 +448,7 @@ export const SynchronizerPage: React.FC<SynchronizerPageProps> = ({ onNotify }) 
                 min={0}
                 value={clickDelayMax}
                 onChange={(e) => setClickDelayMax(Math.max(0, Number(e.target.value) || 0))}
-                className="field w-20 text-right"
+                className="field w-20 text-right tnum"
               />
               <span className="text-ink-60 text-fine">毫秒</span>
             </SettingRow>
@@ -452,7 +458,7 @@ export const SynchronizerPage: React.FC<SynchronizerPageProps> = ({ onNotify }) 
                 min={10}
                 value={typingDelayMs}
                 onChange={(e) => setTypingDelayMs(Math.max(10, Number(e.target.value) || 60))}
-                className="field w-24 text-right"
+                className="field w-24 text-right tnum"
               />
               <span className="text-ink-60 text-fine">毫秒/字</span>
             </SettingRow>

@@ -2,7 +2,7 @@
 @tailwind components;
 @tailwind utilities;
 
-/* 设计准则：docs/design/apple/DESIGN.md；适配说明：docs/design/README.md */
+/* 设计准则：docs/design/apple/DESIGN.md（macOS / Apple HIG 极简浅色规范）；工程说明：docs/design/README.md */
 
 @layer base {
   html,
@@ -31,10 +31,10 @@
 
   /* 全局按压反馈。用独立的 scale 属性，不会覆盖元素自身的 transform 定位。 */
   button {
-    transition: scale 0.12s ease-out, background-color 0.15s, color 0.15s, border-color 0.15s, opacity 0.15s;
+    transition: scale 0.12s ease-out, background-color 0.15s, color 0.15s, border-color 0.15s, box-shadow 0.18s, opacity 0.15s;
   }
   button:active:not(:disabled) {
-    scale: 0.95;
+    scale: 0.97;
   }
   button:disabled {
     cursor: not-allowed;
@@ -70,7 +70,7 @@
     @apply rounded-full border border-primary text-primary hover:bg-primary hover:text-white;
   }
   .btn-pearl {
-    @apply rounded-md bg-pearl text-ink-80 border border-hairline hover:bg-parchment;
+    @apply rounded-sm bg-canvas text-ink-80 border border-black/[0.09] shadow-xs hover:bg-pearl hover:border-black/[0.14];
   }
   .btn-danger {
     @apply rounded-md bg-pearl text-danger border border-hairline hover:bg-danger-soft;
@@ -99,7 +99,7 @@
 
   /* ---------- 输入 ---------- */
   .field {
-    @apply h-8 px-3 rounded-sm border border-hairline bg-canvas text-caption text-ink disabled:bg-parchment disabled:text-ink-48;
+    @apply h-8 px-3 rounded-sm border border-black/[0.11] bg-canvas text-caption text-ink shadow-xs transition-colors hover:border-black/[0.18] disabled:bg-parchment disabled:text-ink-48 disabled:shadow-none;
   }
   textarea.field {
     @apply h-auto py-2;
@@ -113,7 +113,7 @@
     background-position: right 11px center;
   }
   .field-lg {
-    @apply h-11 px-4 text-body rounded-md;
+    @apply h-10 px-3.5 text-caption rounded-sm;
   }
   .field:focus-visible,
   .search:focus-visible {
@@ -121,34 +121,34 @@
     outline-offset: -1px;
   }
   .search {
-    @apply h-8 pl-4 pr-9 rounded-full border border-black/[0.08] bg-canvas text-caption text-ink;
+    @apply h-8 pl-8 pr-8 rounded-full border border-black/[0.10] bg-canvas text-caption text-ink shadow-xs transition-colors hover:border-black/[0.18];
   }
   .form-label {
-    @apply block text-fine text-ink-60 mb-1.5;
+    @apply block text-fine font-semibold text-ink-80 mb-1.5;
   }
 
   .switch {
     appearance: none;
-    @apply relative w-[38px] h-[23px] rounded-full bg-chip cursor-pointer transition-colors;
+    @apply relative w-[38px] h-[22px] rounded-full bg-chip cursor-pointer transition-colors shrink-0;
   }
   input[type='checkbox'].switch {
     width: 38px;
-    height: 23px;
+    height: 22px;
   }
   .switch::after {
     content: '';
-    @apply absolute left-[2px] top-[2px] w-[19px] h-[19px] rounded-full bg-white transition-transform;
+    @apply absolute left-[2px] top-[2px] w-[18px] h-[18px] rounded-full bg-white shadow-xs transition-transform;
   }
   .switch:checked {
     @apply bg-primary;
   }
   .switch:checked::after {
-    transform: translateX(15px);
+    transform: translateX(16px);
   }
 
   /* ---------- 标签与分段 ---------- */
   .tag {
-    @apply inline-flex items-center gap-1 px-2 py-0.5 rounded-xs bg-parchment text-ink-60 text-fine whitespace-nowrap;
+    @apply inline-flex items-center gap-1 px-2 py-0.5 rounded-xs bg-parchment text-ink-60 text-micro font-semibold whitespace-nowrap;
   }
   .tag-success {
     @apply bg-success-soft text-success;
@@ -160,13 +160,13 @@
     @apply bg-danger-soft text-danger;
   }
   .segment {
-    @apply inline-flex items-center p-0.5 rounded-full bg-black/5 text-caption;
+    @apply inline-flex items-center p-[3px] rounded-full bg-black/[0.05] text-fine;
   }
   .segment > button {
-    @apply inline-flex items-center gap-1.5 h-7 px-3.5 max-lg:px-2.5 rounded-full text-ink-80 whitespace-nowrap hover:text-ink;
+    @apply inline-flex items-center gap-1.5 h-[26px] px-3 max-lg:px-2.5 rounded-full text-ink-60 whitespace-nowrap hover:text-ink transition-all;
   }
   .segment > button.is-active {
-    @apply bg-canvas text-ink font-semibold;
+    @apply bg-canvas text-ink font-semibold shadow-xs;
   }
 
   /* ---------- 页面骨架 ---------- */
@@ -174,24 +174,24 @@
     @apply h-full flex flex-col bg-canvas overflow-hidden;
   }
   .subnav {
-    @apply relative z-20 min-h-[52px] shrink-0 flex items-center justify-between gap-4 pl-6 pr-5 py-2 border-b border-black/[0.08];
-    background: rgba(245, 245, 247, 0.8);
+    @apply relative z-20 min-h-[54px] shrink-0 flex items-center justify-between gap-4 pl-6 pr-5 py-2 border-b border-black/[0.06];
+    background: rgba(255, 255, 255, 0.88);
     backdrop-filter: saturate(180%) blur(20px);
   }
   .subnav-title {
-    @apply text-tagline font-semibold text-ink whitespace-nowrap;
+    @apply text-tagline font-semibold text-ink tracking-[-0.015em] whitespace-nowrap;
   }
   .toolbar {
-    @apply shrink-0 flex items-start justify-between gap-3 px-6 py-3;
+    @apply shrink-0 flex items-start justify-between gap-3 px-6 py-2.5 bg-pearl/70 border-b border-divider;
   }
   .page-footer {
-    @apply shrink-0 min-h-[48px] px-6 py-2 flex items-center justify-between gap-3 border-t border-divider text-fine text-ink-60;
+    @apply shrink-0 min-h-[46px] px-6 py-2 flex items-center justify-between gap-3 bg-pearl/60 border-t border-divider text-fine text-ink-60;
   }
   .selection-bar {
-    @apply shrink-0 min-h-[52px] px-6 py-2.5 flex items-center justify-between gap-4 bg-parchment border-t border-divider;
+    @apply shrink-0 min-h-[50px] px-6 py-2 flex items-center justify-between gap-4 bg-primary-soft border-t border-primary/15;
   }
   .setting-row {
-    @apply flex items-center justify-between gap-6 min-h-[48px] py-2;
+    @apply flex items-center justify-between gap-6 min-h-[48px] py-2.5;
   }
   .setting-row + .setting-row {
     @apply border-t border-divider;
@@ -203,10 +203,16 @@
     @apply border-t-0 border-b border-divider;
   }
   .card {
-    @apply rounded-lg border border-hairline bg-canvas p-6;
+    @apply rounded-lg border border-black/[0.06] bg-canvas p-5 shadow-card;
+  }
+  .hig-card {
+    @apply rounded-lg bg-canvas border border-black/[0.06] shadow-card;
+  }
+  .hig-card-interactive {
+    @apply rounded-lg bg-canvas border border-black/[0.06] shadow-card hover:shadow-card-hover hover:border-black/[0.10] transition-all duration-150;
   }
   .panel {
-    @apply rounded-sm bg-parchment p-4;
+    @apply rounded-md bg-parchment border border-black/[0.04] p-4;
   }
 
   /* ---------- 表格 ---------- */
@@ -214,10 +220,10 @@
     @apply w-full border-collapse text-left text-caption text-ink;
   }
   .data-table thead {
-    @apply sticky top-0 z-10 bg-canvas text-fine text-ink-60;
+    @apply sticky top-0 z-10 bg-pearl text-fine font-semibold text-ink-60;
   }
   .data-table thead th {
-    @apply py-2.5 px-2 whitespace-nowrap border-b border-hairline;
+    @apply py-2.5 px-2 whitespace-nowrap border-b border-hairline font-semibold;
   }
   .data-table tbody td {
     @apply py-2.5 px-2 border-b border-divider;
@@ -234,7 +240,7 @@
     @apply pr-6;
   }
   .data-table tbody tr {
-    @apply bg-canvas;
+    @apply bg-canvas transition-colors;
   }
   /* 操作列固定在右侧，窗口窄时不会被挤出去 */
   .data-table.has-actions tr > :last-child {
@@ -242,11 +248,13 @@
     background: inherit;
   }
   .data-table.has-actions thead tr > :last-child {
-    @apply bg-canvas;
+    @apply bg-pearl;
   }
-  .data-table tbody tr:hover,
+  .data-table tbody tr:hover {
+    @apply bg-pearl;
+  }
   .data-table tbody tr.is-selected {
-    @apply bg-parchment;
+    @apply bg-primary-soft/65;
   }
 
   .data-table tbody tr.is-empty:hover {
@@ -258,26 +266,26 @@
 
   /* ---------- 弹窗与菜单 ---------- */
   .scrim {
-    @apply fixed inset-0 z-50 bg-black/40;
+    @apply fixed inset-0 z-50 bg-black/25 backdrop-blur-[3px];
   }
   .modal {
-    @apply flex flex-col rounded-lg bg-canvas overflow-hidden max-w-[94vw];
+    @apply flex flex-col rounded-lg bg-canvas border border-black/[0.08] shadow-modal overflow-hidden max-w-[94vw];
     max-height: calc(100vh - 20px);
   }
   .modal:focus {
     outline: none;
   }
   .modal-header {
-    @apply shrink-0 flex items-start justify-between gap-4 px-6 pt-5 pb-4;
+    @apply shrink-0 flex items-start justify-between gap-4 px-6 pt-5 pb-4 border-b border-divider;
   }
   .modal-body {
-    @apply flex-1 min-h-0 px-6 pb-6 text-caption text-ink overflow-y-auto;
+    @apply flex-1 min-h-0 px-6 py-5 text-caption text-ink overflow-y-auto;
   }
   .modal-footer {
-    @apply shrink-0 flex items-center justify-end gap-2 px-6 py-4 border-t border-divider;
+    @apply shrink-0 flex items-center justify-end gap-2 px-6 py-3.5 bg-pearl/80 border-t border-divider;
   }
   .menu {
-    @apply rounded-md bg-canvas border border-black/[0.08] p-1 text-caption text-ink;
+    @apply rounded-md bg-canvas/95 backdrop-blur-xl border border-black/[0.08] shadow-popover p-1 text-caption text-ink;
   }
   .menu-popup {
     @apply fixed z-[55] max-h-[calc(100vh-16px)] overflow-y-auto;

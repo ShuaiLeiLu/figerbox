@@ -8,12 +8,11 @@ import {
   RefreshCw,
   ShieldCheck,
   Square,
-  User as UserIcon,
   X,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { api } from '../api';
-import { Field, Menu, Modal } from './ui';
+import { Field, Menu, Modal, Switch } from './ui';
 import type { KernelStatus, UserAccount, UserSecurityInfo } from '../types';
 
 interface TopBarProps {
@@ -148,28 +147,33 @@ export const TopBar: React.FC<TopBarProps> = ({
     }
   };
 
+  const avatarLetter = (user.name || user.username || 'U').trim().charAt(0).toUpperCase();
+
   return (
     <>
-      <header className="app-drag h-[44px] shrink-0 flex items-center justify-between pl-5 pr-2 bg-black text-white text-fine select-none">
+      <header className="app-drag h-[46px] shrink-0 flex items-center justify-between pl-4 pr-2 bg-parchment/95 backdrop-blur-xl text-ink border-b border-black/[0.06] text-fine select-none">
         {/* Brand section */}
         <div className="flex items-center gap-2.5">
           <BrandLogo className="w-[22px] h-[22px]" />
-          <span className="text-caption font-semibold">智纹浏览器</span>
-          <span className="text-on-dark-muted tnum">1.0.0</span>
+          <span className="text-caption font-semibold text-ink tracking-[-0.01em]">智纹浏览器</span>
+          <span className="px-1.5 py-0.5 rounded-xs bg-black/[0.05] text-micro text-ink-60 tnum">
+            1.0.0
+          </span>
         </div>
 
         {/* Right actions: Kernel status, Refresh, User Account dropdown, Window controls */}
-        <div className="app-no-drag flex items-center gap-1">
+        <div className="app-no-drag flex items-center gap-1.5">
           <button
             onClick={onOpenKernelModal}
             title="C++ 指纹内核与本地配置"
-            className="flex items-center gap-2 h-8 px-3 rounded-sm text-white/80 hover:text-white hover:bg-white/10"
+            className="flex items-center gap-2 h-7 px-2.5 rounded-full bg-canvas border border-black/[0.07] shadow-xs text-ink-80 hover:text-ink hover:border-black/[0.14]"
           >
             <span
-              className={`w-[7px] h-[7px] rounded-full ${kernel?.ready ? 'bg-success-dark' : 'bg-warning-dark animate-pulse'
-                }`}
+              className={`w-[7px] h-[7px] rounded-full ${
+                kernel?.ready ? 'bg-success-dark' : 'bg-warning-dark animate-pulse'
+              }`}
             />
-            <span className="tnum">
+            <span className="tnum text-fine">
               {kernel?.downloading
                 ? `内核下载中 ${Math.round(kernel.downloadPercent)}%`
                 : kernel?.ready
@@ -181,7 +185,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             onClick={onRefreshAll}
             title="刷新数据"
-            className="w-8 h-8 flex items-center justify-center rounded-sm text-white/80 hover:text-white hover:bg-white/10"
+            aria-label="刷新数据"
+            className="w-7 h-7 flex items-center justify-center rounded-full text-ink-60 hover:text-ink hover:bg-black/[0.06]"
           >
             <RefreshCw className="w-[14px] h-[14px]" />
           </button>
@@ -189,13 +194,13 @@ export const TopBar: React.FC<TopBarProps> = ({
           {/* Logged-in User Account Dropdown */}
           <Menu
             title="账号菜单"
-            width={188}
-            className="flex items-center gap-2 h-8 px-3 rounded-sm text-white/80 hover:text-white hover:bg-white/10"
+            width={196}
+            className="flex items-center gap-2 h-7 pl-1.5 pr-2.5 rounded-full bg-canvas border border-black/[0.07] shadow-xs text-ink hover:border-black/[0.14]"
             items={[
               {
                 heading: (
                   <span className="min-w-0">
-                    <span className="block font-semibold truncate">{user.name || user.username}</span>
+                    <span className="block font-semibold truncate text-ink">{user.name || user.username}</span>
                     <span className="block text-fine text-ink-60">{user.roleName || ROLE_TAG[user.userType]}</span>
                   </span>
                 ),
@@ -231,34 +236,39 @@ export const TopBar: React.FC<TopBarProps> = ({
               },
             ]}
           >
-            <UserIcon className="w-[14px] h-[14px]" />
-            <span className="max-w-[90px] truncate">{user.username}</span>
-            <span className="text-on-dark-muted">{ROLE_TAG[user.userType] || '成员'}</span>
-            <ChevronDown className="w-3 h-3" />
+            <span className="w-[20px] h-[20px] rounded-full bg-primary-soft text-primary text-micro font-semibold flex items-center justify-center shrink-0">
+              {avatarLetter}
+            </span>
+            <span className="max-w-[92px] truncate text-fine font-semibold text-ink">{user.username}</span>
+            <span className="text-micro text-ink-60">{ROLE_TAG[user.userType] || '成员'}</span>
+            <ChevronDown className="w-3 h-3 text-ink-48" />
           </Menu>
 
-          <div className="w-px h-4 bg-white/20 mx-1" />
+          <div className="w-px h-4 bg-black/[0.08] mx-1" />
 
           <button
             onClick={() => window.bitElectron?.minimize()}
             title="最小化"
-            className="w-9 h-8 flex items-center justify-center rounded-sm text-white/80 hover:text-white hover:bg-white/10"
+            aria-label="最小化"
+            className="w-8 h-7 flex items-center justify-center rounded-xs text-ink-60 hover:text-ink hover:bg-black/[0.06]"
           >
-            <Minus className="w-4 h-4" />
+            <Minus className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={() => window.bitElectron?.toggleMaximize()}
             title="最大化 / 还原"
-            className="w-9 h-8 flex items-center justify-center rounded-sm text-white/80 hover:text-white hover:bg-white/10"
+            aria-label="最大化或还原"
+            className="w-8 h-7 flex items-center justify-center rounded-xs text-ink-60 hover:text-ink hover:bg-black/[0.06]"
           >
             <Square className="w-3 h-3" />
           </button>
           <button
             onClick={() => window.bitElectron?.close()}
             title="关闭"
-            className="w-9 h-8 flex items-center justify-center rounded-sm text-white/80 hover:text-white hover:bg-danger"
+            aria-label="关闭"
+            className="w-8 h-7 flex items-center justify-center rounded-xs text-ink-60 hover:text-white hover:bg-danger"
           >
-            <X className="w-4 h-4" />
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
       </header>
@@ -341,24 +351,24 @@ export const TopBar: React.FC<TopBarProps> = ({
           </div>
 
           {/* Sensitive Op Secondary Password Verification */}
-          <div className="p-3.5 rounded-lg bg-pearl border border-hairline space-y-2.5">
+          <div className="panel space-y-2.5">
             <div className="text-caption font-semibold text-ink">敏感操作二次密码保护</div>
-            <label className="flex items-center justify-between cursor-pointer">
+            <div className="flex items-center justify-between gap-3">
               <span className="text-caption text-ink-80">彻底删除窗口 / 清空回收站时校验登录密码</span>
-              <input
-                type="checkbox"
+              <Switch
                 checked={reqDelPwd}
-                onChange={(e) => setReqDelPwd(e.target.checked)}
+                onChange={setReqDelPwd}
+                label="彻底删除窗口或清空回收站时校验登录密码"
               />
-            </label>
-            <label className="flex items-center justify-between cursor-pointer">
+            </div>
+            <div className="flex items-center justify-between gap-3">
               <span className="text-caption text-ink-80">转移或分享窗口给他人时校验登录密码</span>
-              <input
-                type="checkbox"
+              <Switch
                 checked={reqTransPwd}
-                onChange={(e) => setReqTransPwd(e.target.checked)}
+                onChange={setReqTransPwd}
+                label="转移或分享窗口给他人时校验登录密码"
               />
-            </label>
+            </div>
             <div className="pt-1 flex justify-end">
               <button
                 type="button"
@@ -371,20 +381,15 @@ export const TopBar: React.FC<TopBarProps> = ({
           </div>
 
           {/* 2FA TOTP Binding */}
-          <div className="p-3.5 rounded-lg bg-pearl border border-hairline space-y-3">
-            <div className="flex items-center justify-between">
+          <div className="panel space-y-3">
+            <div className="flex items-center justify-between gap-2">
               <div>
                 <div className="text-caption font-semibold text-ink">登录双重验证（Google Authenticator / 2FA）</div>
                 <div className="text-fine text-ink-60 mt-0.5">
                   开启后，每次登录需额外输入验证器中的 6 位动态验证码。
                 </div>
               </div>
-              <span
-                className={`px-2 py-0.5 rounded-full text-fine font-semibold ${secInfo?.twoFactorEnabled
-                  ? 'bg-success-soft text-success border border-hairline'
-                  : 'bg-parchment text-ink-60'
-                  }`}
-              >
+              <span className={`tag ${secInfo?.twoFactorEnabled ? 'tag-success' : ''}`}>
                 {secInfo?.twoFactorEnabled ? '已开启' : '未开启'}
               </span>
             </div>

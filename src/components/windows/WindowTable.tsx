@@ -147,13 +147,18 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
                       <span className="font-semibold text-ink truncate max-w-[180px]" title={item.name}>
                         {item.name}
                       </span>
-                      {item.status === 1 && <span className="tag tag-success">运行中</span>}
+                      {item.status === 1 && (
+                        <span className="tag tag-success">
+                          <span className="w-1.5 h-1.5 rounded-full bg-success-dark" />
+                          运行中
+                        </span>
+                      )}
                       {item.isShared && <span className="tag">分享</span>}
                       {item.faSecretKey && (
                         <button
                           onClick={() => props.onCopyTotp(item)}
                           title="复制当前 2FA 验证码"
-                          className="link text-fine"
+                          className="px-1.5 py-0.5 rounded-xs bg-primary-soft text-primary text-micro font-semibold hover:bg-primary hover:text-white"
                         >
                           2FA
                         </button>
@@ -194,7 +199,10 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
                     <div className="flex items-center gap-1">
                       {item.status === 1 ? (
                         <>
-                          <button onClick={() => props.onClose(item)} className="btn btn-pearl btn-sm !rounded-full">
+                          <button
+                            onClick={() => props.onClose(item)}
+                            className="inline-flex items-center justify-center h-7 px-3 rounded-full bg-danger-soft text-danger text-fine font-semibold hover:bg-danger hover:text-white whitespace-nowrap"
+                          >
                             关闭
                           </button>
                           <button
@@ -210,13 +218,16 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
                         <button
                           onClick={() => props.onStopOpening(item)}
                           title="点击停止启动"
-                          className="btn btn-pearl btn-sm !rounded-full"
+                          className="inline-flex items-center justify-center gap-1 h-7 px-3 rounded-full bg-warning-soft text-warning text-fine font-semibold hover:opacity-85 whitespace-nowrap"
                         >
                           <Loader2 className="w-3 h-3 animate-spin" />
                           启动中
                         </button>
                       ) : (
-                        <button onClick={() => props.onOpen(item)} className="btn btn-ghost btn-sm">
+                        <button
+                          onClick={() => props.onOpen(item)}
+                          className="inline-flex items-center justify-center h-7 px-3 rounded-full bg-primary-soft text-primary text-fine font-semibold hover:bg-primary hover:text-white whitespace-nowrap"
+                        >
                           打开
                         </button>
                       )}

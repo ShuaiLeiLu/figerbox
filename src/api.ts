@@ -27,7 +27,7 @@ declare const __PRODUCTION_BACKEND_URL__: string;
 
 const productionBackendUrl = __PRODUCTION_BACKEND_URL__;
 export const isProductionBuild = Boolean(productionBackendUrl);
-const localBackendUrl = 'http://127.0.0.1:54545';
+const localBackendUrl = 'https://47.102.96.126/fingerbox';
 const TOKEN_KEY = productionBackendUrl ? 'fingerbox_production_auth_token' : 'fingerbox_auth_token';
 const SERVER_URL_KEY = 'fingerbox_server_url';
 
@@ -233,8 +233,16 @@ export const api = {
     opened?: boolean;
   }) => request<PagedResult<BrowserProfile>>('/browser/list', 'POST', params),
 
-  saveBrowser: (profile: Partial<BrowserProfile>) =>
-    request<BrowserProfile>('/browser/update', 'POST', profile),
+  saveBrowser: async (profile: Partial<BrowserProfile>) => {
+    const localCookie = profile.cookie;
+    // Policy: always sync full fingerprint to server for cross-device consistency; NEVER upload Cookie to server
+    const serverPayload: Partial<BrowserProfile> = { ...profile, cookie: '' };
+    const saved = await request<BrowserProfile>('/browser/update', 'POST', serverPayload);
+    if (localCookie !== undefined && saved?.id && window.bitElectron?.saveLocalProfileCookie) {
+      await window.bitElectron.saveLocalProfileCookie(saved.id, localCookie || '').catch(() => {});
+    }
+    return saved;
+  },
 
   deleteBrowser: async (id: string) => {
     if (window.bitElectron?.closeBrowser) {
@@ -386,8 +394,10 @@ export const api = {
     minSeq?: number;
     maxSeq?: number;
   }) => request<BrowserProfile[]>('/browser/export', 'POST', payload),
-  importBrowsers: (rows: Record<string, unknown>[], updateMode = false) =>
-    request<{ success: number; failed: number }>('/browser/import', 'POST', { rows, updateMode }),
+  importBrowsers: (rows: Record<string, unknown>[], updateMode = false) => {
+    const sanitized = rows.map((r) => ({ ...r, cookie: '' }));
+    return request<{ success: number; failed: number }>('/browser/import', 'POST', { rows: sanitized, updateMode });
+  },
   exportBrowsersCookies: (payload: {
     mode: 'selected' | 'seq' | 'group' | 'all';
     ids?: string[];
@@ -403,9 +413,13 @@ export const api = {
   importBrowsersCookiesBatch: (items: { seq: number; cookie: string }[]) =>
     request<{ updated: number }>('/browser/cookies/import-batch', 'POST', { items }),
   backupBrowserCookie: (id: string, cookie: string) =>
-    request<{ id: string; createdTime: string }>('/browser/cookies/backup', 'POST', { id, cookie }),
+    window.bitElectron?.backupLocalProfileCookie
+      ? window.bitElectron.backupLocalProfileCookie(id, cookie)
+      : Promise.reject(new Error('Cookie 仅支持保存在本地桌面端')),
   restoreBrowserCookie: (id: string) =>
-    request<{ cookiesJson: string; createdTime: string }>('/browser/cookies/restore', 'POST', { id }),
+    window.bitElectron?.restoreLocalProfileCookie
+      ? window.bitElectron.restoreLocalProfileCookie(id)
+      : Promise.reject(new Error('Cookie 仅支持从本地桌面端还原')),
   listTags: () => request<WindowTag[]>('/tag/list', 'POST', {}),
   addTag: (name: string, color: string) => request<WindowTag>('/tag/add', 'POST', { name, color }),
   deleteTag: (id: string) => request('/tag/delete', 'POST', { id }),

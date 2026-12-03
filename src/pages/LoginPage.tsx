@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, Eye, EyeOff, Loader2, Minus, Square, X } from 'lucide-react';
+import { AlertCircle, Eye, EyeOff, Globe, Loader2, Minus, ShieldCheck, Square, Users, X } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
+import { Segment } from '../components/ui';
 import { api, setAuthToken } from '../api';
 import type { UserAccount } from '../types';
 
@@ -12,14 +13,17 @@ const REMEMBER_KEY = 'fingerbox_remember_creds';
 
 const SLIDES = [
   {
+    icon: ShieldCheck,
     title: '独立指纹 · 物理防关联',
     subtitle: '内核级 Canvas / WebGL / Audio / 时区 / WebRTC 拟真隔离，每个窗口都是独立真实设备。',
   },
   {
+    icon: Users,
     title: '团队协作 · 细粒度权限',
     subtitle: '支持主账号、管理员、经理与成员多级身份体系，角色权限与分组授权灵活掌控。',
   },
   {
+    icon: Globe,
     title: '全球代理 · 多开高效编排',
     subtitle: '兼容 HTTP / HTTPS / SOCKS5 / SSH 代理池与一键宫格平铺，轻松管理批量多账号矩阵。',
   },
@@ -117,66 +121,115 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
   };
 
   return (
-    <div className="w-full h-full flex flex-col bg-canvas select-none overflow-hidden">
-      {/* Global nav */}
-      <header className="app-drag h-[44px] shrink-0 flex items-center justify-between pl-5 pr-2 bg-black text-white">
+    <div className="w-full h-full flex flex-col bg-parchment select-none overflow-hidden">
+      {/* Light macOS frosted titlebar */}
+      <header className="app-drag h-[46px] shrink-0 flex items-center justify-between pl-4 pr-2 bg-parchment/95 backdrop-blur-xl text-ink border-b border-black/[0.06]">
         <div className="flex items-center gap-2.5">
           <BrandLogo className="w-[22px] h-[22px]" />
-          <span className="text-caption font-semibold">智纹浏览器</span>
+          <span className="text-caption font-semibold text-ink tracking-[-0.01em]">智纹浏览器</span>
+          <span className="px-1.5 py-0.5 rounded-xs bg-black/[0.05] text-micro text-ink-60 tnum">1.0.0</span>
         </div>
         <div className="app-no-drag flex items-center gap-1">
           <button
             onClick={() => window.bitElectron?.minimize()}
             title="最小化"
-            className="w-9 h-8 flex items-center justify-center rounded-sm text-white/80 hover:text-white hover:bg-white/10"
+            aria-label="最小化"
+            className="w-8 h-7 flex items-center justify-center rounded-xs text-ink-60 hover:text-ink hover:bg-black/[0.06]"
           >
-            <Minus className="w-4 h-4" />
+            <Minus className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={() => window.bitElectron?.toggleMaximize()}
             title="最大化 / 还原"
-            className="w-9 h-8 flex items-center justify-center rounded-sm text-white/80 hover:text-white hover:bg-white/10"
+            aria-label="最大化或还原"
+            className="w-8 h-7 flex items-center justify-center rounded-xs text-ink-60 hover:text-ink hover:bg-black/[0.06]"
           >
             <Square className="w-3 h-3" />
           </button>
           <button
             onClick={() => window.bitElectron?.close()}
             title="关闭"
-            className="w-9 h-8 flex items-center justify-center rounded-sm text-white/80 hover:text-white hover:bg-danger"
+            aria-label="关闭"
+            className="w-8 h-7 flex items-center justify-center rounded-xs text-ink-60 hover:text-white hover:bg-danger"
           >
-            <X className="w-4 h-4" />
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
       </header>
 
       <div className="flex-1 flex min-h-0">
-        {/* Parchment tile: the product resting on a surface */}
-        <section className="w-1/2 shrink-0 bg-parchment flex flex-col items-center justify-center text-center px-12">
-          <BrandLogo className="w-[132px] h-[132px] drop-shadow-product" />
-          <h2 className="mt-10 text-display-md lg:text-display-lg font-semibold text-ink break-keep">{activeSlide.title}</h2>
-          <p className="mt-4 text-body text-ink-80 max-w-[420px] min-h-[75px]">{activeSlide.subtitle}</p>
-          <div className="mt-6 flex items-center gap-2.5">
-            {SLIDES.map((s, idx) => (
-              <button
-                key={s.title}
-                type="button"
-                onClick={() => setSlideIdx(idx)}
-                aria-label={s.title}
-                className={`w-2 h-2 rounded-full ${idx === slideIdx ? 'bg-ink' : 'bg-chip hover:bg-ink-48'}`}
-              />
-            ))}
+        {/* Left showcase: refined macOS surface */}
+        <section className="hidden md:flex w-[48%] shrink-0 bg-parchment border-r border-black/[0.06] flex-col items-center justify-center px-12 py-10">
+          <div className="w-full max-w-[400px] flex flex-col items-center text-center">
+            <div className="w-[96px] h-[96px] rounded-[24px] bg-canvas border border-black/[0.06] shadow-popover flex items-center justify-center">
+              <BrandLogo className="w-[62px] h-[62px]" />
+            </div>
+
+            <h2 className="mt-8 text-lead font-semibold text-ink tracking-[-0.02em] break-keep">
+              {activeSlide.title}
+            </h2>
+            <p className="mt-2.5 text-caption text-ink-60 leading-relaxed min-h-[46px]">
+              {activeSlide.subtitle}
+            </p>
+
+            {/* Interactive capability pills */}
+            <div className="mt-7 w-full space-y-2 text-left">
+              {SLIDES.map((s, idx) => {
+                const Icon = s.icon;
+                const active = idx === slideIdx;
+                return (
+                  <button
+                    key={s.title}
+                    type="button"
+                    onClick={() => setSlideIdx(idx)}
+                    className={`w-full px-3.5 py-2.5 rounded-md flex items-center gap-3 transition-all text-left ${
+                      active
+                        ? 'bg-canvas border border-black/[0.07] shadow-card text-ink'
+                        : 'border border-transparent text-ink-60 hover:bg-black/[0.03] hover:text-ink'
+                    }`}
+                  >
+                    <span
+                      className={`w-7 h-7 rounded-sm flex items-center justify-center shrink-0 ${
+                        active ? 'bg-primary-soft text-primary' : 'bg-black/[0.05] text-ink-60'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                    </span>
+                    <span className={`text-caption truncate ${active ? 'font-semibold' : ''}`}>{s.title}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </section>
 
-        {/* White tile: form */}
-        <section className="flex-1 min-w-0 overflow-y-auto flex">
+        {/* Right form surface */}
+        <section className="flex-1 min-w-0 bg-canvas overflow-y-auto flex">
           <div className="w-full max-w-[380px] m-auto px-6 py-8">
-            <h1 className="text-display-md font-semibold text-ink">{mode === 'login' ? '登录' : '注册'}</h1>
-            <p className="mt-1 text-body text-ink-60">
-              {mode === 'login' ? '使用团队账号进入工作台' : '创建账号和独立的团队空间'}
-            </p>
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h1 className="text-lead font-semibold text-ink tracking-[-0.02em]">
+                  {mode === 'login' ? '欢迎回来' : '创建团队账号'}
+                </h1>
+                <p className="mt-1 text-fine text-ink-60">
+                  {mode === 'login' ? '使用团队账号登录智纹浏览器工作台' : '注册主账号并开启独立团队空间'}
+                </p>
+              </div>
+            </div>
 
-            <form onSubmit={handleSubmit} className="mt-7 space-y-4">
+            <div className="mt-5">
+              <Segment
+                value={mode}
+                onChange={switchMode}
+                label="登录或注册"
+                options={[
+                  ['login', '账号登录'],
+                  ['register', '注册账号'],
+                ]}
+              />
+            </div>
+
+            <form onSubmit={handleSubmit} className="mt-6 space-y-4">
               <div>
                 <label className="form-label" htmlFor="login-username">用户名</label>
                 <input
@@ -211,13 +264,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={mode === 'login' ? '请输入登录密码' : '请设置至少 6 位登录密码'}
-                    className="field field-lg w-full pr-12"
+                    className="field field-lg w-full pr-10"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPwd((v) => !v)}
                     title={showPwd ? '隐藏密码' : '显示密码'}
-                    className="btn-icon absolute right-1.5 top-1.5"
+                    aria-label={showPwd ? '隐藏密码' : '显示密码'}
+                    className="btn-icon absolute right-1 top-1"
                   >
                     {showPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -248,46 +302,38 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
                     value={totpCode}
                     onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ''))}
                     placeholder="请输入验证器中的 6 位动态码"
-                    className="field field-lg w-full tnum"
+                    className="field field-lg w-full font-mono tnum"
                   />
                 </div>
               )}
 
               {mode === 'login' && (
-                <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 text-fine">
                   <label className="inline-flex items-center gap-2 text-ink-80 cursor-pointer">
                     <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
                     <span>记住登录密码</span>
                   </label>
-                  <p className="text-fine text-ink-60">忘记密码请联系团队管理员重置</p>
+                  <span className="text-ink-48">忘记密码请联系管理员</span>
                 </div>
               )}
 
               {error && (
-                <div role="alert" className="flex items-start gap-2 text-danger">
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 px-3 py-2.5 rounded-sm bg-danger-soft border border-danger/15 text-fine text-danger"
+                >
                   <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
                   <span>{error}</span>
                 </div>
               )}
 
-              <button type="submit" disabled={loading} className="btn btn-primary btn-lg w-full">
+              <button type="submit" disabled={loading} className="btn btn-primary h-10 w-full text-caption font-semibold">
                 {loading && <Loader2 className="w-4 h-4 animate-spin" />}
                 <span>
                   {mode === 'login' ? (loading ? '正在登录...' : '登录') : loading ? '正在注册...' : '立即注册'}
                 </span>
               </button>
             </form>
-
-            <p className="mt-6 text-center text-ink-60">
-              {mode === 'login' ? '还没有账号？' : '已有账号？'}
-              <button
-                type="button"
-                onClick={() => switchMode(mode === 'login' ? 'register' : 'login')}
-                className="link ml-1"
-              >
-                {mode === 'login' ? '立即注册' : '返回登录'}
-              </button>
-            </p>
           </div>
         </section>
       </div>

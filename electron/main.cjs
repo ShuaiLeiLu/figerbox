@@ -5,12 +5,19 @@ const http = require('http');
 const https = require('https');
 const { HostBrowserManager } = require('./host-browser.cjs');
 const { DesktopBridge } = require('./desktop-bridge.cjs');
+const {
+  detectExternalBrowsers,
+  fetchExternalLocalApi,
+  deepCaptureExternalProfiles,
+} = require('./external-import.cjs');
 const production = require('../config/production.json');
 
 const APP_ROOT = path.resolve(__dirname, '..');
-const BACKEND_URL = app.isPackaged
-  ? production.backendUrl
-  : (process.env.BIT_BACKEND_URL || 'http://127.0.0.1:54545').replace(/\/+$/, '');
+const BACKEND_URL = (
+  app.isPackaged
+    ? production.backendUrl
+    : process.env.BIT_BACKEND_URL || production.backendUrl
+).replace(/\/+$/, '');
 
 let mainWindow = null;
 let tray = null;
@@ -240,6 +247,15 @@ function setupIpc() {
   // Host-side proxy connectivity & GeoIP check (supports local 127.0.0.1:7890 / Clash / LAN proxies)
   ipcMain.handle('host-check-agent', (_e, payload) => hostBrowser.checkProxyHost(payload || {}));
   ipcMain.handle('host-check-proxy-by-id', (_e, id) => hostBrowser.checkProxyByIdHost(id));
+  // External fingerprint browser detection & Local API migration
+  ipcMain.handle('external-detect-browsers', () => detectExternalBrowsers());
+  ipcMain.handle('external-fetch-local-api', (_e, opts) => fetchExternalLocalApi(opts || {}));
+  ipcMain.handle('external-deep-capture', (_e, opts) => deepCaptureExternalProfiles(opts || {}));
+  // Local-only Cookie storage (never uploaded to remote server)
+  ipcMain.handle('local-cookie-save', (_e, id, cookieStr) => hostBrowser.saveLocalProfileCookie(id, cookieStr));
+  ipcMain.handle('local-cookie-get', (_e, id) => hostBrowser.getLocalProfileCookie(id));
+  ipcMain.handle('local-cookie-backup', (_e, id, cookieStr) => hostBrowser.backupLocalProfileCookie(id, cookieStr));
+  ipcMain.handle('local-cookie-restore', (_e, id) => hostBrowser.restoreLocalProfileCookie(id));
 }
 
 const gotLock = app.requestSingleInstanceLock();

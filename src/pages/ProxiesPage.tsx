@@ -27,7 +27,7 @@ export const ProxiesPage: React.FC<ProxiesPageProps> = ({
   const [list, setList] = useState<ProxyItem[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(50);
   const [keyword, setKeyword] = useState('');
   const [proxyType, setProxyType] = useState('all');
   const [loading, setLoading] = useState(false);
@@ -207,7 +207,7 @@ export const ProxiesPage: React.FC<ProxiesPageProps> = ({
             <option value="ssh">SSH</option>
           </select>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-2">
           {selectedIds.length === 0 && (
             <>
               <button onClick={handleBatchCheck} className="btn btn-pearl">
@@ -297,29 +297,29 @@ export const ProxiesPage: React.FC<ProxiesPageProps> = ({
                     <td className="text-fine">
                       <div className="text-ink-80">{p.timeZone || '-'}</div>
                       {p.latencyMs != null && (
-                        <div className="text-fine text-success">{p.latencyMs} ms</div>
+                        <div className="text-micro font-semibold text-success tnum">{p.latencyMs} ms</div>
                       )}
                     </td>
                     <td>
-                      <span className="tag">
+                      <span className="tag tnum">
                         {p.boundCount}
                       </span>
                     </td>
                     <td>
                       {isChecking ? (
-                        <span className="inline-flex items-center gap-1 text-primary text-fine">
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" /> 检测中
+                        <span className="tag bg-primary-soft text-primary">
+                          <Loader2 className="w-3 h-3 animate-spin" /> 检测中
                         </span>
                       ) : p.status === 1 ? (
-                        <span className="inline-flex items-center gap-1 text-success text-fine">
-                          <CheckCircle2 className="w-3.5 h-3.5" /> 可用
+                        <span className="tag tag-success">
+                          <CheckCircle2 className="w-3 h-3" /> 可用
                         </span>
                       ) : p.status === 2 ? (
-                        <span className="inline-flex items-center gap-1 text-danger text-fine">
-                          <XCircle className="w-3.5 h-3.5" /> 不可用
+                        <span className="tag tag-danger">
+                          <XCircle className="w-3 h-3" /> 不可用
                         </span>
                       ) : (
-                        <span className="text-ink-60 text-fine">未检测</span>
+                        <span className="tag">未检测</span>
                       )}
                     </td>
                     <td className="text-ink-60 truncate max-w-[140px]">

@@ -133,13 +133,13 @@ export const ProxySection: React.FC<ProxySectionProps> = ({ form, setForm, proxi
           <span>代理检测</span>
         </button>
         {checkRes && (
-          <span className="inline-flex items-center gap-1.5 text-fine text-success bg-success-soft border border-hairline px-3 py-1 rounded-sm">
+          <span className="tag tag-success tnum">
             <CheckCircle2 className="w-3.5 h-3.5" />
             {checkRes.ip} · {checkRes.countryName} ({checkRes.countryCode}) · {checkRes.timeZone} · {checkRes.latencyMs}ms
           </span>
         )}
         {checkErr && (
-          <span className="inline-flex items-center gap-1.5 text-fine text-danger bg-danger-soft border border-hairline px-3 py-1 rounded-sm">
+          <span className="tag tag-danger">
             <AlertCircle className="w-3.5 h-3.5" />
             {checkErr}
           </span>

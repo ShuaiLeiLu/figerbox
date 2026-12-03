@@ -174,8 +174,8 @@ export const ProxyModal: React.FC<ProxyModalProps> = ({
               <option value="ssh">SSH</option>
             </select>
           </Field>
-          <Field label="每行一条代理，支持以下格式：">
-            <div className="text-fine text-ink-60 mb-1.5 space-y-0.5 bg-pearl p-2 rounded-xs border border-hairline">
+          <Field label="每行一条代理，支持以下格式">
+            <div className="text-fine font-mono text-ink-60 mb-2 space-y-0.5 bg-parchment p-2.5 rounded-sm border border-black/[0.05]">
               <div>host:port</div>
               <div>host:port:username:password</div>
               <div>socks5://username:password@host:port</div>
@@ -295,7 +295,7 @@ export const ProxyModal: React.FC<ProxyModalProps> = ({
             />
           </Field>
 
-          <div className="flex items-center justify-between pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <button
               type="button"
               onClick={handleCheck}
@@ -306,11 +306,11 @@ export const ProxyModal: React.FC<ProxyModalProps> = ({
               {checking ? '检测中...' : '代理检测'}
             </button>
             {checkRes && (
-              <span className="text-fine text-success">
+              <span className="tag tag-success tnum">
                 连通成功：{checkRes.ip} · {checkRes.countryName} ({checkRes.countryCode}) · {checkRes.latencyMs}ms
               </span>
             )}
-            {checkErr && <span className="text-fine text-danger">{checkErr}</span>}
+            {checkErr && <span className="tag tag-danger">{checkErr}</span>}
           </div>
         </>
       )}

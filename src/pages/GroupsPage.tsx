@@ -180,17 +180,17 @@ export const GroupsPage: React.FC<GroupsPageProps> = ({
                   <td className="tnum text-ink-60">{g.sortNum}</td>
                   <td className="font-semibold text-ink">{g.groupName}</td>
                   <td>
-                    <span className="tag">
+                    <span className="tag tnum">
                       {g.profileCount}
                     </span>
                   </td>
                   <td className="text-ink-60">{g.remark || '-'}</td>
-                  <td className="text-ink-60 text-fine whitespace-nowrap">{g.createdTime}</td>
+                  <td className="text-ink-60 text-fine whitespace-nowrap tnum">{g.createdTime}</td>
                   <td className="whitespace-nowrap">
-                    <div className="flex items-center gap-3 whitespace-nowrap">
+                    <div className="flex items-center gap-1.5 whitespace-nowrap">
                       <button
                         onClick={() => onJumpToGroup(g.id)}
-                        className="link whitespace-nowrap"
+                        className="inline-flex items-center justify-center h-7 px-3 rounded-full bg-primary-soft text-primary text-fine font-semibold hover:bg-primary hover:text-white whitespace-nowrap"
                       >
                         查看窗口
                       </button>
@@ -230,7 +230,7 @@ export const GroupsPage: React.FC<GroupsPageProps> = ({
       </SelectionBar>
 
       <div className="page-footer">
-        <span>共 {total} 个分组</span>
+        <span className="tnum">共 {total} 个分组</span>
       </div>
 
       <GroupModal

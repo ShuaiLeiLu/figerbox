@@ -113,6 +113,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         cookie: editing.cookie || '',
         browserFingerPrint: { ...DEFAULT_FP, ...editing.browserFingerPrint },
       });
+      // Load local-only Cookie from this device (never stored on remote server)
+      if (editing.id && window.bitElectron?.getLocalProfileCookie) {
+        window.bitElectron
+          .getLocalProfileCookie(editing.id)
+          .then((localCk) => {
+            if (localCk) setForm((prev) => ({ ...prev, cookie: localCk }));
+          })
+          .catch(() => {});
+      }
     } else {
       setExtraUrls([]);
       api
@@ -306,14 +315,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       closeOnEsc={false}
       onClose={onClose}
       onSubmit={handleSubmit}
-      bodyClassName="!p-0 flex !overflow-hidden border-t border-divider"
+      bodyClassName="!p-0 flex !overflow-hidden"
       footer={<>
         <button
           type="button"
           onClick={() => handleRandomFp(fp.osName)}
-          className="btn btn-ghost mr-auto"
+          className="btn btn-pearl rounded-full mr-auto"
         >
-          <Shuffle className="w-4 h-4" />
+          <Shuffle className="w-3.5 h-3.5 text-primary" />
           <span>随机生成指纹</span>
         </button>
         <button
@@ -333,7 +342,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       </>}
     >
       {/* Left Vertical Icon Rail */}
-      <div className="w-[128px] shrink-0 p-3 space-y-0.5 border-r border-divider">
+      <div className="w-[144px] shrink-0 p-3 space-y-1 bg-parchment/85 border-r border-black/[0.06] select-none">
         {NAV_RAIL.map((item) => {
           const Icon = item.icon;
           const isActive = activeSec === item.key;
@@ -342,8 +351,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               key={item.key}
               type="button"
               onClick={() => scrollToSection(item.key)}
-              className={`w-full h-9 px-2.5 flex items-center gap-2 rounded-sm text-caption ${isActive ? 'bg-black/[0.06] text-ink font-semibold' : 'text-ink-80 hover:bg-black/[0.03]'
-                }`}
+              className={`w-full h-9 px-2.5 flex items-center gap-2 rounded-sm text-caption ${
+                isActive
+                  ? 'bg-canvas text-ink font-semibold shadow-card'
+                  : 'text-ink-80 hover:bg-black/[0.04] hover:text-ink'
+              }`}
             >
               <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-primary' : 'text-ink-60'}`} />
               <span>{item.title}</span>

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Copy, FolderOpen, Plus, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
+import { Copy, FolderOpen, Loader2, Plus, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
 import { Card, confirmDialog, Field, PageHeader, SearchBox, Segment, SettingRow, Switch } from '../components/ui';
 import { api, getBackendUrl, isProductionBuild } from '../api';
 import type { AutoFillCredential, ExtendedSettings, UserAccount } from '../types';
@@ -150,8 +150,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
 
   if (!cfg) {
     return (
-      <div className="h-full flex items-center justify-center bg-white rounded-lg text-ink-60 text-caption">
-        正在加载系统设置...
+      <div className="h-full flex items-center justify-center gap-2 bg-parchment text-ink-60 text-caption">
+        <Loader2 className="w-4 h-4 animate-spin text-primary" />
+        <span>正在加载系统设置...</span>
       </div>
     );
   }
@@ -196,21 +197,25 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
 
       {/* Tab 1: Global Settings */}
       {topTab === 'global' && (
-        <div className="flex-1 flex min-h-0 overflow-hidden">
-          <div className="w-48 shrink-0 border-r border-divider p-3 space-y-0.5 overflow-y-auto">
+        <div className="flex-1 flex min-h-0 overflow-hidden bg-parchment">
+          <div className="w-48 shrink-0 bg-parchment border-r border-black/[0.06] p-3 space-y-1 overflow-y-auto select-none">
             {CATEGORIES.map((c) => (
               <button
                 key={c.id}
                 onClick={() => setCat(c.id)}
-                className={`w-full text-left h-9 px-3 rounded-sm text-caption ${cat === c.id ? 'bg-black/[0.06] text-ink font-semibold' : 'text-ink-80 hover:bg-black/[0.03]'
-                  }`}
+                className={`w-full text-left h-[34px] px-3 rounded-sm text-caption ${
+                  cat === c.id
+                    ? 'bg-canvas text-ink font-semibold shadow-card'
+                    : 'text-ink-80 hover:bg-black/[0.04] hover:text-ink'
+                }`}
               >
                 {c.label}
               </button>
             ))}
           </div>
 
-          <div className="flex-1 overflow-auto p-6 space-y-5 text-caption bg-parchment">
+          <div className="flex-1 overflow-auto p-6 text-caption bg-parchment">
+            <div className="max-w-[920px] mx-auto space-y-4">
             {/* Startup & Close */}
             {matchSection('startup', '启动 关闭 开机 自启 托盘 窗口样式') && (
               <Card title="启动与关闭行为" description="管理软件开机启动、窗口显示与关闭最小化托盘。">
@@ -419,7 +424,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
             {matchSection('network', '网络 代理 Local API Token X-API-KEY 鉴权 端口 提取IP') && (
               <Card title={isProductionBuild ? '网络代理与 API' : '网络代理与 Local API 鉴权'} description={isProductionBuild ? undefined : "供 Playwright / Puppeteer / Selenium 自动化脚本通过本地 API 端口调用。"}>
                 <SettingRow label={isProductionBuild ? '正式 API 地址' : 'Local API 地址'}>
-                  <span className="tag">{getBackendUrl()}</span>
+                  <span className="tag font-mono">{getBackendUrl()}</span>
                 </SettingRow>
                 {!isProductionBuild && (
                   <>
@@ -491,19 +496,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
                 </div>
               </Card>
             )}
+            </div>
           </div>
         </div>
       )}
 
       {/* Tab 2: Default Window Creation Preferences */}
       {topTab === 'windowPref' && (
-        <div className="flex-1 overflow-auto p-6 space-y-5 text-caption bg-parchment">
-          <div className="text-caption text-ink-60">
+        <div className="flex-1 overflow-auto p-6 text-caption bg-parchment">
+          <div className="max-w-[920px] mx-auto space-y-4">
+          <div className="text-fine text-ink-60">
             新创建窗口将使用偏好设置中的配置作为初始参数；已创建窗口不会同步更新，仍保持原有配置不变。
           </div>
 
           <Card title="默认常用偏好">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
               {[
                 { key: 'stopWhileNetError', label: '网络不通停止打开' },
                 { key: 'stopWhileIpChange', label: 'IP 发生变化停止打开' },
@@ -515,7 +522,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
               ].map((item) => (
                 <label
                   key={item.key}
-                  className="flex items-center justify-between p-2.5 rounded-sm border border-divider cursor-pointer hover:bg-parchment"
+                  className="flex items-center justify-between px-3.5 py-2.5 rounded-sm bg-parchment/70 border border-black/[0.04] cursor-pointer hover:bg-parchment"
                 >
                   <span className="text-ink">{item.label}</span>
                   <input
@@ -594,12 +601,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
               </Field>
             </div>
           </Card>
+          </div>
         </div>
       )}
 
       {/* Tab 3: Bookmarks & Global AutoComplete */}
       {topTab === 'bookmarks' && (
-        <div className="flex-1 overflow-auto p-6 space-y-5 text-caption bg-parchment">
+        <div className="flex-1 overflow-auto p-6 text-caption bg-parchment">
+          <div className="max-w-[920px] mx-auto space-y-4">
           <Card title="导入 Chrome 书签" action={<>
             <select
               value={cfg.bookmarksMode}
@@ -676,12 +685,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
                 <Plus className="w-4 h-4" />
               </button>
             </div>
-            <div className="rounded-sm border border-divider divide-y divide-divider">
+            <div className="mt-3 rounded-md border border-black/[0.06] divide-y divide-divider overflow-hidden">
               {(cfg.autoFillCredentials?.length || 0) === 0 ? (
                 <div className="py-6 text-center text-fine text-ink-60">暂无自动填充规则</div>
               ) : (
                 cfg.autoFillCredentials.map((c) => (
-                  <div key={c.id} className="px-3 py-2 flex items-center justify-between text-fine">
+                  <div key={c.id} className="px-3.5 py-2.5 flex items-center justify-between text-fine hover:bg-pearl">
                     <div className="flex items-center gap-4 truncate">
                       <span className="font-semibold text-ink">{c.url}</span>
                       <span className="text-ink-80">账号：{c.username}</span>
@@ -703,6 +712,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
               )}
             </div>
           </Card>
+          </div>
         </div>
       )}
     </div>

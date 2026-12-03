@@ -1,0 +1,1243 @@
+[
+  {
+    "method": "POST",
+    "path": "/v1/sysDictionarys/getChildrenListByName",
+    "location": [
+      60947,
+      61029
+    ],
+    "dataKeys": [
+      "dicCode"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/sysDictionarys/list",
+    "location": [
+      61144,
+      61259
+    ],
+    "dataKeys": [
+      "searchParas"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/sysDictionarys/list",
+    "location": [
+      61374,
+      61489
+    ],
+    "dataKeys": [
+      "searchParas"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserInfos",
+    "location": [
+      61573,
+      61634
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserInfos/addProfile",
+    "location": [
+      61657,
+      61729
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserInfos/updateProfile",
+    "location": [
+      61752,
+      61827
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/browserInfos/{…}",
+    "location": [
+      61855,
+      61912
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/browserInfos/getApi/{…}",
+    "location": [
+      61935,
+      62000
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserInfos/deleteFromRecycleBin",
+    "location": [
+      62023,
+      62105
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserInfos/list",
+    "location": [
+      62128,
+      62194
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserInfos/listApi",
+    "location": [
+      62217,
+      62286
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserGroupInfos/list",
+    "location": [
+      62309,
+      62380
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserGroupInfos",
+    "location": [
+      62403,
+      62469
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/v1/browserGroupInfos",
+    "location": [
+      62492,
+      62557
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/v1/browserGroupInfos",
+    "location": [
+      62580,
+      62650
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/browserGroupInfos/{…}",
+    "location": [
+      62673,
+      62734
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserInfos/updateCookie",
+    "location": [
+      63554,
+      63627
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserInfos/openOrClose",
+    "location": [
+      64776,
+      64848
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/users/currentUser",
+    "location": [
+      64933,
+      64975
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserExtend/getBrowserExtendUser",
+    "location": [
+      65302,
+      65365
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserExtend/getBrowserExtendUserAndBrowserId",
+    "location": [
+      65492,
+      65574
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserExtend/customExtensionList",
+    "location": [
+      65735,
+      65797
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/v1/browserExtend",
+    "location": [
+      65938,
+      65989
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserInfos/batchUpdateData",
+    "location": [
+      66012,
+      66089
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserInfos/batchUpdateProxy",
+    "location": [
+      66112,
+      66190
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserInfos/batchUpdateRemark",
+    "location": [
+      66213,
+      66292
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/globalvaluesetting/getGlobalValue",
+    "location": [
+      66399,
+      66468
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/globalvaluesetting/getMainValueList",
+    "location": [
+      66682,
+      66775
+    ],
+    "dataKeys": [
+      "globalValueTypelist"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserInfos/batchUpdatePart",
+    "location": [
+      67025,
+      67102
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/rpaTask/list",
+    "location": [
+      67482,
+      67634
+    ],
+    "dataKeys": [
+      "searchParas"
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/v1/rpaTask/modifyStatusById",
+    "location": [
+      67733,
+      67792
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/sysUsers/getOSStoken",
+    "location": [
+      68084,
+      68140
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/sysUsers/getSysProxyList",
+    "location": [
+      70387,
+      70440
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/sysUsers/getFingerSign",
+    "location": [
+      71397,
+      71455
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserInfos/setBrowserFingerPrint",
+    "location": [
+      71478,
+      71561
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserInfos/updateBrowserAccount",
+    "location": [
+      71584,
+      71653
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserExtend/ossDeleteBrowserData",
+    "location": [
+      71679,
+      71762
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhones/setOpenStatus",
+    "location": [
+      71785,
+      71857
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/rpaTask/getRpaTaskById",
+    "location": [
+      71880,
+      71944
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/sysUserDeviceInfo",
+    "location": [
+      72068,
+      72121
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/sysVersions/getHashV2",
+    "location": [
+      72144,
+      72201
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/cloudphone/cloudPhonesEvn/checkBinding/{…}",
+    "location": [
+      365518,
+      365587
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesEvn/close",
+    "location": [
+      365644,
+      365728
+    ],
+    "dataKeys": [
+      "id",
+      "isRelease"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/cloudphone/cloudPhonesEvn/checkBinding/{…}",
+    "location": [
+      365735,
+      365804
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/cloudphone/cloudPhonesEvn/{…}",
+    "location": [
+      366034,
+      366090
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "v1/cloudphone/cloudPhonesEvn/list",
+    "location": [
+      369237,
+      369442
+    ],
+    "dataKeys": [
+      "searchParas",
+      "page",
+      "pageSize",
+      "sortProperties",
+      "sortDirection"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "v1/cloudphone/cloudPhonesEvn/close",
+    "location": [
+      369626,
+      369709
+    ],
+    "dataKeys": [
+      "id",
+      "isRelease"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesEvn/close",
+    "location": [
+      369900,
+      369984
+    ],
+    "dataKeys": [
+      "id",
+      "isRelease"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "v1/cloudphone/cloudPhonesEvn",
+    "location": [
+      370151,
+      370211
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/cloudphone/cloudPhonesEvn/{…}",
+    "location": [
+      371078,
+      371139
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/v1/cloudphone/cloudPhonesEvn",
+    "location": [
+      371166,
+      371226
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "v1/cloudphone/cloudPhonesEvn/getCheckStatusPhone/{…}",
+    "location": [
+      371374,
+      371449
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/cloudphone/cloudPhonesEvn/oneClickNewMachineApi/{…}",
+    "location": [
+      371661,
+      371741
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesFileUploads",
+    "location": [
+      372290,
+      372591
+    ],
+    "dataKeys": [
+      "md5Sum",
+      "fileName",
+      "filePath",
+      "fileType",
+      "status",
+      "type",
+      "fileSize",
+      "mainUserId",
+      "appName",
+      "sizeNum"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesFileUploads/isFileMd5Exist",
+    "location": [
+      373739,
+      373867
+    ],
+    "dataKeys": [
+      "fileName",
+      "md5Sum",
+      "status",
+      "sizeNum"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesFileUploads/batchFiles",
+    "location": [
+      374016,
+      374151
+    ],
+    "dataKeys": [
+      "classify",
+      "type",
+      "fileIds",
+      "phoneIds"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesApplicationMarket/installApp",
+    "location": [
+      374470,
+      374569
+    ],
+    "dataKeys": [
+      "evnId",
+      "id"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesApplicationMarket/unInstallApp",
+    "location": [
+      374767,
+      374877
+    ],
+    "dataKeys": [
+      "evnId",
+      "packageName"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesApiOperation/operationApp",
+    "location": [
+      375072,
+      375185
+    ],
+    "dataKeys": [
+      "packageName",
+      "evnId",
+      "opera"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesApiOperation/operationApp",
+    "location": [
+      375379,
+      375492
+    ],
+    "dataKeys": [
+      "packageName",
+      "evnId",
+      "opera"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesApiOperation/restartPhone",
+    "location": [
+      375610,
+      375693
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesApiOperation/enableRootSwitch",
+    "location": [
+      375923,
+      376047
+    ],
+    "dataKeys": [
+      "evnId",
+      "enable"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesApiOperation/getAppList",
+    "location": [
+      376183,
+      376264
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesApiOperation/operationApp",
+    "location": [
+      376463,
+      376576
+    ],
+    "dataKeys": [
+      "packageName",
+      "evnId",
+      "opera"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesGroupInfo/list",
+    "location": [
+      376903,
+      376975
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesGroupInfo",
+    "location": [
+      377362,
+      377429
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/v1/cloudphone/cloudPhonesGroupInfo",
+    "location": [
+      377863,
+      377929
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/v1/cloudphone/cloudPhonesGroupInfo",
+    "location": [
+      378146,
+      378217
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesEvn/batchUpdateRemark",
+    "location": [
+      378671,
+      378789
+    ],
+    "dataKeys": [
+      "ids",
+      "remark",
+      "remarkType"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesEvn/batchUpdateProxy",
+    "location": [
+      379471,
+      379549
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesEvn/batchUpdateData",
+    "location": [
+      379818,
+      379911
+    ],
+    "dataKeys": [
+      "ids",
+      "groupId"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/cloudphone/cloudPhonesEvn/{…}",
+    "location": [
+      380007,
+      380063
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/cloudphone/cloudPhonesEvn/{…}",
+    "location": [
+      380160,
+      380216
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesEvn/setAdb",
+    "location": [
+      380504,
+      380593
+    ],
+    "dataKeys": [
+      "phoneEnvIds",
+      "type"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesEvn/setAdb",
+    "location": [
+      380777,
+      380866
+    ],
+    "dataKeys": [
+      "phoneEnvIds",
+      "type"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/v1/cloudphone/cloudPhonesEvn",
+    "location": [
+      381162,
+      381231
+    ],
+    "dataKeys": [
+      "ids"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudcomputer/instance/list",
+    "location": [
+      384522,
+      384585
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudcomputer/instance/start",
+    "location": [
+      384608,
+      384672
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudcomputer/instance/stop",
+    "location": [
+      384695,
+      384758
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudcomputer/instance/restart",
+    "location": [
+      384781,
+      384847
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/browserTags/getBrowserALLTags",
+    "location": [
+      385712,
+      385769
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserTags",
+    "location": [
+      385792,
+      385839
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/v1/browserTags",
+    "location": [
+      385862,
+      385908
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/v1/browserTags",
+    "location": [
+      385931,
+      385980
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/browserTags/updateRelations",
+    "location": [
+      386003,
+      386066
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/cloudphone/cloudPhoneTags/getCloudPhoneAllTags",
+    "location": [
+      386088,
+      386162
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhoneTags",
+    "location": [
+      386185,
+      386246
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/v1/cloudphone/cloudPhoneTags",
+    "location": [
+      386269,
+      386329
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/v1/cloudphone/cloudPhoneTags",
+    "location": [
+      386352,
+      386415
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhoneTags/updateRelations",
+    "location": [
+      386438,
+      386515
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/cloudcomputer/tag/all",
+    "location": [
+      386537,
+      386586
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudcomputer/tag",
+    "location": [
+      386609,
+      386662
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/v1/cloudcomputer/tag",
+    "location": [
+      386685,
+      386737
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/v1/cloudcomputer/tag",
+    "location": [
+      386760,
+      386815
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudcomputer/tag/updateRelations",
+    "location": [
+      386838,
+      386907
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/cloudphone/cloudPhonesEvn/checkBinding/{…}",
+    "location": [
+      433161,
+      433230
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesEvn/close",
+    "location": [
+      433287,
+      433371
+    ],
+    "dataKeys": [
+      "id",
+      "isRelease"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/cloudphone/cloudPhonesEvn/checkBinding/{…}",
+    "location": [
+      433378,
+      433447
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "v1/cloudphone/cloudPhonesEvn/getCheckStatusPhone/{…}",
+    "location": [
+      433512,
+      433587
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesFileUploads",
+    "location": [
+      434218,
+      434519
+    ],
+    "dataKeys": [
+      "md5Sum",
+      "fileName",
+      "filePath",
+      "fileType",
+      "status",
+      "type",
+      "fileSize",
+      "mainUserId",
+      "appName",
+      "sizeNum"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/cloudphone/cloudPhonesEvn/{…}",
+    "location": [
+      434985,
+      435041
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "v1/cloudphone/cloudPhonesEvn/list",
+    "location": [
+      437643,
+      437848
+    ],
+    "dataKeys": [
+      "searchParas",
+      "page",
+      "pageSize",
+      "sortProperties",
+      "sortDirection"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "v1/cloudphone/cloudPhonesEvn/close",
+    "location": [
+      437997,
+      438080
+    ],
+    "dataKeys": [
+      "id",
+      "isRelease"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesEvn/close",
+    "location": [
+      438228,
+      438312
+    ],
+    "dataKeys": [
+      "id",
+      "isRelease"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "v1/cloudphone/cloudPhonesEvn",
+    "location": [
+      438435,
+      438495
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/v1/cloudphone/cloudPhonesEvn",
+    "location": [
+      439314,
+      439454
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/cloudphone/cloudPhonesEvn/{…}",
+    "location": [
+      439384,
+      439445
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/cloudphone/cloudPhonesEvn/oneClickNewMachineApi/{…}",
+    "location": [
+      439594,
+      439674
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesFileUploads/isFileMd5Exist",
+    "location": [
+      440257,
+      440385
+    ],
+    "dataKeys": [
+      "fileName",
+      "md5Sum",
+      "status",
+      "sizeNum"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesFileUploads/batchFiles",
+    "location": [
+      440575,
+      440707
+    ],
+    "dataKeys": [
+      "classify",
+      "type",
+      "fileIds",
+      "phoneIds"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesApplicationMarket/installApp",
+    "location": [
+      441142,
+      441241
+    ],
+    "dataKeys": [
+      "evnId",
+      "id"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesApplicationMarket/unInstallApp",
+    "location": [
+      441377,
+      441487
+    ],
+    "dataKeys": [
+      "evnId",
+      "packageName"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesApiOperation/operationApp",
+    "location": [
+      441623,
+      441736
+    ],
+    "dataKeys": [
+      "packageName",
+      "evnId",
+      "opera"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesApiOperation/operationApp",
+    "location": [
+      441872,
+      441985
+    ],
+    "dataKeys": [
+      "packageName",
+      "evnId",
+      "opera"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesApiOperation/restartPhone",
+    "location": [
+      442049,
+      442140
+    ],
+    "dataKeys": [
+      "evnId"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesApiOperation/enableRootSwitch",
+    "location": [
+      442242,
+      442346
+    ],
+    "dataKeys": [
+      "evnId",
+      "enable"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesApiOperation/getAppList",
+    "location": [
+      442409,
+      442498
+    ],
+    "dataKeys": [
+      "evnId"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesApiOperation/operationApp",
+    "location": [
+      442642,
+      442755
+    ],
+    "dataKeys": [
+      "packageName",
+      "evnId",
+      "opera"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesGroupInfo/list",
+    "location": [
+      443039,
+      443111
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesGroupInfo",
+    "location": [
+      443463,
+      443530
+    ]
+  },
+  {
+    "method": "PUT",
+    "path": "/v1/cloudphone/cloudPhonesGroupInfo",
+    "location": [
+      443928,
+      443994
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/v1/cloudphone/cloudPhonesGroupInfo",
+    "location": [
+      444179,
+      444250
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesEvn/batchUpdateRemark",
+    "location": [
+      444644,
+      444751
+    ],
+    "dataKeys": [
+      "ids",
+      "remark",
+      "remarkType"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesEvn/batchUpdateProxy",
+    "location": [
+      445394,
+      445472
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesEvn/batchUpdateData",
+    "location": [
+      445691,
+      445784
+    ],
+    "dataKeys": [
+      "ids",
+      "groupId"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/cloudphone/cloudPhonesEvn/{…}",
+    "location": [
+      445843,
+      445899
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/cloudphone/cloudPhonesEvn/{…}",
+    "location": [
+      445958,
+      446014
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesEvn/setAdb",
+    "location": [
+      446179,
+      446268
+    ],
+    "dataKeys": [
+      "phoneEnvIds",
+      "type"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cloudphone/cloudPhonesEvn/setAdb",
+    "location": [
+      446328,
+      446417
+    ],
+    "dataKeys": [
+      "phoneEnvIds",
+      "type"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/v1/cloudphone/cloudPhonesEvn",
+    "location": [
+      446601,
+      446670
+    ],
+    "dataKeys": [
+      "ids"
+    ]
+  }
+]

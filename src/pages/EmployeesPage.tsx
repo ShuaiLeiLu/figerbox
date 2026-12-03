@@ -23,7 +23,7 @@ interface EmployeesPageProps {
 }
 
 const USER_TYPE_LABELS: Record<number, { label: string; cls: string; tip: string }> = {
-  1: { label: '主账号', cls: '', tip: '拥有本团队全部控制权限' },
+  1: { label: '主账号', cls: 'bg-primary-soft text-primary', tip: '拥有本团队全部控制权限' },
   2: { label: '管理员', cls: '', tip: '可以管理所有员工账号及全部窗口与分组数据' },
   3: { label: '经理', cls: 'tag-warning', tip: '可以管理名下员工账号及下属窗口与分组数据' },
   4: { label: '成员', cls: '', tip: '仅可管理自己名下窗口、授权分组及被分享窗口' },
@@ -444,7 +444,7 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
                         />
                       )}
                     </td>
-                    <td className="text-fine text-ink-60 whitespace-nowrap">
+                    <td className="text-fine text-ink-60 whitespace-nowrap tnum">
                       {u.createdTime.slice(0, 16)}
                     </td>
                     <td className="whitespace-nowrap">
@@ -523,8 +523,8 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
                       )}
                     </div>
                   </td>
-                  <td>{r.userCount} 人</td>
-                  <td className="text-fine text-ink-60">{r.createdTime.slice(0, 16)}</td>
+                  <td className="tnum">{r.userCount} 人</td>
+                  <td className="text-fine text-ink-60 tnum">{r.createdTime.slice(0, 16)}</td>
                   <td className="whitespace-nowrap">
                     {canManage && (
                       <div className="flex items-center gap-3">
@@ -669,20 +669,21 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
           {uType >= 3 && (
             <Field label="授权分组（可多选，该员工可查看并操作授权分组内的窗口）">
               {groups.length === 0 ? (
-                <div className="text-fine text-ink-60 p-2.5 rounded-sm bg-pearl border border-divider">
+                <div className="text-fine text-ink-60 p-2.5 rounded-md bg-parchment/80 border border-black/[0.06]">
                   暂无分组可授权
                 </div>
               ) : (
-                <div className="flex flex-wrap gap-2 p-2.5 rounded-sm bg-pearl border border-divider max-h-[110px] overflow-y-auto">
+                <div className="flex flex-wrap gap-2 p-2.5 rounded-md bg-parchment/80 border border-black/[0.06] max-h-[116px] overflow-y-auto">
                   {groups.map((g) => {
                     const checked = uAuthGroups.includes(g.id);
                     return (
                       <label
                         key={g.id}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm text-fine cursor-pointer border transition ${checked
-                            ? 'bg-parchment border-primary text-primary font-semibold'
-                            : 'bg-white border-hairline text-ink-80'
-                          }`}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm text-fine cursor-pointer border transition-colors ${
+                          checked
+                            ? 'bg-primary-soft border-primary text-primary font-semibold'
+                            : 'bg-canvas border-black/[0.08] text-ink-80 hover:border-black/[0.15]'
+                        }`}
                       >
                         <input
                           type="checkbox"
@@ -801,7 +802,7 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
 
           <div className="space-y-3">
             {PERMISSION_TREE.map((grp) => (
-              <div key={grp.group} className="rounded-lg border border-divider bg-pearl p-3.5">
+              <div key={grp.group} className="rounded-md border border-black/[0.05] bg-parchment/75 p-3.5">
                 <div className="text-caption font-semibold text-ink mb-2">{grp.group}</div>
                 <div className="grid grid-cols-2 gap-2">
                   {grp.items.map((item) => {

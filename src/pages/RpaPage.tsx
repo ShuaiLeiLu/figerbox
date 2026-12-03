@@ -289,6 +289,7 @@ export const RpaPage: React.FC<RpaPageProps> = ({ onNotify }) => {
                   </td>
                   <td>
                     <span className={`tag ${t.status === 'running' ? 'tag-success' : ''}`}>
+                      {t.status === 'running' && <span className="w-1.5 h-1.5 rounded-full bg-success-dark" />}
                       {t.status === 'running' ? '运行中' : '空闲'}
                     </span>
                   </td>
@@ -298,16 +299,16 @@ export const RpaPage: React.FC<RpaPageProps> = ({ onNotify }) => {
                       {t.status === 'running' ? (
                         <button
                           onClick={() => handleStop(t)}
-                          className="btn btn-danger btn-sm"
+                          className="inline-flex items-center justify-center gap-1 h-7 px-3 rounded-full bg-danger-soft text-danger text-fine font-semibold hover:bg-danger hover:text-white whitespace-nowrap"
                         >
-                          <Square className="w-3 h-3" /> 停止
+                          <Square className="w-3 h-3 fill-current" /> 停止
                         </button>
                       ) : (
                         <button
                           onClick={() => handleRun(t)}
-                          className="btn btn-ghost btn-sm"
+                          className="inline-flex items-center justify-center gap-1 h-7 px-3 rounded-full bg-primary-soft text-primary text-fine font-semibold hover:bg-primary hover:text-white whitespace-nowrap"
                         >
-                          <Play className="w-3 h-3" /> 运行
+                          <Play className="w-3 h-3 fill-current" /> 运行
                         </button>
                       )}
                       <Menu
@@ -420,15 +421,15 @@ export const RpaPage: React.FC<RpaPageProps> = ({ onNotify }) => {
                 {selectedBrowserIds.length === browsers.length ? '取消全选' : '全选所有窗口'}
               </button>
             </div>
-            <div className="max-h-[120px] overflow-y-auto p-2 rounded-sm border border-hairline bg-pearl grid grid-cols-2 gap-1.5">
+            <div className="max-h-[128px] overflow-y-auto p-2 rounded-md border border-black/[0.06] bg-parchment/80 grid grid-cols-2 gap-1">
               {browsers.map((b) => (
-                <label key={b.id} className="flex items-center gap-2 text-fine px-2 py-1 rounded-xs hover:bg-white cursor-pointer">
+                <label key={b.id} className="flex items-center gap-2 text-fine px-2 py-1.5 rounded-xs hover:bg-canvas cursor-pointer">
                   <input
                     type="checkbox"
                     checked={selectedBrowserIds.includes(b.id)}
                     onChange={() => toggleBrowser(b.id)}
                   />
-                  <span className="truncate">
+                  <span className="truncate tnum">
                     #{b.seq} {b.name || '未命名'}
                   </span>
                 </label>
@@ -459,7 +460,7 @@ export const RpaPage: React.FC<RpaPageProps> = ({ onNotify }) => {
                 </button>
               </div>
               {steps.map((st, idx) => (
-                <div key={idx} className="flex items-center gap-2 p-2 rounded-sm bg-pearl border border-hairline">
+                <div key={idx} className="flex items-center gap-2 p-2.5 rounded-md bg-parchment/80 border border-black/[0.05]">
                   <span className="w-5 text-center text-fine text-ink-60 tnum">{idx + 1}</span>
                   <select
                     value={st.type}
@@ -593,21 +594,22 @@ export const RpaPage: React.FC<RpaPageProps> = ({ onNotify }) => {
             <div className="py-10 text-center text-ink-60">暂无执行日志</div>
           ) : (
             logs.map((l) => (
-              <div key={l.id} className="p-2.5 rounded-sm bg-pearl border border-divider flex items-start justify-between gap-3">
+              <div key={l.id} className="px-3 py-2.5 rounded-md bg-parchment/70 border border-black/[0.05] flex items-start justify-between gap-3">
                 <div>
                   <span
-                    className={`inline-block mr-2 px-1.5 py-0.5 rounded-xs text-fine font-semibold ${l.status === 'error'
-                        ? 'bg-danger-soft text-danger'
+                    className={`tag mr-2 ${
+                      l.status === 'error'
+                        ? 'tag-danger'
                         : l.status === 'success'
-                          ? 'bg-success-soft text-success'
-                          : 'bg-parchment text-primary'
-                      }`}
+                          ? 'tag-success'
+                          : 'bg-primary-soft text-primary'
+                    }`}
                   >
                     {l.status}
                   </span>
                   <span className="text-ink">{l.content}</span>
                 </div>
-                <span className="text-fine text-ink-60 shrink-0">{l.createdTime}</span>
+                <span className="text-micro text-ink-48 tnum shrink-0">{l.createdTime}</span>
               </div>
             ))
           )}

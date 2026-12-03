@@ -13,7 +13,10 @@ interface CookieSectionProps {
 export const CookieSection: React.FC<CookieSectionProps> = ({ setForm, onNotify, editing, form }) => (
   <>
     <div className="flex items-center justify-between mb-3.5">
-      <h3 className="text-body font-semibold text-ink">Cookie</h3>
+      <div className="flex items-center gap-2">
+        <h3 className="text-body font-semibold text-ink">Cookie</h3>
+        <span className="text-fine text-ink-60">仅存本机，不上传服务端</span>
+      </div>
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -37,14 +40,14 @@ export const CookieSection: React.FC<CookieSectionProps> = ({ setForm, onNotify,
               onClick={async () => {
                 try {
                   await api.backupBrowserCookie(editing.id, form.cookie || '');
-                  onNotify('Cookie 已备份至服务端', 'success');
+                  onNotify('Cookie 已备份至本机', 'success');
                 } catch (err: unknown) {
                   onNotify(String((err as Error).message || err), 'error');
                 }
               }}
               className="link"
             >
-              备份
+              本地备份
             </button>
             <button
               type="button"
@@ -52,14 +55,14 @@ export const CookieSection: React.FC<CookieSectionProps> = ({ setForm, onNotify,
                 try {
                   const res = await api.restoreBrowserCookie(editing.id);
                   setForm((prev) => ({ ...prev, cookie: res.cookiesJson || '' }));
-                  onNotify(`还原成功（备份时间：${res.createdTime}）`, 'success');
+                  onNotify(`已从本机还原（备份时间：${res.createdTime}）`, 'success');
                 } catch (err: unknown) {
                   onNotify(String((err as Error).message || err), 'error');
                 }
               }}
               className="link"
             >
-              还原
+              本地还原
             </button>
           </>
         )}

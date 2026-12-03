@@ -31,7 +31,9 @@ const KERNEL_DOWNLOAD_URL =
 
 function backendRequest(baseUrl, endpoint, method = 'POST', body = undefined, timeoutMs = 20000, authToken = '') {
   return new Promise((resolve, reject) => {
-    const urlObj = new URL(endpoint.replace(/^\/+/, ''), `${baseUrl.replace(/\/+$/, '')}/`);
+    const cleanBase = String(baseUrl || '').replace(/\/+$/, '');
+    const cleanPath = String(endpoint || '').replace(/^\/+/, '');
+    const urlObj = new URL(`${cleanBase}/${cleanPath}`);
     const payload = method === 'POST' ? JSON.stringify(body ?? {}) : null;
     const lib = urlObj.protocol === 'https:' ? https : http;
     const headers = {};
@@ -851,7 +853,11 @@ class HostBrowserManager {
       if (!fs.existsSync(dir)) continue;
       if (!exceptExtensions) {
         fs.rmSync(dir, { recursive: true, force: true });
-        cleared.push(id);
+        const localCookieFile = this._localCookieFile(id);
+      if (fs.existsSync(localCookieFile)) {
+        try { fs.rmSync(localCookieFile, { force: true }); } catch {}
+      }
+      cleared.push(id);
       } else {
         for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
           if (e.name !== 'Default') {
@@ -866,7 +872,7 @@ class HostBrowserManager {
             }
           }
         }
-      cleared.push(id);
+        cleared.push(id);
       }
     }
     return cleared;
@@ -888,6 +894,10 @@ class HostBrowserManager {
         try {
           if (fs.existsSync(target)) fs.rmSync(target, { force: true });
         } catch {}
+      }
+      const localCookieFile = this._localCookieFile(id);
+      if (fs.existsSync(localCookieFile)) {
+        try { fs.rmSync(localCookieFile, { force: true }); } catch {}
       }
       cleared.push(id);
     }
@@ -1184,6 +1194,12 @@ class HostBrowserManager {
           buildRes.geolocation.longitude,
           buildRes.geolocation.accuracy
         );
+      }
+
+      // Inject local-only cookies into Chromium via CDP Storage.setCookies (cookies never upload to server)
+      const effectiveCookie = this.getLocalProfileCookie(id) || (profile.cookie ? String(profile.cookie).trim() : '');
+      if (effectiveCookie) {
+        await this._injectCookiesViaCdp(endpoints.wsEndpoint, endpoints.httpEndpoint, effectiveCookie, profile.url || profile.platform || '').catch(() => {});
       }
 
       if (this.stopRequestedIds.has(id)) throw new Error('已取消打开');
@@ -1634,9 +1650,124 @@ class HostBrowserManager {
     return { paths, pinIds, unpinIds };
   }
 
+  _parseCookiesForCdp(rawCookie, fallbackUrl = '') {
+    const str = String(rawCookie || '').trim();
+    if (!str) return [];
+    let defaultDomain = '';
+    if (fallbackUrl) {
+      try {
+        const u = new URL(fallbackUrl.startsWith('http') ? fallbackUrl : `https://${fallbackUrl}`);
+        defaultDomain = u.hostname;
+      } catch {}
+    }
+
+    const normSameSite = (v) => {
+      const s = String(v || '').toLowerCase();
+      if (s === 'strict') return 'Strict';
+      if (s === 'none' || s === 'no_restriction') return 'None';
+      if (s === 'lax') return 'Lax';
+      return undefined;
+    };
+
+    // 1. JSON array or object (BitBrowser / AdsPower / YunLogin / EditThisCookie / Cookie-Editor)
+    if (str.startsWith('[') || str.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(str);
+        const arr = Array.isArray(parsed) ? parsed : Array.isArray(parsed.cookies) ? parsed.cookies : [parsed];
+        const out = [];
+        for (const c of arr) {
+          if (!c || !c.name) continue;
+          const domain = String(c.domain || c.host || defaultDomain || '').trim();
+          const url = c.url ? String(c.url) : domain ? `https://${domain.replace(/^\./, '')}${c.path || '/'}` : undefined;
+          if (!domain && !url) continue;
+          const item = {
+            name: String(c.name),
+            value: String(c.value ?? ''),
+            domain: domain || undefined,
+            url: domain ? undefined : url,
+            path: String(c.path || '/'),
+            secure: Boolean(c.secure),
+            httpOnly: Boolean(c.httpOnly),
+          };
+          const ss = normSameSite(c.sameSite);
+          if (ss) item.sameSite = ss;
+          const exp = Number(c.expirationDate ?? c.expires ?? c.expiry ?? 0);
+          if (exp > 0 && Number.isFinite(exp)) item.expires = exp;
+          out.push(item);
+        }
+        return out;
+      } catch {
+        // fall through
+      }
+    }
+
+    // 2. Netscape cookies.txt format (tab-separated 7 columns)
+    if (str.includes('\t')) {
+      const out = [];
+      for (const line of str.split(/\r?\n/)) {
+        const t = line.trim();
+        if (!t || t.startsWith('#')) continue;
+        const parts = t.split('\t');
+        if (parts.length >= 7) {
+          const item = {
+            domain: parts[0],
+            path: parts[2] || '/',
+            secure: parts[3].toUpperCase() === 'TRUE',
+            name: parts[5],
+            value: parts[6],
+          };
+          const exp = Number(parts[4]);
+          if (exp > 0) item.expires = exp;
+          out.push(item);
+        }
+      }
+      if (out.length) return out;
+    }
+
+    // 3. Raw HTTP Cookie header string: k1=v1; k2=v2
+    if (defaultDomain) {
+      const out = [];
+      for (const pair of str.split(';')) {
+        const eq = pair.indexOf('=');
+        if (eq <= 0) continue;
+        const name = pair.slice(0, eq).trim();
+        const value = pair.slice(eq + 1).trim();
+        if (name) {
+          out.push({ name, value, domain: defaultDomain, path: '/' });
+        }
+      }
+      return out;
+    }
+    return [];
+  }
+
+  async _injectCookiesViaCdp(browserWs, httpEndpoint, rawCookie, fallbackUrl = '') {
+    const cookies = this._parseCookiesForCdp(rawCookie, fallbackUrl);
+    if (!cookies.length) return { injected: 0 };
+    try {
+      await cdpSend(browserWs, 'Storage.setCookies', { cookies }, 6000);
+      return { injected: cookies.length };
+    } catch {
+      const page = await cdpGetFirstPage(httpEndpoint).catch(() => null);
+      if (page && page.webSocketDebuggerUrl) {
+        await cdpSend(page.webSocketDebuggerUrl, 'Network.setCookies', { cookies }, 6000).catch(() => {});
+        return { injected: cookies.length };
+      }
+      return { injected: 0 };
+    }
+  }
+
   _prepareAutoFillExtension(profile, globalCreds = []) {
     const rules = [];
-    if (profile.platform && profile.username) {
+    const profileTargetUrl = (profile.url || profile.platform || '').trim();
+    if (profileTargetUrl && profile.username) {
+      rules.push({
+        url: profileTargetUrl,
+        username: profile.username,
+        password: profile.password || '',
+      });
+    }
+    if (profile.platform && profile.url && profile.platform !== profile.url && profile.username) {
       rules.push({
         url: profile.platform,
         username: profile.username,
@@ -2173,7 +2304,66 @@ class HostBrowserManager {
     return { stopped: true };
   }
 
-  // ==================== Step 10: Cross-Device Profile Cloud Sync ====================
+  // ==================== Local-Only Cookie Storage (Never Uploaded to Server) ====================
+
+  _localCookieDir() {
+    const dir = path.join(this.userDataDir, 'LocalCookies');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  _localCookieFile(id) {
+    const safeId = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    return path.join(this._localCookieDir(), `${safeId}.json`);
+  }
+
+  _localCookieBackupFile(id) {
+    const safeId = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    return path.join(this._localCookieDir(), `${safeId}.backup.json`);
+  }
+
+  saveLocalProfileCookie(id, cookieStr) {
+    if (!id) return false;
+    const fp = this._localCookieFile(id);
+    const val = String(cookieStr || '').trim();
+    if (!val) {
+      try { if (fs.existsSync(fp)) fs.rmSync(fp, { force: true }); } catch {}
+      return true;
+    }
+    fs.writeFileSync(fp, val, 'utf8');
+    return true;
+  }
+
+  getLocalProfileCookie(id) {
+    if (!id) return '';
+    const fp = this._localCookieFile(id);
+    try {
+      if (fs.existsSync(fp)) return fs.readFileSync(fp, 'utf8');
+    } catch {}
+    return '';
+  }
+
+  backupLocalProfileCookie(id, cookieStr) {
+    if (!id) throw new Error('缺少窗口 ID');
+    const val = String(cookieStr || '').trim() || this.getLocalProfileCookie(id);
+    const createdTime = new Date().toISOString().replace('T', ' ').slice(0, 19);
+    const payload = { id, cookiesJson: val, createdTime };
+    fs.writeFileSync(this._localCookieBackupFile(id), JSON.stringify(payload), 'utf8');
+    return { id, createdTime };
+  }
+
+  restoreLocalProfileCookie(id) {
+    if (!id) throw new Error('缺少窗口 ID');
+    const bp = this._localCookieBackupFile(id);
+    if (!fs.existsSync(bp)) throw new Error('本地暂无该窗口的 Cookie 备份');
+    const parsed = JSON.parse(fs.readFileSync(bp, 'utf8'));
+    if (parsed && parsed.cookiesJson) {
+      this.saveLocalProfileCookie(id, parsed.cookiesJson);
+    }
+    return { cookiesJson: parsed.cookiesJson || '', createdTime: parsed.createdTime || '' };
+  }
+
+  // ==================== Step 10: Cross-Device Profile Cloud Sync (No Cookies) ====================
 
   async pushProfileSync(profileId) {
     if (!profileId) throw new Error('缺少窗口 ID');
@@ -2183,11 +2373,10 @@ class HostBrowserManager {
       throw new Error('本地尚未产生该窗口的缓存数据');
     }
     const bundle = { files: {} };
+    // Never upload Cookies to server; sync only Bookmarks & Preferences across devices
     const relPaths = [
       'Bookmarks',
       'Preferences',
-      'Cookies',
-      path.join('Network', 'Cookies'),
     ];
     for (const rel of relPaths) {
       const full = path.join(defDir, rel);

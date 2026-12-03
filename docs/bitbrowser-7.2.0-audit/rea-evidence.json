@@ -1,0 +1,318 @@
+{
+  "installer": {
+    "sha256": "d8c53b5149a8995e72c6618ab17a4b77e23f1b830aa3f586bb20733c8bad6e43",
+    "bytes": 117138968,
+    "id": "ev_ae598760858beec3fbc2a423c57e14e8bac77612d2a4bfb1ced392cb2f236cab",
+    "resources": 16
+  },
+  "main": {
+    "id": "ev_40beaa9d3226219921fca6bf3a412901996839c3794bfbfd64085ffddca3e710",
+    "artifact": "c411fbe5574f99bf7863b5d5e0aea2b05b7f086ed89fb78c966805c49eca6b47",
+    "selected": {
+      "requested_paths": [
+        "dist-electron/main/electron-entry.js",
+        "dist-electron/main/electron-main.js",
+        "dist-electron/preload/electron-preload.js",
+        "dist-electron/main/crypto.worker.js"
+      ],
+      "unselected_files": 9142
+    },
+    "statistics": {
+      "relevant_files": 9146,
+      "nested_asar_containers": 0,
+      "text_bytes_read": 926779,
+      "invalid_utf8_files": 0,
+      "parsed_javascript_files": 4,
+      "visited_ast_nodes": 195401,
+      "findings": 826,
+      "modules": 0,
+      "parse_failures": 0
+    },
+    "electron": {
+      "browser_windows": 0,
+      "explicit_web_preferences": 0,
+      "preload_entrypoints": 0,
+      "context_bridge_apis": 7,
+      "exposed_api_members": 110,
+      "ipc": {
+        "operations": 112,
+        "literal_channels": 112,
+        "dynamic_channel_operations": 0,
+        "renderer_transmissions": 92,
+        "renderer_listeners": 20,
+        "main_handlers": 0,
+        "paired_renderer_transmissions": 0,
+        "ambiguous_renderer_transmissions": 0,
+        "unpaired_literal_renderer_transmissions": 92
+      },
+      "sender_validation_observations": 0,
+      "utility_processes": 0,
+      "resolved_utility_entrypoints": 0,
+      "native_addon_bindings": 0,
+      "resolved_native_addon_bindings": 0
+    },
+    "coverage": {
+      "application": {
+        "status": "partial",
+        "truncated": false,
+        "omitted_count": null,
+        "limits": []
+      },
+      "semantic": {
+        "status": "partial",
+        "truncated": true,
+        "omitted_nodes": null,
+        "omitted_relations": null,
+        "limits": [
+          {
+            "name": "semantic_graph_file_node_ceiling",
+            "value": 3500,
+            "unit": "items"
+          },
+          {
+            "name": "semantic_graph_node_ceiling",
+            "value": 9000,
+            "unit": "items"
+          }
+        ],
+        "families": [
+          {
+            "family": "boundary",
+            "status": "partial",
+            "retained_relations": 0,
+            "omitted_relations": null,
+            "unknown_count": 8314
+          },
+          {
+            "family": "call-flow",
+            "status": "partial",
+            "retained_relations": 29,
+            "omitted_relations": null,
+            "unknown_count": 19736
+          },
+          {
+            "family": "child-process",
+            "status": "partial",
+            "retained_relations": 0,
+            "omitted_relations": null,
+            "unknown_count": 8314
+          },
+          {
+            "family": "closure",
+            "status": "partial",
+            "retained_relations": 1743,
+            "omitted_relations": null,
+            "unknown_count": 8314
+          },
+          {
+            "family": "configuration",
+            "status": "partial",
+            "retained_relations": 0,
+            "omitted_relations": null,
+            "unknown_count": 8314
+          },
+          {
+            "family": "data-flow",
+            "status": "partial",
+            "retained_relations": 1060,
+            "omitted_relations": null,
+            "unknown_count": 11727
+          },
+          {
+            "family": "event",
+            "status": "partial",
+            "retained_relations": 21,
+            "omitted_relations": null,
+            "unknown_count": 8334
+          },
+          {
+            "family": "object-flow",
+            "status": "partial",
+            "retained_relations": 135,
+            "omitted_relations": null,
+            "unknown_count": 28348
+          },
+          {
+            "family": "promise-ownership",
+            "status": "partial",
+            "retained_relations": 5,
+            "omitted_relations": null,
+            "unknown_count": 8315
+          },
+          {
+            "family": "request",
+            "status": "partial",
+            "retained_relations": 0,
+            "omitted_relations": null,
+            "unknown_count": 8314
+          },
+          {
+            "family": "resource-lifecycle",
+            "status": "partial",
+            "retained_relations": 0,
+            "omitted_relations": null,
+            "unknown_count": 8314
+          },
+          {
+            "family": "timer",
+            "status": "partial",
+            "retained_relations": 0,
+            "omitted_relations": null,
+            "unknown_count": 8318
+          }
+        ]
+      },
+      "application_unknowns": 9142,
+      "semantic_unknowns": 134662
+    },
+    "limitations": [
+      "Artifact integrity metadata contradicts observed bytes at node_modules/ssh2/util/pagent.exe; the observed bytes are untrusted.",
+      "Boundary extraction covers unshadowed JSON/global coercions plus parse and validation method candidates.",
+      "Caller-selected source analysis leaves 9142 inventoried files outside analysis scope. Inventory identity covers the complete artifact; relationships through unselected sources remain unknown.",
+      "Child-process extraction covers asynchronous node:child_process creation, literal argv/env/stdio options, exit/error listeners, and kill signals.",
+      "CommonJS and ESM binding relationships were recovered from inert syntax and resolved only within the inventoried artifact container.",
+      "Configuration extraction covers process.env, process.argv, node:fs reads, and direct logical defaults.",
+      "Electron API identity follows proven lexical module aliases and structurally verified module-namespace interop. Other reassignments, dynamic selections, and visibly overwritten namespace members are unresolved; missing findings do not establish absence. Arbitrary call side effects and runtime registration are not evaluated.",
+      "Electron relationships are derived from inert syntax; runtime registration, reachability, defaults, and enforcement remain unproven.",
+      "Event extraction covers EventEmitter-style literal registrations, removals, and dispatch candidates; dynamic names remain unknown.",
+      "Function fingerprints are static candidates; equal digests can remain ambiguous and do not prove behavioral equivalence.",
+      "Graph coverage is incomplete; unavailable facts remain explicit and must not be read as absence.",
+      "JavaScript and HTML were parsed as inert text; bundle bootstrap code was never executed.",
+      "Local data flow does not claim control-flow-sensitive reaching definitions or arbitrary dynamic property resolution.",
+      "Promise ownership covers explicit unshadowed Promise construction, static factories, aggregation, chaining, and await syntax only.",
+      "Request extraction covers fetch, WebSocket, node:http/node:https construction, direct option fields, and exact local response consumers.",
+      "Resource extraction covers built-in filesystem/network acquisition and exact local close/destroy/end handles.",
+      "Static imports, entrypoints, workers, endpoints, and storage relationships do not prove runtime execution.",
+      "Static paths and relationships may remain unresolved when expressions are dynamic or obfuscated.",
+      "The semantic graph contains static syntax observations and conservative relationship candidates; it does not claim runtime execution.",
+      "Timer extraction covers global or node:timers scheduling and exact local-handle cancellation.",
+      "Webpack/Rspack factories were recovered from AST literals; REA did not invoke push handlers or bundle bootstrap code."
+    ]
+  },
+  "agentHtml": {
+    "id": "ev_5d6ba3e44de43377d3d8ff31eea528da414f3801bcee11061a15ecf1541a1b97",
+    "hash": "e3686d619d804637d8822ff1baefdd90c948493912aac27c8598574439fab51d",
+    "info": {
+      "relevant_files": 13,
+      "nested_asar_containers": 0,
+      "text_bytes_read": 27224,
+      "invalid_utf8_files": 0,
+      "parsed_javascript_files": 2,
+      "visited_ast_nodes": 1920,
+      "findings": 19,
+      "modules": 0,
+      "parse_failures": 0
+    }
+  },
+  "bitHelper": {
+    "id": "ev_b51cf85f3a5af1882a0c3a4d4368a5c1e5710711a892cdc93748f9a368d7d1b4",
+    "hash": "a20edd7ca2020e8f4c85d3390c724caaf6ae3057103ec8424f1e2c452788f5d1",
+    "info": {
+      "relevant_files": 32,
+      "nested_asar_containers": 0,
+      "text_bytes_read": 49026,
+      "invalid_utf8_files": 0,
+      "parsed_javascript_files": 7,
+      "visited_ast_nodes": 6058,
+      "findings": 13,
+      "modules": 0,
+      "parse_failures": 0
+    }
+  },
+  "childSession": {
+    "id": "ev_1ed80632521e919f9f0f7f509e2401a2d189318277b7915ef6bfbf197ee9b34f",
+    "hash": "210b1f40136e5a70c52905b9523c1595ef500b1a8e49e764de01ad8cfb86d99e",
+    "info": {
+      "status": "complete",
+      "examined_entries": 28,
+      "resources": 12
+    }
+  },
+  "updater": {
+    "id": "ev_4dee957479898bcbd6880acfa97dbf1fb294bc120c2a464d16a4dda26609d699",
+    "hash": "1a046e9c426bca04f5a3e866aaa1eaa59d501cc86eac06fbd165336f957f1fad",
+    "info": {
+      "status": "complete",
+      "examined_entries": 6,
+      "resources": 2
+    }
+  },
+  "desktopShell": {
+    "id": "ev_9f1c6e06c2e2d01e1d7602ab5a54863f926885487b40612137fc8f69ab43d1c2",
+    "hash": "edb05e0f28e5ef30f305cb7537768e932da34693623d86bd856d938c33a0ed71",
+    "info": {
+      "status": "complete",
+      "examined_entries": 121,
+      "resources": 57
+    }
+  },
+  "hostedUiSelection": {
+    "id": "ev_7b220938f990f2c4aa506f79671ccfdf701322635d374345c1d8eb81483fcccc",
+    "hash": "a1863b8862afa84ee3c26fecdfe8c33364293b463ae238ec43c1ed1ba94586e2",
+    "info": {
+      "relevant_files": 761,
+      "nested_asar_containers": 0,
+      "text_bytes_read": 773403,
+      "invalid_utf8_files": 0,
+      "parsed_javascript_files": 5,
+      "visited_ast_nodes": 200605,
+      "findings": 7331,
+      "modules": 0,
+      "parse_failures": 0
+    }
+  },
+  "hostedUiR01": {
+    "id": "ev_3b62f490d85fffd15593775fa8d387e28b78cb38cae2cb90bdfe86a751a65166",
+    "summaryViewId": "ev_0467a4a1eda440a6192dc72088f7a19230a70b54d163ea9f2b723722777dc79a",
+    "hash": "a1863b8862afa84ee3c26fecdfe8c33364293b463ae238ec43c1ed1ba94586e2",
+    "selectedPaths": [
+      "6YGS7wjg.js",
+      "CWlilJmQ.js",
+      "DNjeG7Wx.js",
+      "CHM0Em4D.js",
+      "IAs2f0D_.js",
+      "DZuyjqGi.js",
+      "B2AoJVML.js",
+      "BHPjEmz0.js",
+      "CKbUZCSe.js",
+      "Di9Nf7X6.js",
+      "BfbSbYar.js",
+      "B8u8b2tk.js",
+      "DkrNx1b9.js",
+      "Jo3xCB2x.js"
+    ],
+    "info": {
+      "relevant_files": 761,
+      "unselected_files": 747,
+      "text_bytes_read": 894670,
+      "parsed_javascript_files": 14,
+      "visited_ast_nodes": 232437,
+      "findings": 7747,
+      "parse_failures": 0,
+      "semantic_graph_note": "13 smaller target chunks retained semantic graphs; Jo3xCB2x.js exceeded remaining parent result budget and retained static/module facts"
+    },
+    "semanticTraces": {
+      "dictionaryConstantForwardInfluence": "ev_926d75d5752b33e00858211b57b1bb12bcb91a7ffb9ad95e721fbd5eea08a54b",
+      "todoMapForwardInfluence": "ev_99fde072316309474a9f286d266c21bcca4164bebdacfd8c80b3bff1ee8c99cc"
+    }
+  },
+  "preloadEntryR02": {
+    "id": "ev_d4126863aac39a694590f6f776b3540d4c61601cf554b33094a14f9320fd5902",
+    "summaryViewId": "ev_34c1ae17e824f3a0847c3d36c3675742ff9896fe33156c7345635c95b7e85aac",
+    "artifact": "c411fbe5574f99bf7863b5d5e0aea2b05b7f086ed89fb78c966805c49eca6b47",
+    "selectedPaths": [
+      "dist-electron/preload/electron-preload.js",
+      "dist-electron/main/electron-entry.js"
+    ],
+    "info": {
+      "relevant_files": 9146,
+      "unselected_files": 9144,
+      "text_bytes_read": 10125,
+      "parsed_javascript_files": 2,
+      "visited_ast_nodes": 2343,
+      "findings": 134,
+      "parse_failures": 0,
+      "semantic_truncated": false
+    }
+  }
+}

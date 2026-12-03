@@ -1,0 +1,1218 @@
+[
+  {
+    "path": "/health",
+    "method": "GET",
+    "handler": "health",
+    "file": "backend/src/api/mod.rs",
+    "line": 58,
+    "production": true
+  },
+  {
+    "path": "/health",
+    "method": "POST",
+    "handler": "health",
+    "file": "backend/src/api/mod.rs",
+    "line": 58,
+    "production": true
+  },
+  {
+    "path": "/auth/login",
+    "method": "POST",
+    "handler": "auth_routes::auth_login",
+    "file": "backend/src/api/mod.rs",
+    "line": 59,
+    "production": true
+  },
+  {
+    "path": "/auth/register",
+    "method": "POST",
+    "handler": "auth_routes::auth_register",
+    "file": "backend/src/api/mod.rs",
+    "line": 60,
+    "production": true
+  },
+  {
+    "path": "/auth/me",
+    "method": "GET",
+    "handler": "auth_routes::auth_me",
+    "file": "backend/src/api/mod.rs",
+    "line": 61,
+    "production": true
+  },
+  {
+    "path": "/auth/me",
+    "method": "POST",
+    "handler": "auth_routes::auth_me",
+    "file": "backend/src/api/mod.rs",
+    "line": 61,
+    "production": true
+  },
+  {
+    "path": "/auth/logout",
+    "method": "POST",
+    "handler": "auth_routes::auth_logout",
+    "file": "backend/src/api/mod.rs",
+    "line": 62,
+    "production": true
+  },
+  {
+    "path": "/auth/change-password",
+    "method": "POST",
+    "handler": "auth_routes::auth_change_password",
+    "file": "backend/src/api/mod.rs",
+    "line": 63,
+    "production": true
+  },
+  {
+    "path": "/user/list",
+    "method": "POST",
+    "handler": "auth_routes::user_list",
+    "file": "backend/src/api/mod.rs",
+    "line": 65,
+    "production": true
+  },
+  {
+    "path": "/user/add",
+    "method": "POST",
+    "handler": "auth_routes::user_add",
+    "file": "backend/src/api/mod.rs",
+    "line": 66,
+    "production": true
+  },
+  {
+    "path": "/user/edit",
+    "method": "POST",
+    "handler": "auth_routes::user_edit",
+    "file": "backend/src/api/mod.rs",
+    "line": 67,
+    "production": true
+  },
+  {
+    "path": "/user/delete",
+    "method": "POST",
+    "handler": "auth_routes::user_delete",
+    "file": "backend/src/api/mod.rs",
+    "line": 68,
+    "production": true
+  },
+  {
+    "path": "/user/toggle-status",
+    "method": "POST",
+    "handler": "auth_routes::user_toggle_status",
+    "file": "backend/src/api/mod.rs",
+    "line": 69,
+    "production": true
+  },
+  {
+    "path": "/user/reset-password",
+    "method": "POST",
+    "handler": "auth_routes::user_reset_password",
+    "file": "backend/src/api/mod.rs",
+    "line": 70,
+    "production": true
+  },
+  {
+    "path": "/role/list",
+    "method": "POST",
+    "handler": "auth_routes::role_list",
+    "file": "backend/src/api/mod.rs",
+    "line": 71,
+    "production": true
+  },
+  {
+    "path": "/role/list",
+    "method": "GET",
+    "handler": "auth_routes::role_list",
+    "file": "backend/src/api/mod.rs",
+    "line": 71,
+    "production": true
+  },
+  {
+    "path": "/role/add",
+    "method": "POST",
+    "handler": "auth_routes::role_add",
+    "file": "backend/src/api/mod.rs",
+    "line": 72,
+    "production": true
+  },
+  {
+    "path": "/role/edit",
+    "method": "POST",
+    "handler": "auth_routes::role_edit",
+    "file": "backend/src/api/mod.rs",
+    "line": 73,
+    "production": true
+  },
+  {
+    "path": "/role/delete",
+    "method": "POST",
+    "handler": "auth_routes::role_delete",
+    "file": "backend/src/api/mod.rs",
+    "line": 74,
+    "production": true
+  },
+  {
+    "path": "/browser/share",
+    "method": "POST",
+    "handler": "auth_routes::browser_share_add",
+    "file": "backend/src/api/mod.rs",
+    "line": 76,
+    "production": true
+  },
+  {
+    "path": "/browser/share/list",
+    "method": "POST",
+    "handler": "auth_routes::browser_share_list",
+    "file": "backend/src/api/mod.rs",
+    "line": 77,
+    "production": true
+  },
+  {
+    "path": "/browser/share/remove",
+    "method": "POST",
+    "handler": "auth_routes::browser_share_remove",
+    "file": "backend/src/api/mod.rs",
+    "line": 78,
+    "production": true
+  },
+  {
+    "path": "/browser/transfer",
+    "method": "POST",
+    "handler": "auth_routes::browser_transfer",
+    "file": "backend/src/api/mod.rs",
+    "line": 79,
+    "production": true
+  },
+  {
+    "path": "/sse",
+    "method": "GET",
+    "handler": "sse_handler",
+    "file": "backend/src/api/mod.rs",
+    "line": 81,
+    "production": true
+  },
+  {
+    "path": "/stats",
+    "method": "GET",
+    "handler": "get_stats",
+    "file": "backend/src/api/mod.rs",
+    "line": 82,
+    "production": true
+  },
+  {
+    "path": "/browser/list",
+    "method": "POST",
+    "handler": "browser_list",
+    "file": "backend/src/api/mod.rs",
+    "line": 84,
+    "production": true
+  },
+  {
+    "path": "/browser/detail",
+    "method": "POST",
+    "handler": "browser_detail",
+    "file": "backend/src/api/mod.rs",
+    "line": 85,
+    "production": true
+  },
+  {
+    "path": "/browser/add",
+    "method": "POST",
+    "handler": "browser_save",
+    "file": "backend/src/api/mod.rs",
+    "line": 86,
+    "production": true
+  },
+  {
+    "path": "/browser/update",
+    "method": "POST",
+    "handler": "browser_save",
+    "file": "backend/src/api/mod.rs",
+    "line": 87,
+    "production": true
+  },
+  {
+    "path": "/browser/delete",
+    "method": "POST",
+    "handler": "browser_delete",
+    "file": "backend/src/api/mod.rs",
+    "line": 88,
+    "production": true
+  },
+  {
+    "path": "/browser/delete/ids",
+    "method": "POST",
+    "handler": "browser_delete_ids",
+    "file": "backend/src/api/mod.rs",
+    "line": 89,
+    "production": true
+  },
+  {
+    "path": "/browser/recycle",
+    "method": "POST",
+    "handler": "recycle_routes::browser_move_to_recycle",
+    "file": "backend/src/api/mod.rs",
+    "line": 90,
+    "production": true
+  },
+  {
+    "path": "/recycle/list",
+    "method": "POST",
+    "handler": "recycle_routes::recycle_list",
+    "file": "backend/src/api/mod.rs",
+    "line": 91,
+    "production": true
+  },
+  {
+    "path": "/recycle/recover",
+    "method": "POST",
+    "handler": "recycle_routes::recycle_recover",
+    "file": "backend/src/api/mod.rs",
+    "line": 92,
+    "production": true
+  },
+  {
+    "path": "/recycle/recover/all",
+    "method": "POST",
+    "handler": "recycle_routes::recycle_recover_all",
+    "file": "backend/src/api/mod.rs",
+    "line": 93,
+    "production": true
+  },
+  {
+    "path": "/recycle/delete",
+    "method": "POST",
+    "handler": "recycle_routes::recycle_delete",
+    "file": "backend/src/api/mod.rs",
+    "line": 94,
+    "production": true
+  },
+  {
+    "path": "/recycle/delete/all",
+    "method": "POST",
+    "handler": "recycle_routes::recycle_delete_all",
+    "file": "backend/src/api/mod.rs",
+    "line": 95,
+    "production": true
+  },
+  {
+    "path": "/logs/list",
+    "method": "POST",
+    "handler": "logs_routes::logs_list",
+    "file": "backend/src/api/mod.rs",
+    "line": 96,
+    "production": true
+  },
+  {
+    "path": "/logs/delete",
+    "method": "POST",
+    "handler": "logs_routes::logs_delete",
+    "file": "backend/src/api/mod.rs",
+    "line": 97,
+    "production": true
+  },
+  {
+    "path": "/logs/mask",
+    "method": "POST",
+    "handler": "logs_routes::logs_mask",
+    "file": "backend/src/api/mod.rs",
+    "line": 98,
+    "production": true
+  },
+  {
+    "path": "/extension/list",
+    "method": "POST",
+    "handler": "extension_routes::extension_list",
+    "file": "backend/src/api/mod.rs",
+    "line": 100,
+    "production": true
+  },
+  {
+    "path": "/extension/add",
+    "method": "POST",
+    "handler": "extension_routes::extension_add",
+    "file": "backend/src/api/mod.rs",
+    "line": 101,
+    "production": true
+  },
+  {
+    "path": "/extension/toggle",
+    "method": "POST",
+    "handler": "extension_routes::extension_toggle",
+    "file": "backend/src/api/mod.rs",
+    "line": 102,
+    "production": true
+  },
+  {
+    "path": "/extension/settings",
+    "method": "POST",
+    "handler": "extension_routes::extension_settings",
+    "file": "backend/src/api/mod.rs",
+    "line": 103,
+    "production": true
+  },
+  {
+    "path": "/extension/delete",
+    "method": "POST",
+    "handler": "extension_routes::extension_delete",
+    "file": "backend/src/api/mod.rs",
+    "line": 104,
+    "production": true
+  },
+  {
+    "path": "/extension/for-profile",
+    "method": "POST",
+    "handler": "extension_routes::extension_for_profile",
+    "file": "backend/src/api/mod.rs",
+    "line": 105,
+    "production": true
+  },
+  {
+    "path": "/extension/package",
+    "method": "POST",
+    "handler": "extension_routes::extension_package",
+    "file": "backend/src/api/mod.rs",
+    "line": 106,
+    "production": true
+  },
+  {
+    "path": "/browser/cookies/clear-batch",
+    "method": "POST",
+    "handler": "recycle_routes::browser_cookies_clear_batch",
+    "file": "backend/src/api/mod.rs",
+    "line": 107,
+    "production": true
+  },
+  {
+    "path": "/browser/batch-add",
+    "method": "POST",
+    "handler": "batch_routes::browser_batch_add",
+    "file": "backend/src/api/mod.rs",
+    "line": 109,
+    "production": true
+  },
+  {
+    "path": "/browser/clone",
+    "method": "POST",
+    "handler": "batch_routes::browser_clone",
+    "file": "backend/src/api/mod.rs",
+    "line": 110,
+    "production": true
+  },
+  {
+    "path": "/browser/favorite",
+    "method": "POST",
+    "handler": "batch_routes::browser_favorite",
+    "file": "backend/src/api/mod.rs",
+    "line": 111,
+    "production": true
+  },
+  {
+    "path": "/browser/batch-sort",
+    "method": "POST",
+    "handler": "batch_routes::browser_batch_sort",
+    "file": "backend/src/api/mod.rs",
+    "line": 112,
+    "production": true
+  },
+  {
+    "path": "/browser/remark/batch",
+    "method": "POST",
+    "handler": "batch_routes::browser_batch_remark_mode",
+    "file": "backend/src/api/mod.rs",
+    "line": 113,
+    "production": true
+  },
+  {
+    "path": "/browser/batch-config",
+    "method": "POST",
+    "handler": "batch_routes::browser_batch_config",
+    "file": "backend/src/api/mod.rs",
+    "line": 114,
+    "production": true
+  },
+  {
+    "path": "/browser/export",
+    "method": "POST",
+    "handler": "batch_routes::browser_export",
+    "file": "backend/src/api/mod.rs",
+    "line": 115,
+    "production": true
+  },
+  {
+    "path": "/browser/import",
+    "method": "POST",
+    "handler": "batch_routes::browser_import",
+    "file": "backend/src/api/mod.rs",
+    "line": 116,
+    "production": true
+  },
+  {
+    "path": "/browser/cookies/export",
+    "method": "POST",
+    "handler": "batch_routes::browser_cookies_export",
+    "file": "backend/src/api/mod.rs",
+    "line": 117,
+    "production": true
+  },
+  {
+    "path": "/browser/cookies/import-batch",
+    "method": "POST",
+    "handler": "batch_routes::browser_cookies_import_batch",
+    "file": "backend/src/api/mod.rs",
+    "line": 118,
+    "production": true
+  },
+  {
+    "path": "/browser/cookies/backup",
+    "method": "POST",
+    "handler": "batch_routes::browser_cookies_backup",
+    "file": "backend/src/api/mod.rs",
+    "line": 119,
+    "production": true
+  },
+  {
+    "path": "/browser/cookies/restore",
+    "method": "POST",
+    "handler": "batch_routes::browser_cookies_restore",
+    "file": "backend/src/api/mod.rs",
+    "line": 120,
+    "production": true
+  },
+  {
+    "path": "/tag/list",
+    "method": "POST",
+    "handler": "batch_routes::tag_list",
+    "file": "backend/src/api/mod.rs",
+    "line": 121,
+    "production": true
+  },
+  {
+    "path": "/tag/list",
+    "method": "GET",
+    "handler": "batch_routes::tag_list",
+    "file": "backend/src/api/mod.rs",
+    "line": 121,
+    "production": true
+  },
+  {
+    "path": "/tag/add",
+    "method": "POST",
+    "handler": "batch_routes::tag_add",
+    "file": "backend/src/api/mod.rs",
+    "line": 122,
+    "production": true
+  },
+  {
+    "path": "/tag/delete",
+    "method": "POST",
+    "handler": "batch_routes::tag_delete",
+    "file": "backend/src/api/mod.rs",
+    "line": 123,
+    "production": true
+  },
+  {
+    "path": "/group/transfer",
+    "method": "POST",
+    "handler": "batch_routes::group_transfer",
+    "file": "backend/src/api/mod.rs",
+    "line": 124,
+    "production": true
+  },
+  {
+    "path": "/group/delete/ids",
+    "method": "POST",
+    "handler": "batch_routes::group_delete_ids",
+    "file": "backend/src/api/mod.rs",
+    "line": 125,
+    "production": true
+  },
+  {
+    "path": "/browser/open",
+    "method": "POST",
+    "handler": "browser_open",
+    "file": "backend/src/api/mod.rs",
+    "line": 126,
+    "production": true
+  },
+  {
+    "path": "/browser/batch-open",
+    "method": "POST",
+    "handler": "browser_batch_open",
+    "file": "backend/src/api/mod.rs",
+    "line": 127,
+    "production": true
+  },
+  {
+    "path": "/browser/stop-opening",
+    "method": "POST",
+    "handler": "browser_stop_opening",
+    "file": "backend/src/api/mod.rs",
+    "line": 128,
+    "production": true
+  },
+  {
+    "path": "/browser/close",
+    "method": "POST",
+    "handler": "browser_close",
+    "file": "backend/src/api/mod.rs",
+    "line": 129,
+    "production": true
+  },
+  {
+    "path": "/browser/close/all",
+    "method": "POST",
+    "handler": "browser_close_all",
+    "file": "backend/src/api/mod.rs",
+    "line": 130,
+    "production": true
+  },
+  {
+    "path": "/browser/bring-to-front",
+    "method": "POST",
+    "handler": "browser_bring_to_front",
+    "file": "backend/src/api/mod.rs",
+    "line": 131,
+    "production": true
+  },
+  {
+    "path": "/browser/opened/ids",
+    "method": "POST",
+    "handler": "browser_opened_ids",
+    "file": "backend/src/api/mod.rs",
+    "line": 132,
+    "production": true
+  },
+  {
+    "path": "/browser/opened/ids",
+    "method": "GET",
+    "handler": "browser_opened_ids",
+    "file": "backend/src/api/mod.rs",
+    "line": 132,
+    "production": true
+  },
+  {
+    "path": "/browser/opened/list",
+    "method": "POST",
+    "handler": "browser_opened_list",
+    "file": "backend/src/api/mod.rs",
+    "line": 133,
+    "production": true
+  },
+  {
+    "path": "/browser/opened/list",
+    "method": "GET",
+    "handler": "browser_opened_list",
+    "file": "backend/src/api/mod.rs",
+    "line": 133,
+    "production": true
+  },
+  {
+    "path": "/browser/build-args",
+    "method": "POST",
+    "handler": "browser_build_args",
+    "file": "backend/src/api/mod.rs",
+    "line": 135,
+    "production": true
+  },
+  {
+    "path": "/browser/event/opening",
+    "method": "POST",
+    "handler": "browser_event_opening",
+    "file": "backend/src/api/mod.rs",
+    "line": 136,
+    "production": true
+  },
+  {
+    "path": "/browser/event/opened",
+    "method": "POST",
+    "handler": "browser_event_opened",
+    "file": "backend/src/api/mod.rs",
+    "line": 137,
+    "production": true
+  },
+  {
+    "path": "/browser/event/closed",
+    "method": "POST",
+    "handler": "browser_event_closed",
+    "file": "backend/src/api/mod.rs",
+    "line": 138,
+    "production": true
+  },
+  {
+    "path": "/browser/event/last-ip",
+    "method": "POST",
+    "handler": "browser_event_last_ip",
+    "file": "backend/src/api/mod.rs",
+    "line": 139,
+    "production": true
+  },
+  {
+    "path": "/browser/bounds/get",
+    "method": "POST",
+    "handler": "browser_bounds_get",
+    "file": "backend/src/api/mod.rs",
+    "line": 140,
+    "production": true
+  },
+  {
+    "path": "/browser/fingerprint/random",
+    "method": "POST",
+    "handler": "browser_fp_random",
+    "file": "backend/src/api/mod.rs",
+    "line": 141,
+    "production": true
+  },
+  {
+    "path": "/browser/group/update",
+    "method": "POST",
+    "handler": "browser_group_update",
+    "file": "backend/src/api/mod.rs",
+    "line": 142,
+    "production": true
+  },
+  {
+    "path": "/browser/proxy/update",
+    "method": "POST",
+    "handler": "browser_proxy_update",
+    "file": "backend/src/api/mod.rs",
+    "line": 143,
+    "production": true
+  },
+  {
+    "path": "/browser/remark/update",
+    "method": "POST",
+    "handler": "browser_remark_update",
+    "file": "backend/src/api/mod.rs",
+    "line": 144,
+    "production": true
+  },
+  {
+    "path": "/browser/cookies/get",
+    "method": "POST",
+    "handler": "browser_cookies_get",
+    "file": "backend/src/api/mod.rs",
+    "line": 145,
+    "production": true
+  },
+  {
+    "path": "/browser/cookies/set",
+    "method": "POST",
+    "handler": "browser_cookies_set",
+    "file": "backend/src/api/mod.rs",
+    "line": 146,
+    "production": true
+  },
+  {
+    "path": "/browser/cookies/clear",
+    "method": "POST",
+    "handler": "browser_cookies_clear",
+    "file": "backend/src/api/mod.rs",
+    "line": 147,
+    "production": true
+  },
+  {
+    "path": "/cache/clear",
+    "method": "POST",
+    "handler": "cache_clear",
+    "file": "backend/src/api/mod.rs",
+    "line": 148,
+    "production": true
+  },
+  {
+    "path": "/cache/clear/exceptExtensions",
+    "method": "POST",
+    "handler": "cache_clear_except_ext",
+    "file": "backend/src/api/mod.rs",
+    "line": 149,
+    "production": true
+  },
+  {
+    "path": "/group/list",
+    "method": "POST",
+    "handler": "group_list",
+    "file": "backend/src/api/mod.rs",
+    "line": 151,
+    "production": true
+  },
+  {
+    "path": "/group/add",
+    "method": "POST",
+    "handler": "group_add",
+    "file": "backend/src/api/mod.rs",
+    "line": 152,
+    "production": true
+  },
+  {
+    "path": "/group/edit",
+    "method": "POST",
+    "handler": "group_edit",
+    "file": "backend/src/api/mod.rs",
+    "line": 153,
+    "production": true
+  },
+  {
+    "path": "/group/delete",
+    "method": "POST",
+    "handler": "group_delete",
+    "file": "backend/src/api/mod.rs",
+    "line": 154,
+    "production": true
+  },
+  {
+    "path": "/group/detail",
+    "method": "POST",
+    "handler": "group_detail",
+    "file": "backend/src/api/mod.rs",
+    "line": 155,
+    "production": true
+  },
+  {
+    "path": "/proxy/list",
+    "method": "POST",
+    "handler": "proxy_list",
+    "file": "backend/src/api/mod.rs",
+    "line": 157,
+    "production": true
+  },
+  {
+    "path": "/proxy/add",
+    "method": "POST",
+    "handler": "proxy_add",
+    "file": "backend/src/api/mod.rs",
+    "line": 158,
+    "production": true
+  },
+  {
+    "path": "/proxy/batch-add",
+    "method": "POST",
+    "handler": "proxy_batch_add",
+    "file": "backend/src/api/mod.rs",
+    "line": 159,
+    "production": true
+  },
+  {
+    "path": "/proxy/update",
+    "method": "POST",
+    "handler": "proxy_update",
+    "file": "backend/src/api/mod.rs",
+    "line": 160,
+    "production": true
+  },
+  {
+    "path": "/proxy/delete",
+    "method": "POST",
+    "handler": "proxy_delete",
+    "file": "backend/src/api/mod.rs",
+    "line": 161,
+    "production": true
+  },
+  {
+    "path": "/proxy/delete/ids",
+    "method": "POST",
+    "handler": "proxy_delete_ids",
+    "file": "backend/src/api/mod.rs",
+    "line": 162,
+    "production": true
+  },
+  {
+    "path": "/proxy/check",
+    "method": "POST",
+    "handler": "proxy_check_by_id",
+    "file": "backend/src/api/mod.rs",
+    "line": 163,
+    "production": true
+  },
+  {
+    "path": "/proxy/check-result",
+    "method": "POST",
+    "handler": "proxy_save_check_result",
+    "file": "backend/src/api/mod.rs",
+    "line": 164,
+    "production": true
+  },
+  {
+    "path": "/proxy/publish",
+    "method": "POST",
+    "handler": "step6_routes::proxy_publish",
+    "file": "backend/src/api/mod.rs",
+    "line": 165,
+    "production": true
+  },
+  {
+    "path": "/proxy/check-duplicate",
+    "method": "POST",
+    "handler": "step6_routes::proxy_check_duplicate",
+    "file": "backend/src/api/mod.rs",
+    "line": 166,
+    "production": true
+  },
+  {
+    "path": "/proxy/random-assign",
+    "method": "POST",
+    "handler": "step6_routes::proxy_random_assign",
+    "file": "backend/src/api/mod.rs",
+    "line": 167,
+    "production": true
+  },
+  {
+    "path": "/proxy/extract-api",
+    "method": "POST",
+    "handler": "step6_routes::proxy_extract_api",
+    "file": "backend/src/api/mod.rs",
+    "line": 168,
+    "production": true
+  },
+  {
+    "path": "/proxy/refresh-url",
+    "method": "POST",
+    "handler": "step6_routes::proxy_refresh_url",
+    "file": "backend/src/api/mod.rs",
+    "line": 169,
+    "production": true
+  },
+  {
+    "path": "/user/quota",
+    "method": "POST",
+    "handler": "step6_routes::user_set_quota",
+    "file": "backend/src/api/mod.rs",
+    "line": 170,
+    "production": true
+  },
+  {
+    "path": "/user/batch-status",
+    "method": "POST",
+    "handler": "step6_routes::user_batch_status",
+    "file": "backend/src/api/mod.rs",
+    "line": 171,
+    "production": true
+  },
+  {
+    "path": "/dashboard/overview",
+    "method": "GET",
+    "handler": "step6_routes::dashboard_overview",
+    "file": "backend/src/api/mod.rs",
+    "line": 172,
+    "production": true
+  },
+  {
+    "path": "/dashboard/overview",
+    "method": "POST",
+    "handler": "step6_routes::dashboard_overview",
+    "file": "backend/src/api/mod.rs",
+    "line": 172,
+    "production": true
+  },
+  {
+    "path": "/utils/totp",
+    "method": "POST",
+    "handler": "step6_routes::utils_generate_totp",
+    "file": "backend/src/api/mod.rs",
+    "line": 173,
+    "production": true
+  },
+  {
+    "path": "/browser/check-duplicate-username",
+    "method": "POST",
+    "handler": "step6_routes::browser_check_dup_username",
+    "file": "backend/src/api/mod.rs",
+    "line": 174,
+    "production": true
+  },
+  {
+    "path": "/browser/smart-search",
+    "method": "POST",
+    "handler": "step6_routes::browser_smart_search",
+    "file": "backend/src/api/mod.rs",
+    "line": 175,
+    "production": true
+  },
+  {
+    "path": "/todo/list",
+    "method": "POST",
+    "handler": "step6_routes::todo_list",
+    "file": "backend/src/api/mod.rs",
+    "line": 176,
+    "production": true
+  },
+  {
+    "path": "/todo/add",
+    "method": "POST",
+    "handler": "step6_routes::todo_add",
+    "file": "backend/src/api/mod.rs",
+    "line": 177,
+    "production": true
+  },
+  {
+    "path": "/todo/update",
+    "method": "POST",
+    "handler": "step6_routes::todo_update",
+    "file": "backend/src/api/mod.rs",
+    "line": 178,
+    "production": true
+  },
+  {
+    "path": "/todo/delete",
+    "method": "POST",
+    "handler": "step6_routes::todo_delete",
+    "file": "backend/src/api/mod.rs",
+    "line": 179,
+    "production": true
+  },
+  {
+    "path": "/auth/security",
+    "method": "GET",
+    "handler": "v2_routes::security_get",
+    "file": "backend/src/api/mod.rs",
+    "line": 181,
+    "production": true
+  },
+  {
+    "path": "/auth/security",
+    "method": "POST",
+    "handler": "v2_routes::security_get",
+    "file": "backend/src/api/mod.rs",
+    "line": 181,
+    "production": true
+  },
+  {
+    "path": "/auth/security/update",
+    "method": "POST",
+    "handler": "v2_routes::security_update",
+    "file": "backend/src/api/mod.rs",
+    "line": 182,
+    "production": true
+  },
+  {
+    "path": "/auth/verify-password",
+    "method": "POST",
+    "handler": "v2_routes::verify_password_route",
+    "file": "backend/src/api/mod.rs",
+    "line": 183,
+    "production": true
+  },
+  {
+    "path": "/auth/2fa/setup",
+    "method": "POST",
+    "handler": "v2_routes::twofa_setup",
+    "file": "backend/src/api/mod.rs",
+    "line": 184,
+    "production": true
+  },
+  {
+    "path": "/auth/2fa/enable",
+    "method": "POST",
+    "handler": "v2_routes::twofa_enable",
+    "file": "backend/src/api/mod.rs",
+    "line": 185,
+    "production": true
+  },
+  {
+    "path": "/auth/2fa/disable",
+    "method": "POST",
+    "handler": "v2_routes::twofa_disable",
+    "file": "backend/src/api/mod.rs",
+    "line": 186,
+    "production": true
+  },
+  {
+    "path": "/rpa/list",
+    "method": "POST",
+    "handler": "v2_routes::rpa_list",
+    "file": "backend/src/api/mod.rs",
+    "line": 187,
+    "production": true
+  },
+  {
+    "path": "/rpa/save",
+    "method": "POST",
+    "handler": "v2_routes::rpa_save",
+    "file": "backend/src/api/mod.rs",
+    "line": 188,
+    "production": true
+  },
+  {
+    "path": "/rpa/status",
+    "method": "POST",
+    "handler": "v2_routes::rpa_status",
+    "file": "backend/src/api/mod.rs",
+    "line": 189,
+    "production": true
+  },
+  {
+    "path": "/rpa/delete",
+    "method": "POST",
+    "handler": "v2_routes::rpa_delete",
+    "file": "backend/src/api/mod.rs",
+    "line": 190,
+    "production": true
+  },
+  {
+    "path": "/rpa/log/add",
+    "method": "POST",
+    "handler": "v2_routes::rpa_log_add",
+    "file": "backend/src/api/mod.rs",
+    "line": 191,
+    "production": true
+  },
+  {
+    "path": "/rpa/logs",
+    "method": "POST",
+    "handler": "v2_routes::rpa_logs_list",
+    "file": "backend/src/api/mod.rs",
+    "line": 192,
+    "production": true
+  },
+  {
+    "path": "/sync/profile/push",
+    "method": "POST",
+    "handler": "v2_routes::sync_profile_push",
+    "file": "backend/src/api/mod.rs",
+    "line": 193,
+    "production": true
+  },
+  {
+    "path": "/sync/profile/pull",
+    "method": "POST",
+    "handler": "v2_routes::sync_profile_pull",
+    "file": "backend/src/api/mod.rs",
+    "line": 194,
+    "production": true
+  },
+  {
+    "path": "/sync/profile/clear",
+    "method": "POST",
+    "handler": "v2_routes::sync_profile_clear",
+    "file": "backend/src/api/mod.rs",
+    "line": 195,
+    "production": true
+  },
+  {
+    "path": "/checkagent",
+    "method": "POST",
+    "handler": "check_agent",
+    "file": "backend/src/api/mod.rs",
+    "line": 196,
+    "production": true
+  },
+  {
+    "path": "/configs/all",
+    "method": "GET",
+    "handler": "configs_all",
+    "file": "backend/src/api/mod.rs",
+    "line": 198,
+    "production": true
+  },
+  {
+    "path": "/configs/all",
+    "method": "POST",
+    "handler": "configs_all",
+    "file": "backend/src/api/mod.rs",
+    "line": 198,
+    "production": true
+  },
+  {
+    "path": "/configs/save",
+    "method": "POST",
+    "handler": "configs_save",
+    "file": "backend/src/api/mod.rs",
+    "line": 199,
+    "production": true
+  },
+  {
+    "path": "/configs/extended",
+    "method": "GET",
+    "handler": "setting_routes::configs_extended_get",
+    "file": "backend/src/api/mod.rs",
+    "line": 200,
+    "production": true
+  },
+  {
+    "path": "/configs/extended",
+    "method": "POST",
+    "handler": "setting_routes::configs_extended_get",
+    "file": "backend/src/api/mod.rs",
+    "line": 200,
+    "production": true
+  },
+  {
+    "path": "/configs/extended/save",
+    "method": "POST",
+    "handler": "setting_routes::configs_extended_save",
+    "file": "backend/src/api/mod.rs",
+    "line": 201,
+    "production": true
+  },
+  {
+    "path": "/configs/api-token/reset",
+    "method": "POST",
+    "handler": "setting_routes::configs_reset_api_token",
+    "file": "backend/src/api/mod.rs",
+    "line": 202,
+    "production": true
+  },
+  {
+    "path": "/configs/bookmarks/import",
+    "method": "POST",
+    "handler": "setting_routes::configs_import_bookmarks",
+    "file": "backend/src/api/mod.rs",
+    "line": 203,
+    "production": true
+  },
+  {
+    "path": "/internal/desktop/commands",
+    "method": "POST",
+    "handler": "desktop_bridge::connect",
+    "file": "backend/src/api/mod.rs",
+    "line": 209,
+    "production": false
+  },
+  {
+    "path": "/internal/desktop/reply",
+    "method": "POST",
+    "handler": "desktop_bridge::reply",
+    "file": "backend/src/api/mod.rs",
+    "line": 210,
+    "production": false
+  },
+  {
+    "path": "/windowbounds",
+    "method": "POST",
+    "handler": "window_bounds",
+    "file": "backend/src/api/mod.rs",
+    "line": 211,
+    "production": false
+  },
+  {
+    "path": "/windowbounds/flexable",
+    "method": "POST",
+    "handler": "window_bounds_flexable",
+    "file": "backend/src/api/mod.rs",
+    "line": 212,
+    "production": false
+  },
+  {
+    "path": "/kernel/status",
+    "method": "GET",
+    "handler": "kernel_status",
+    "file": "backend/src/api/mod.rs",
+    "line": 213,
+    "production": false
+  },
+  {
+    "path": "/kernel/set-path",
+    "method": "POST",
+    "handler": "kernel_set_path",
+    "file": "backend/src/api/mod.rs",
+    "line": 214,
+    "production": false
+  },
+  {
+    "path": "/kernel/download",
+    "method": "POST",
+    "handler": "kernel_download",
+    "file": "backend/src/api/mod.rs",
+    "line": 215,
+    "production": false
+  }
+]

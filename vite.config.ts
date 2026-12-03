@@ -3,9 +3,11 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import production from './config/production.json';
 
-export default defineConfig(({ mode }) => ({
+export default defineConfig(() => ({
   define: {
-    __PRODUCTION_BACKEND_URL__: JSON.stringify(mode === 'release' ? production.backendUrl : ''),
+    __PRODUCTION_BACKEND_URL__: JSON.stringify(
+      (process.env.BIT_BACKEND_URL || production.backendUrl).replace(/\/+$/, '')
+    ),
   },
   plugins: [react()],
   base: './',
