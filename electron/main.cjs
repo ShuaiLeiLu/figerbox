@@ -107,7 +107,7 @@ function createMainWindow() {
     useContentSize: true,
     frame: false,
     icon: iconPath,
-    backgroundColor: '#f2f5fa',
+    backgroundColor: '#f5f5f7',
     show: false,
     webPreferences: {
       contextIsolation: true,

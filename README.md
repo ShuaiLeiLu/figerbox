@@ -18,6 +18,10 @@
 - 生产环境通过 Docker Compose 运行 `fingerbox-backend`，通过内部 Docker 网络连接已有 `postgres` 实例中的 FingerBox 独立数据库。连接信息存放在服务器的私有文件中。生产 HTTPS 由服务器 `/opt/caddy` 的共享 Caddy 提供。首次使用时，在登录页注册团队主账号。
 - 生产部署使用 GitHub `production` 环境中的 `PRODUCTION_SSH_PRIVATE_KEY` 和 `PRODUCTION_SSH_KNOWN_HOSTS`。服务器上的受限 SSH 密钥调用 `/opt/fingerbox/deploy.sh`，健康检查失败时恢复到上一个可用版本。
 
+## 界面设计
+
+界面遵循 [docs/design](docs/design/README.md) 中的设计准则。改界面前请先阅读。
+
 ## 本地开发
 
 ```powershell

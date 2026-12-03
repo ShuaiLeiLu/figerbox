@@ -1,16 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import {
-  AppWindow,
-  Globe,
-  Users,
-  Puzzle,
-  Trash2,
-  Settings,
-  FileText,
-  FolderKanban,
-  ArrowRight,
-  RefreshCw,
-} from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import { api } from '../api';
 import type { NavTab, OperationLogItem, UserAccount } from '../types';
 
@@ -60,159 +49,81 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser, onNav
     loadData();
   }, []);
 
-  const quickEntries: { tab: NavTab; title: string; desc: string; icon: React.FC<{ className?: string }>; bg: string }[] = [
-    { tab: 'browsers', title: '浏览器窗口', desc: '管理多账号独立指纹环境', icon: AppWindow, bg: 'bg-blue-50 text-[#2563eb]' },
-    { tab: 'groups', title: '分组管理', desc: '按业务/团队分类归档窗口', icon: FolderKanban, bg: 'bg-indigo-50 text-indigo-600' },
-    { tab: 'proxies', title: '代理 IP 池', desc: '多协议代理检测与批量分配', icon: Globe, bg: 'bg-emerald-50 text-emerald-600' },
-    { tab: 'extensions', title: '扩展中心', desc: '团队插件上传与指定窗口挂载', icon: Puzzle, bg: 'bg-purple-50 text-purple-600' },
-    { tab: 'recycle', title: '窗口回收站', desc: `已回收 ${stats.recycledCount} 个可恢复窗口`, icon: Trash2, bg: 'bg-amber-50 text-amber-600' },
-    { tab: 'settings', title: '系统设置', desc: '缓存/托盘/默认偏好/API鉴权', icon: Settings, bg: 'bg-slate-100 text-slate-600' },
+  const cards: { tab: NavTab; label: string; value: number; detail: string }[] = [
+    { tab: 'proxies', label: '代理 IP', value: stats.totalProxies, detail: `${stats.activeProxies} 个可用` },
+    { tab: 'groups', label: '分组', value: stats.totalGroups, detail: '按业务或团队归档窗口' },
+    { tab: 'employees', label: '团队成员', value: stats.totalUsers, detail: `${stats.enabledUsers} 人已启用` },
+    { tab: 'extensions', label: '已启用扩展', value: stats.enabledExtensions, detail: '团队共享的浏览器插件' },
+    { tab: 'recycle', label: '窗口回收站', value: stats.recycledCount, detail: '可恢复的窗口' },
   ];
 
   return (
-    <div className="h-full overflow-auto bg-white rounded-[14px] border border-white shadow-[0_2px_18px_rgba(30,64,175,0.06)] p-6 space-y-6">
-      {/* Greeting row */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <h1 className="text-[18px] font-semibold text-[#1e293b]">
-            欢迎您，{currentUser.name || currentUser.username}
-          </h1>
-          <span className="px-2.5 py-0.5 rounded-full text-[12px] font-medium bg-[#eff5ff] text-[#2563eb] border border-[#dce7fb]">
-            {ROLE_BADGE[currentUser.userType] || '成员'}
-          </span>
-        </div>
-        <button
-          onClick={loadData}
-          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[8px] border border-[#dce4f2] text-[12px] text-[#475569] hover:border-[#2563eb] hover:text-[#2563eb] transition"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>刷新统计</span>
-        </button>
-      </div>
-
-      {/* Main Stats Card (1:1 BitBrowser clean overview card) */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div
-          onClick={() => onNavigate('browsers')}
-          className="cursor-pointer rounded-[12px] border border-[#e6edf8] bg-gradient-to-br from-[#f8fbff] to-white p-4 hover:border-[#93bbfc] transition"
-        >
-          <div className="flex items-center justify-between text-[#64748b] text-[12.5px]">
-            <span>浏览器窗口</span>
-            <AppWindow className="w-4 h-4 text-[#2563eb]" />
-          </div>
-          <div className="mt-2 text-[26px] font-bold text-[#1e293b]">{stats.totalProfiles}</div>
-          <div className="mt-1.5 flex items-center gap-3 text-[11.5px] text-[#64748b]">
-            <span>运行中 <strong className="text-emerald-600">{stats.openedCount}</strong></span>
-            <span>今日打开 <strong className="text-[#2563eb]">{stats.todayOpens}</strong></span>
-          </div>
-        </div>
-
-        <div
-          onClick={() => onNavigate('proxies')}
-          className="cursor-pointer rounded-[12px] border border-[#e6edf8] bg-gradient-to-br from-[#f6fdf9] to-white p-4 hover:border-emerald-300 transition"
-        >
-          <div className="flex items-center justify-between text-[#64748b] text-[12.5px]">
-            <span>代理 IP 池</span>
-            <Globe className="w-4 h-4 text-emerald-600" />
-          </div>
-          <div className="mt-2 text-[26px] font-bold text-[#1e293b]">{stats.totalProxies}</div>
-          <div className="mt-1.5 flex items-center gap-3 text-[11.5px] text-[#64748b]">
-            <span>可用 <strong className="text-emerald-600">{stats.activeProxies}</strong></span>
-            <span>分组 <strong className="text-[#1e293b]">{stats.totalGroups}</strong></span>
-          </div>
-        </div>
-
-        <div
-          onClick={() => onNavigate('employees')}
-          className="cursor-pointer rounded-[12px] border border-[#e6edf8] bg-gradient-to-br from-[#f9f8ff] to-white p-4 hover:border-purple-300 transition"
-        >
-          <div className="flex items-center justify-between text-[#64748b] text-[12.5px]">
-            <span>团队成员</span>
-            <Users className="w-4 h-4 text-purple-600" />
-          </div>
-          <div className="mt-2 text-[26px] font-bold text-[#1e293b]">{stats.totalUsers}</div>
-          <div className="mt-1.5 text-[11.5px] text-[#64748b]">
-            正常启用 <strong className="text-purple-600">{stats.enabledUsers}</strong> 人
-          </div>
-        </div>
-
-        <div
-          onClick={() => onNavigate('extensions')}
-          className="cursor-pointer rounded-[12px] border border-[#e6edf8] bg-gradient-to-br from-[#fffaf5] to-white p-4 hover:border-amber-300 transition"
-        >
-          <div className="flex items-center justify-between text-[#64748b] text-[12.5px]">
-            <span>已启用扩展</span>
-            <Puzzle className="w-4 h-4 text-amber-600" />
-          </div>
-          <div className="mt-2 text-[26px] font-bold text-[#1e293b]">{stats.enabledExtensions}</div>
-          <div className="mt-1.5 text-[11.5px] text-[#64748b]">
-            回收站 <strong className="text-amber-600">{stats.recycledCount}</strong> 个窗口
-          </div>
-        </div>
-      </div>
-
-      {/* Quick Tools */}
-      <div>
-        <h2 className="text-[14px] font-semibold text-[#1e293b] mb-3">常用功能快捷入口</h2>
-        <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
-          {quickEntries.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.tab}
-                onClick={() => onNavigate(item.tab)}
-                className="flex items-center gap-3.5 p-3.5 rounded-[11px] border border-[#ebf0f8] bg-[#fcfdff] hover:border-[#93bbfc] hover:bg-[#f5f9ff] text-left transition group"
-              >
-                <div className={`w-10 h-10 rounded-[10px] shrink-0 flex items-center justify-center ${item.bg}`}>
-                  <Icon className="w-5 h-5" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-[13.5px] font-semibold text-[#1e293b] flex items-center justify-between">
-                    <span>{item.title}</span>
-                    <ArrowRight className="w-3.5 h-3.5 text-[#94a3b8] group-hover:text-[#2563eb] group-hover:translate-x-0.5 transition" />
-                  </div>
-                  <div className="text-[12px] text-[#64748b] truncate mt-0.5">{item.desc}</div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Recent Audit Activity */}
-      <div>
-        <div className="flex items-center justify-between mb-2.5">
-          <h2 className="text-[14px] font-semibold text-[#1e293b] flex items-center gap-1.5">
-            <FileText className="w-4 h-4 text-[#2563eb]" /> 最近团队动态
-          </h2>
-          <button
-            onClick={() => onNavigate('logs')}
-            className="text-[12px] text-[#2563eb] hover:underline"
-          >
-            查看全部日志
+    <div className="h-full overflow-auto bg-canvas">
+      {/* Dark tile */}
+      <section className="bg-tile-1 text-white px-8 py-12 text-center">
+        <p className="text-caption text-on-dark-muted">
+          {currentUser.name || currentUser.username}，{ROLE_BADGE[currentUser.userType] || '成员'}
+        </p>
+        <h1 className="mt-2 text-display-lg font-semibold tnum">{stats.totalProfiles} 个浏览器窗口</h1>
+        <p className="mt-3 text-tagline font-normal text-on-dark-muted tnum">
+          {stats.openedCount} 个正在运行，今日打开 {stats.todayOpens} 次
+        </p>
+        <div className="mt-6 flex items-center justify-center gap-5">
+          <button onClick={() => onNavigate('browsers')} className="btn btn-primary btn-lg">
+            管理窗口
+          </button>
+          <button onClick={() => onNavigate('settings')} className="text-body text-primary-dark hover:underline">
+            系统设置
           </button>
         </div>
-        <div className="rounded-[11px] border border-[#ebf0f8] divide-y divide-[#f1f5f9]">
+      </section>
+
+      {/* Parchment tile */}
+      <section className="bg-parchment px-8 py-8">
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-5">
+          {cards.map((c) => (
+            <button key={c.tab} onClick={() => onNavigate(c.tab)} className="card text-left">
+              <div className="text-body font-semibold text-ink">{c.label}</div>
+              <div className="mt-3 text-display-lg font-semibold text-ink tnum">{c.value}</div>
+              <div className="mt-2 text-fine text-ink-60">{c.detail}</div>
+              <div className="mt-4 text-caption text-primary">查看</div>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* White tile */}
+      <section className="px-8 py-8">
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-tagline font-semibold text-ink">最近团队动态</h2>
+          <div className="flex items-center gap-3">
+            <button onClick={() => onNavigate('logs')} className="link text-caption">
+              查看全部日志
+            </button>
+            <button onClick={loadData} title="刷新统计" className="btn-icon">
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+        </div>
+        <div className="divide-y divide-divider border-t border-hairline">
           {recentLogs.length === 0 ? (
-            <div className="py-8 text-center text-[12.5px] text-[#94a3b8]">暂无操作动态</div>
+            <div className="py-10 text-center text-ink-60">还没有操作记录</div>
           ) : (
             recentLogs.map((log) => (
-              <div key={log.id} className="px-4 py-2.5 flex items-center justify-between text-[12.5px]">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="px-2 py-0.5 rounded bg-[#eff5ff] text-[#2563eb] text-[11px] shrink-0">
-                    {log.action}
-                  </span>
-                  <span className="text-[#334155] truncate">{log.content}</span>
+              <div key={log.id} className="py-3 flex items-center justify-between gap-4">
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="text-caption font-semibold text-ink shrink-0">{log.action}</span>
+                  <span className="text-caption text-ink-80 truncate">{log.content}</span>
                 </div>
-                <div className="flex items-center gap-3 text-[11.5px] text-[#94a3b8] shrink-0 ml-3">
+                <div className="flex items-center gap-4 text-fine text-ink-60 shrink-0">
                   <span>{log.username}</span>
-                  <span className="font-mono">{log.createdTime}</span>
+                  <span className="tnum">{log.createdTime}</span>
                 </div>
               </div>
             ))
           )}
         </div>
-      </div>
+      </section>
     </div>
   );
 };

@@ -1,5 +1,19 @@
 import React, { useState } from 'react';
-import { LayoutDashboard, AppWindow, Layers, Bot, FolderKanban, Globe, Puzzle, Users, Trash2, FileText, Settings, ChevronLeft, ChevronRight } from 'lucide-react';
+import {
+  AppWindow,
+  Bot,
+  FileText,
+  FolderKanban,
+  Globe,
+  Layers,
+  LayoutDashboard,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Puzzle,
+  Settings,
+  Trash2,
+  Users,
+} from 'lucide-react';
 import type { NavTab, UserAccount } from '../types';
 
 interface SidebarProps {
@@ -33,11 +47,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onSelectTab, user }
 
   return (
     <aside
-      className={`relative shrink-0 flex flex-col justify-between transition-all duration-200 ${
-        collapsed ? 'w-[64px]' : 'w-[192px]'
-      }`}
+      className={`shrink-0 flex flex-col border-r border-black/[0.08] transition-[width] duration-200 ${collapsed ? 'w-[64px]' : 'w-[200px]'
+        }`}
     >
-      <nav className="pt-2 px-3 space-y-1.5">
+      <nav className="flex-1 min-h-0 overflow-y-auto p-3 space-y-0.5">
         {visibleItems.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.key;
@@ -46,31 +59,26 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onSelectTab, user }
               key={item.key}
               onClick={() => onSelectTab(item.key)}
               title={collapsed ? item.label : undefined}
-              className={`relative w-full h-[40px] flex items-center gap-3 px-3.5 rounded-[10px] text-[13.5px] transition-all ${
-                active
-                  ? 'bg-gradient-to-r from-[#cfe0ff] to-[#deeaff] text-[#1d5be6] font-semibold shadow-[0_2px_6px_rgba(37,99,235,0.08)]'
-                  : 'text-[#475569] font-medium hover:bg-white/60 hover:text-[#1d5be6]'
-              }`}
+              aria-current={active ? 'page' : undefined}
+              className={`w-full h-9 flex items-center gap-3 rounded-sm text-caption ${collapsed ? 'justify-center' : 'px-3'
+                } ${active ? 'bg-black/[0.06] text-ink font-semibold' : 'text-ink-80 hover:bg-black/[0.03]'}`}
             >
-              <Icon
-                className={`w-[17px] h-[17px] shrink-0 ${
-                  active ? 'text-[#2563eb]' : 'text-[#64748b]'
-                }`}
-              />
+              <Icon className={`w-[17px] h-[17px] shrink-0 ${active ? 'text-primary' : 'text-ink-60'}`} />
               {!collapsed && <span className="truncate">{item.label}</span>}
             </button>
           );
         })}
       </nav>
 
-      {/* Collapsible handle pill flush against the floating white card */}
-      <button
-        onClick={() => setCollapsed((v) => !v)}
-        title={collapsed ? '展开侧边栏' : '收起侧边栏'}
-        className="absolute right-0 top-1/2 -translate-y-1/2 z-10 w-[16px] h-[36px] flex items-center justify-center rounded-l-md bg-white/95 border border-r-0 border-[#e2e9f6] text-[#64748b] shadow-[-2px_0_6px_rgba(15,23,42,0.04)] hover:text-[#2563eb] transition"
-      >
-        {collapsed ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronLeft className="w-3.5 h-3.5" />}
-      </button>
+      <div className={`p-3 flex ${collapsed ? 'justify-center' : ''}`}>
+        <button
+          onClick={() => setCollapsed((v) => !v)}
+          title={collapsed ? '展开侧边栏' : '收起侧边栏'}
+          className="btn-icon"
+        >
+          {collapsed ? <PanelLeftOpen className="w-[17px] h-[17px]" /> : <PanelLeftClose className="w-[17px] h-[17px]" />}
+        </button>
+      </div>
     </aside>
   );
 };

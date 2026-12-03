@@ -1,17 +1,17 @@
 import React, { useEffect, useState } from 'react';
+import { Plus, Users, Wand2 } from 'lucide-react';
 import {
-  Plus,
-  Search,
-  RefreshCw,
-  Edit3,
-  Trash2,
-  KeyRound,
-  Shield,
-  Users,
-  X,
-  ExternalLink,
-  Wand2,
-} from 'lucide-react';
+  confirmDialog,
+  Field,
+  Modal,
+  PageHeader,
+  promptDialog,
+  RefreshButton,
+  SearchBox,
+  Segment,
+  Switch,
+  TableEmpty,
+} from '../components/ui';
 import { api } from '../api';
 import type { Group, Role, UserAccount } from '../types';
 
@@ -23,10 +23,10 @@ interface EmployeesPageProps {
 }
 
 const USER_TYPE_LABELS: Record<number, { label: string; cls: string; tip: string }> = {
-  1: { label: '主账号', cls: 'bg-blue-50 text-[#2563eb] border-blue-200', tip: '拥有本团队全部控制权限' },
-  2: { label: '管理员', cls: 'bg-purple-50 text-purple-700 border-purple-200', tip: '可以管理所有员工账号及全部窗口与分组数据' },
-  3: { label: '经理', cls: 'bg-amber-50 text-amber-700 border-amber-200', tip: '可以管理名下员工账号及下属窗口与分组数据' },
-  4: { label: '成员', cls: 'bg-slate-50 text-slate-600 border-slate-200', tip: '仅可管理自己名下窗口、授权分组及被分享窗口' },
+  1: { label: '主账号', cls: '', tip: '拥有本团队全部控制权限' },
+  2: { label: '管理员', cls: '', tip: '可以管理所有员工账号及全部窗口与分组数据' },
+  3: { label: '经理', cls: 'tag-warning', tip: '可以管理名下员工账号及下属窗口与分组数据' },
+  4: { label: '成员', cls: '', tip: '仅可管理自己名下窗口、授权分组及被分享窗口' },
 };
 
 const PERMISSION_TREE: { group: string; items: { code: string; label: string }[] }[] = [
@@ -229,8 +229,34 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
     }
   };
 
+  const handleSetQuota = async (u: UserAccount) => {
+    const raw = await promptDialog({
+      title: `设置「${u.username}」的窗口额度`,
+      label: '最多可创建的窗口数',
+      message: '填 0 表示不限制。',
+      type: 'number',
+      defaultValue: String(u.maxBrowsers || 0),
+      confirmText: '保存',
+    });
+    if (raw === null) return;
+    const n = Math.max(0, parseInt(raw, 10) || 0);
+    try {
+      await api.setUserQuota(u.id, n);
+      onNotify('窗口额度设置成功', 'success');
+      await loadData();
+    } catch (err: unknown) {
+      onNotify(String((err as Error).message || err), 'error');
+    }
+  };
+
   const handleDeleteUser = async (u: UserAccount) => {
-    if (!window.confirm(`确定删除员工「${u.username}」吗？（若名下仍有归属窗口需先转移或删除）`)) return;
+    const ok = await confirmDialog({
+      title: `删除员工「${u.username}」`,
+      message: '如果名下还有窗口，需要先转移或删除这些窗口。',
+      confirmText: '删除',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.deleteEmployee(u.id);
       onNotify('员工已删除', 'success');
@@ -285,7 +311,13 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
   };
 
   const handleDeleteRole = async (r: Role) => {
-    if (!window.confirm(`确定删除角色「${r.roleName}」吗？`)) return;
+    const ok = await confirmDialog({
+      title: `删除角色「${r.roleName}」`,
+      message: '确定删除这个角色吗？',
+      confirmText: '删除',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.deleteRole(r.id);
       onNotify('角色已删除', 'success');
@@ -298,183 +330,131 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
   const managers = users.filter((u) => u.userType === 1 || u.userType === 2 || u.userType === 3);
 
   return (
-    <div className="h-full flex flex-col bg-white rounded-[14px] border border-white shadow-[0_2px_18px_rgba(30,64,175,0.06)] overflow-hidden">
-      {/* Header: Sub-tabs (员工列表 / 角色管理) + Action Button */}
-      <div className="px-5 pt-4 pb-3 border-b border-[#f0f4fa] flex items-center justify-between gap-3">
-        <div className="flex items-center gap-6">
+    <div className="page">
+      <PageHeader
+        title="员工管理"
+        tabs={
+          <Segment
+            value={subTab}
+            onChange={setSubTab}
+            options={[
+              ['users', '员工'],
+              ['roles', '角色'],
+            ]}
+          />
+        }
+      >
+        {canManage && (
           <button
-            onClick={() => setSubTab('users')}
-            className={`relative pb-1.5 inline-flex items-center gap-1.5 text-[14px] transition ${
-              subTab === 'users' ? 'text-[#2563eb] font-semibold' : 'text-[#64748b] hover:text-[#2563eb]'
-            }`}
+            onClick={subTab === 'users' ? openAddUser : openAddRole}
+            className="btn btn-primary"
           >
-            <Users className="w-4 h-4" />
-            <span>员工管理</span>
-            {subTab === 'users' && (
-              <span className="absolute left-0 right-0 -bottom-[13px] h-[2.5px] bg-[#2563eb] rounded-full" />
-            )}
+            <Plus className="w-4 h-4" />
+            <span>{subTab === 'users' ? '添加员工' : '添加角色'}</span>
           </button>
-          <button
-            onClick={() => setSubTab('roles')}
-            className={`relative pb-1.5 inline-flex items-center gap-1.5 text-[14px] transition ${
-              subTab === 'roles' ? 'text-[#2563eb] font-semibold' : 'text-[#64748b] hover:text-[#2563eb]'
-            }`}
-          >
-            <Shield className="w-4 h-4" />
-            <span>角色管理</span>
-            {subTab === 'roles' && (
-              <span className="absolute left-0 right-0 -bottom-[13px] h-[2.5px] bg-[#2563eb] rounded-full" />
-            )}
-          </button>
-        </div>
+        )}
+      </PageHeader>
 
-        <div className="flex items-center gap-2.5">
-          {subTab === 'users' && (
-            <div className="relative flex items-center">
-              <input
-                value={keyword}
-                onChange={(e) => setKeyword(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && loadData()}
-                placeholder="搜索用户名、姓名或手机"
-                className="w-[220px] h-[34px] pl-3.5 pr-9 rounded-[8px] border border-[#e3eaf5] bg-[#f8fafd] focus:bg-white text-[12.5px] focus:outline-none focus:border-[#2563eb]"
-              />
-              <button onClick={loadData} className="absolute right-2.5 text-[#64748b] hover:text-[#2563eb]">
-                <Search className="w-4 h-4" />
-              </button>
-            </div>
-          )}
-
-          {canManage && (
-            <button
-              onClick={subTab === 'users' ? openAddUser : openAddRole}
-              className="inline-flex items-center gap-1.5 h-[36px] px-4 rounded-[8px] bg-gradient-to-b from-[#3378ff] to-[#1e5ef3] text-white text-[13px] font-medium hover:from-[#2b6ff5] hover:to-[#1852dc] shadow-[0_3px_10px_rgba(37,99,235,0.28)] transition"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{subTab === 'users' ? '添加员工' : '添加角色'}</span>
-            </button>
-          )}
-
-          <button
-            onClick={loadData}
-            title="刷新"
-            className="w-[34px] h-[34px] flex items-center justify-center rounded-[8px] border border-[#e3eaf5] bg-[#f8fafd] text-[#64748b] hover:bg-white hover:text-[#2563eb]"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
+      <div className="toolbar">
+        {subTab === 'users' ? (
+          <SearchBox value={keyword} onChange={setKeyword} onSearch={loadData} placeholder="搜索用户名、姓名或手机" />
+        ) : (
+          <p className="self-center text-caption text-ink-60">角色决定员工能看到和操作哪些功能。</p>
+        )}
+        <RefreshButton loading={loading} onClick={loadData} />
       </div>
 
       {/* Tab Content */}
       <div className="flex-1 overflow-auto">
         {subTab === 'users' ? (
-          <table className="w-full border-collapse text-left">
-            <thead className="sticky top-0 z-10 bg-[#f7f9fc] text-[#64748b] text-[12px] border-b border-[#eff3f9]">
+          <table className="data-table has-actions">
+            <thead>
               <tr>
-                <th className="py-3 pl-5 pr-2 font-medium">用户名</th>
-                <th className="py-3 px-2 font-medium">姓名</th>
-                <th className="py-3 px-2 font-medium">身份</th>
-                <th className="py-3 px-2 font-medium">角色</th>
-                <th className="py-3 px-2 font-medium">所属经理</th>
-                <th className="py-3 px-2 font-medium">授权分组</th>
-                <th className="py-3 px-2 font-medium">名下窗口</th>
-                <th className="py-3 px-2 font-medium">状态</th>
-                <th className="py-3 px-2 font-medium">添加日期</th>
-                <th className="py-3 pl-2 pr-5 font-medium">操作</th>
+                <th>用户名</th>
+                <th>姓名</th>
+                <th>身份</th>
+                <th>角色</th>
+                <th>所属经理</th>
+                <th>授权分组</th>
+                <th>名下窗口</th>
+                <th>状态</th>
+                <th>添加日期</th>
+                <th>操作</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#f1f5f9] text-[12.5px] text-[#334155]">
+            <tbody>
+              {users.length === 0 && (
+                <TableEmpty colSpan={10} loading={loading} icon={Users} title="没有符合条件的员工" />
+              )}
               {users.map((u) => {
                 const badge = USER_TYPE_LABELS[u.userType] || USER_TYPE_LABELS[4];
                 return (
-                  <tr key={u.id} className="hover:bg-[#f7faff] transition">
-                    <td className="py-3 pl-5 pr-2 font-medium text-[#1e293b]">
+                  <tr key={u.id}>
+                    <td className="font-semibold text-ink">
                       {u.username}
                       {u.id === currentUser.id && (
-                        <span className="ml-1.5 text-[10.5px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700">
+                        <span className="tag tag-success ml-1.5">
                           当前
                         </span>
                       )}
                     </td>
-                    <td className="py-3 px-2">{u.name || '-'}</td>
-                    <td className="py-3 px-2">
-                      <span className={`inline-block px-2 py-0.5 rounded-full text-[11px] border ${badge.cls}`}>
+                    <td>{u.name || '-'}</td>
+                    <td>
+                      <span className={`tag ${badge.cls}`} title={badge.tip}>
                         {badge.label}
                       </span>
                     </td>
-                    <td className="py-3 px-2 text-[#475569]">{u.roleName || '-'}</td>
-                    <td className="py-3 px-2 text-[#64748b]">{u.managerName || '-'}</td>
-                    <td className="py-3 px-2 text-[#64748b]">
+                    <td className="text-ink-80">{u.roleName || '-'}</td>
+                    <td className="text-ink-60">{u.managerName || '-'}</td>
+                    <td className="text-ink-60">
                       {u.userType <= 2
                         ? '全部'
                         : u.authorizedGroupIds?.length
-                        ? `${u.authorizedGroupIds.length} 个分组`
-                        : '仅自建'}
+                          ? `${u.authorizedGroupIds.length} 个分组`
+                          : '仅自建'}
                     </td>
-                    <td className="py-3 px-2">
+                    <td>
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           onClick={() => onJumpToEmployee(u.id)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#eef4ff] text-[#2563eb] text-[12px] font-medium hover:bg-[#dce8ff]"
-                          title="点击查看该员工名下窗口"
+                          className="link tnum"
+                          title="查看该员工名下窗口"
                         >
-                          <span>
-                            {u.profileCount}
-                            {u.userType !== 1 ? ` / ${u.maxBrowsers && u.maxBrowsers > 0 ? u.maxBrowsers : '不限'}` : ''}
-                          </span>
-                          <ExternalLink className="w-3 h-3" />
+                          {u.profileCount}
+                          {u.userType !== 1 ? ` / ${u.maxBrowsers && u.maxBrowsers > 0 ? u.maxBrowsers : '不限'}` : ''}
                         </button>
                         {currentUser.userType === 1 && u.userType !== 1 && (
                           <button
-                            onClick={async () => {
-                              const raw = window.prompt(
-                                `设置员工「${u.username}」可创建浏览器窗口额度（输入 0 表示不限制）：`,
-                                String(u.maxBrowsers || 0)
-                              );
-                              if (raw === null) return;
-                              const n = Math.max(0, parseInt(raw, 10) || 0);
-                              try {
-                                await api.setUserQuota(u.id, n);
-                                onNotify('窗口额度设置成功', 'success');
-                                await loadData();
-                              } catch (err: unknown) {
-                                onNotify(String((err as Error).message || err), 'error');
-                              }
-                            }}
-                            className="text-[11px] text-[#64748b] hover:text-[#2563eb] underline"
+                            onClick={() => handleSetQuota(u)}
+                            className="link text-fine"
                           >
-                            额度
+                            改额度
                           </button>
                         )}
                       </div>
                     </td>
-                    <td className="py-3 px-2">
+                    <td>
                       {u.userType === 1 || !canManage ? (
-                        <span className="text-emerald-600 text-[12px]">启用</span>
+                        <span className={u.status === 1 ? 'tag tag-success' : 'tag tag-danger'}>{u.status === 1 ? '启用' : '已停用'}</span>
                       ) : (
-                        <button
-                          onClick={() => handleToggleStatus(u)}
-                          className={`px-2 py-0.5 rounded-full text-[11px] font-medium transition ${
-                            u.status === 1
-                              ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                              : 'bg-red-50 text-red-600 hover:bg-red-100'
-                          }`}
-                        >
-                          {u.status === 1 ? '启用中' : '已停用'}
-                        </button>
+                        <Switch
+                          checked={u.status === 1}
+                          onChange={() => handleToggleStatus(u)}
+                          label={u.status === 1 ? '启用中，点击停用' : '已停用，点击启用'}
+                        />
                       )}
                     </td>
-                    <td className="py-3 px-2 text-[12px] text-[#64748b] whitespace-nowrap">
+                    <td className="text-fine text-ink-60 whitespace-nowrap">
                       {u.createdTime.slice(0, 16)}
                     </td>
-                    <td className="py-3 pl-2 pr-5 whitespace-nowrap">
-                      <div className="flex items-center gap-2.5 text-[12px]">
+                    <td className="whitespace-nowrap">
+                      <div className="flex items-center gap-3">
                         {canManage && u.userType !== 1 && (
                           <>
                             <button
                               onClick={() => openEditUser(u)}
-                              className="inline-flex items-center gap-0.5 text-[#475569] hover:text-[#2563eb]"
+                              className="link"
                             >
-                              <Edit3 className="w-3.5 h-3.5" />
                               <span>编辑</span>
                             </button>
                             <button
@@ -482,16 +462,14 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
                                 setResetTarget(u);
                                 setResetPwd('');
                               }}
-                              className="inline-flex items-center gap-0.5 text-[#475569] hover:text-[#2563eb]"
+                              className="link"
                             >
-                              <KeyRound className="w-3.5 h-3.5" />
                               <span>重置密码</span>
                             </button>
                             <button
                               onClick={() => handleDeleteUser(u)}
-                              className="inline-flex items-center gap-0.5 text-red-500 hover:underline"
+                              className="link-danger"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
                               <span>删除</span>
                             </button>
                           </>
@@ -504,64 +482,63 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
             </tbody>
           </table>
         ) : (
-          <table className="w-full border-collapse text-left">
-            <thead className="sticky top-0 z-10 bg-[#f7f9fc] text-[#64748b] text-[12px] border-b border-[#eff3f9]">
+          <table className="data-table has-actions">
+            <thead>
               <tr>
-                <th className="py-3 pl-5 pr-2 font-medium w-44">角色名称</th>
-                <th className="py-3 px-2 font-medium">已授权权限</th>
-                <th className="py-3 px-2 font-medium w-28">关联员工</th>
-                <th className="py-3 px-2 font-medium w-40">创建时间</th>
-                <th className="py-3 pl-2 pr-5 font-medium w-36">操作</th>
+                <th className="w-44">角色名称</th>
+                <th>已授权权限</th>
+                <th className="w-28">关联员工</th>
+                <th className="w-40">创建时间</th>
+                <th className="w-36">操作</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#f1f5f9] text-[12.5px] text-[#334155]">
+            <tbody>
+              {roles.length === 0 && <TableEmpty colSpan={5} loading={loading} icon={Users} title="还没有角色" />}
               {roles.map((r) => (
-                <tr key={r.id} className="hover:bg-[#f7faff] transition">
-                  <td className="py-3.5 pl-5 pr-2 font-medium text-[#1e293b]">
+                <tr key={r.id}>
+                  <td className="font-semibold text-ink">
                     {r.roleName}
                     {r.isSystem && (
-                      <span className="ml-1.5 text-[10.5px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500">
+                      <span className="tag ml-1.5">
                         预置
                       </span>
                     )}
                   </td>
-                  <td className="py-3.5 px-2">
+                  <td>
                     <div className="flex flex-wrap gap-1.5">
-                      <span className="px-2 py-0.5 rounded bg-[#eff5ff] text-[#2563eb] text-[11px] font-medium">
+                      <span className="tag">
                         共 {r.permissions.length} 项权限
                       </span>
                       {r.permissions.slice(0, 5).map((p) => {
                         const label =
                           PERMISSION_TREE.flatMap((g) => g.items).find((i) => i.code === p)?.label || p;
                         return (
-                          <span key={p} className="px-2 py-0.5 rounded bg-[#f8fafd] border border-[#e6edf7] text-[11px] text-[#475569]">
+                          <span key={p} className="tag">
                             {label}
                           </span>
                         );
                       })}
                       {r.permissions.length > 5 && (
-                        <span className="text-[11px] text-[#94a3b8]">+{r.permissions.length - 5} 项</span>
+                        <span className="text-fine text-ink-60">+{r.permissions.length - 5} 项</span>
                       )}
                     </div>
                   </td>
-                  <td className="py-3.5 px-2">{r.userCount} 人</td>
-                  <td className="py-3.5 px-2 text-[12px] text-[#64748b]">{r.createdTime.slice(0, 16)}</td>
-                  <td className="py-3.5 pl-2 pr-5 whitespace-nowrap">
+                  <td>{r.userCount} 人</td>
+                  <td className="text-fine text-ink-60">{r.createdTime.slice(0, 16)}</td>
+                  <td className="whitespace-nowrap">
                     {canManage && (
-                      <div className="flex items-center gap-3 text-[12px]">
+                      <div className="flex items-center gap-3">
                         <button
                           onClick={() => openEditRole(r)}
-                          className="inline-flex items-center gap-0.5 text-[#475569] hover:text-[#2563eb]"
+                          className="link"
                         >
-                          <Edit3 className="w-3.5 h-3.5" />
                           <span>编辑</span>
                         </button>
                         {!r.isSystem && (
                           <button
                             onClick={() => handleDeleteRole(r)}
-                            className="inline-flex items-center gap-0.5 text-red-500 hover:underline"
+                            className="link-danger"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
                             <span>删除</span>
                           </button>
                         )}
@@ -577,320 +554,281 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
 
       {/* Add / Edit Employee Modal */}
       {userModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35">
-          <form
-            onSubmit={handleSaveUser}
-            className="w-[520px] max-w-[94vw] rounded-[14px] bg-white shadow-2xl border border-[#e5ebf5] overflow-hidden"
-          >
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#f0f4fa]">
-              <span className="font-semibold text-[15px] text-[#1e293b]">
-                {editingUser ? `修改员工 (${editingUser.username})` : '添加员工'}
-              </span>
-              <button type="button" onClick={() => setUserModalOpen(false)} className="text-[#64748b] hover:text-[#1e293b]">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-5 space-y-3.5 text-[13px] max-h-[72vh] overflow-y-auto">
-              {!editingUser && (
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[12px] text-[#475569] mb-1">
-                      登录用户名 <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      required
-                      value={uUsername}
-                      onChange={(e) => setUUsername(e.target.value)}
-                      placeholder="3~30位字母/数字"
-                      className="w-full h-9 px-3 rounded-lg border border-[#d6dfee]"
-                    />
-                  </div>
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="text-[12px] text-[#475569]">
-                        登录密码 <span className="text-red-500">*</span>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setUPassword('Fb' + Math.floor(100000 + Math.random() * 899999))}
-                        className="inline-flex items-center gap-0.5 text-[11px] text-[#2563eb] hover:underline"
-                      >
-                        <Wand2 className="w-3 h-3" />
-                        一键生成
-                      </button>
-                    </div>
-                    <input
-                      required
-                      value={uPassword}
-                      onChange={(e) => setUPassword(e.target.value)}
-                      placeholder="至少 6 位密码"
-                      className="w-full h-9 px-3 rounded-lg border border-[#d6dfee]"
-                    />
-                  </div>
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[12px] text-[#475569] mb-1">姓名</label>
-                  <input
-                    value={uName}
-                    onChange={(e) => setUName(e.target.value)}
-                    placeholder="员工姓名"
-                    className="w-full h-9 px-3 rounded-lg border border-[#d6dfee]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] text-[#475569] mb-1">分配角色</label>
-                  <select
-                    value={uRoleId}
-                    onChange={(e) => setURoleId(e.target.value)}
-                    className="w-full h-9 px-2.5 rounded-lg border border-[#d6dfee] bg-white"
-                  >
-                    {roles.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.roleName}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[12px] text-[#475569] mb-1">团队身份</label>
-                  <select
-                    value={uType}
-                    onChange={(e) => setUType(Number(e.target.value))}
-                    className="w-full h-9 px-2.5 rounded-lg border border-[#d6dfee] bg-white"
-                  >
-                    {currentUser.userType <= 2 && <option value={2}>管理员（可管理全部员工与窗口）</option>}
-                    {currentUser.userType <= 2 && <option value={3}>经理（管理名下成员与窗口）</option>}
-                    <option value={4}>成员（仅本人及授权分组窗口）</option>
-                  </select>
-                </div>
-                {uType === 4 && (
-                  <div>
-                    <label className="block text-[12px] text-[#475569] mb-1">所属经理</label>
-                    <select
-                      value={uManagerId}
-                      onChange={(e) => setUManagerId(e.target.value)}
-                      className="w-full h-9 px-2.5 rounded-lg border border-[#d6dfee] bg-white"
-                    >
-                      <option value="">直属主账号</option>
-                      {managers.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.username} ({m.name || USER_TYPE_LABELS[m.userType]?.label})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-              </div>
-
-              {uType >= 3 && (
-                <div>
-                  <label className="block text-[12px] text-[#475569] mb-1.5">
-                    授权分组（可多选，该员工可查看并操作授权分组内的窗口）
+        <Modal
+          title={editingUser ? `修改员工 (${editingUser.username})` : '添加员工'}
+          width={520}
+          onClose={() => setUserModalOpen(false)}
+          onSubmit={handleSaveUser}
+          bodyClassName="space-y-3.5"
+          footer={<>
+            <button
+              type="button"
+              onClick={() => setUserModalOpen(false)}
+              className="btn btn-pearl"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              className="btn btn-primary"
+            >
+              确定
+            </button>
+          </>}
+        >
+          {!editingUser && (
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="登录用户名" required>
+                <input
+                  required
+                  value={uUsername}
+                  onChange={(e) => setUUsername(e.target.value)}
+                  placeholder="3~30位字母/数字"
+                  className="field w-full"
+                />
+              </Field>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-fine text-ink-80">
+                    登录密码 <span className="text-danger">*</span>
                   </label>
-                  {groups.length === 0 ? (
-                    <div className="text-[12px] text-[#94a3b8] p-2.5 rounded-lg bg-[#f8fafd] border border-[#edf2fa]">
-                      暂无分组可授权
-                    </div>
-                  ) : (
-                    <div className="flex flex-wrap gap-2 p-2.5 rounded-lg bg-[#f8fafd] border border-[#edf2fa] max-h-[110px] overflow-y-auto">
-                      {groups.map((g) => {
-                        const checked = uAuthGroups.includes(g.id);
-                        return (
-                          <label
-                            key={g.id}
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] cursor-pointer border transition ${
-                              checked
-                                ? 'bg-[#eff5ff] border-[#2563eb] text-[#2563eb] font-medium'
-                                : 'bg-white border-[#dce4f2] text-[#475569]'
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() =>
-                                setUAuthGroups((prev) =>
-                                  checked ? prev.filter((id) => id !== g.id) : [...prev, g.id]
-                                )
-                              }
-                              className="accent-[#2563eb]"
-                            />
-                            <span>{g.groupName}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setUPassword('Fb' + Math.floor(100000 + Math.random() * 899999))}
+                    className="link"
+                  >
+                    <Wand2 className="w-3 h-3" />
+                    一键生成
+                  </button>
                 </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[12px] text-[#475569] mb-1">手机号（选填）</label>
-                  <input
-                    value={uTel}
-                    onChange={(e) => setUTel(e.target.value)}
-                    placeholder="选填"
-                    className="w-full h-9 px-3 rounded-lg border border-[#d6dfee]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[12px] text-[#475569] mb-1">邮箱（选填）</label>
-                  <input
-                    value={uEmail}
-                    onChange={(e) => setUEmail(e.target.value)}
-                    placeholder="选填"
-                    className="w-full h-9 px-3 rounded-lg border border-[#d6dfee]"
-                  />
-                </div>
+                <input
+                  required
+                  value={uPassword}
+                  onChange={(e) => setUPassword(e.target.value)}
+                  placeholder="至少 6 位密码"
+                  className="field w-full"
+                />
               </div>
             </div>
-            <div className="px-5 py-3.5 border-t border-[#f0f4fa] flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setUserModalOpen(false)}
-                className="h-9 px-4 rounded-lg border border-[#d6dfee] text-[#475569] text-[13px]"
+          )}
+
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="姓名">
+              <input
+                value={uName}
+                onChange={(e) => setUName(e.target.value)}
+                placeholder="员工姓名"
+                className="field w-full"
+              />
+            </Field>
+            <Field label="分配角色">
+              <select
+                value={uRoleId}
+                onChange={(e) => setURoleId(e.target.value)}
+                className="field w-full"
               >
-                取消
-              </button>
-              <button
-                type="submit"
-                className="h-9 px-5 rounded-lg bg-[#2563eb] text-white text-[13px] font-medium hover:bg-[#1d4ed8]"
+                {roles.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.roleName}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="团队身份">
+              <select
+                value={uType}
+                onChange={(e) => setUType(Number(e.target.value))}
+                className="field w-full"
               >
-                确定
-              </button>
-            </div>
-          </form>
-        </div>
+                {currentUser.userType <= 2 && <option value={2}>管理员（可管理全部员工与窗口）</option>}
+                {currentUser.userType <= 2 && <option value={3}>经理（管理名下成员与窗口）</option>}
+                <option value={4}>成员（仅本人及授权分组窗口）</option>
+              </select>
+            </Field>
+            {uType === 4 && (
+              <Field label="所属经理">
+                <select
+                  value={uManagerId}
+                  onChange={(e) => setUManagerId(e.target.value)}
+                  className="field w-full"
+                >
+                  <option value="">直属主账号</option>
+                  {managers.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.username} ({m.name || USER_TYPE_LABELS[m.userType]?.label})
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
+          </div>
+
+          {uType >= 3 && (
+            <Field label="授权分组（可多选，该员工可查看并操作授权分组内的窗口）">
+              {groups.length === 0 ? (
+                <div className="text-fine text-ink-60 p-2.5 rounded-sm bg-pearl border border-divider">
+                  暂无分组可授权
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-2 p-2.5 rounded-sm bg-pearl border border-divider max-h-[110px] overflow-y-auto">
+                  {groups.map((g) => {
+                    const checked = uAuthGroups.includes(g.id);
+                    return (
+                      <label
+                        key={g.id}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm text-fine cursor-pointer border transition ${checked
+                            ? 'bg-parchment border-primary text-primary font-semibold'
+                            : 'bg-white border-hairline text-ink-80'
+                          }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setUAuthGroups((prev) =>
+                              checked ? prev.filter((id) => id !== g.id) : [...prev, g.id]
+                            )
+                          }
+                        />
+                        <span>{g.groupName}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </Field>
+          )}
+
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="手机号（选填）">
+              <input
+                value={uTel}
+                onChange={(e) => setUTel(e.target.value)}
+                placeholder="选填"
+                className="field w-full"
+              />
+            </Field>
+            <Field label="邮箱（选填）">
+              <input
+                value={uEmail}
+                onChange={(e) => setUEmail(e.target.value)}
+                placeholder="选填"
+                className="field w-full"
+              />
+            </Field>
+          </div>
+        </Modal>
       )}
 
       {/* Reset Password Modal */}
       {resetTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35">
-          <form onSubmit={handleResetPwd} className="w-[380px] rounded-[14px] bg-white shadow-2xl border border-[#e5ebf5] overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#f0f4fa]">
-              <span className="font-semibold text-[14.5px]">重置密码（{resetTarget.username}）</span>
-              <button type="button" onClick={() => setResetTarget(null)} className="text-[#64748b]">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-5">
-              <label className="block text-[12px] text-[#475569] mb-1.5">新登录密码（至少 6 位）</label>
-              <input
-                required
-                minLength={6}
-                value={resetPwd}
-                onChange={(e) => setResetPwd(e.target.value)}
-                placeholder="请输入新密码"
-                className="w-full h-9 px-3 rounded-lg border border-[#d6dfee]"
-              />
-            </div>
-            <div className="px-5 py-3 border-t border-[#f0f4fa] flex justify-end gap-2">
-              <button type="button" onClick={() => setResetTarget(null)} className="h-8 px-4 rounded-lg border border-[#d6dfee] text-[12.5px]">
-                取消
-              </button>
-              <button type="submit" className="h-8 px-4 rounded-lg bg-[#2563eb] text-white text-[12.5px] font-medium">
-                确认重置
-              </button>
-            </div>
-          </form>
-        </div>
+        <Modal
+          title={`重置密码（${resetTarget.username}）`}
+          width={380}
+          onClose={() => setResetTarget(null)}
+          onSubmit={handleResetPwd}
+          bodyClassName=""
+          footer={<>
+            <button type="button" onClick={() => setResetTarget(null)} className="btn btn-pearl">
+              取消
+            </button>
+            <button type="submit" className="btn btn-primary">
+              确认重置
+            </button>
+          </>}
+        >
+          <Field label="新登录密码（至少 6 位）">
+            <input
+              required
+              minLength={6}
+              value={resetPwd}
+              onChange={(e) => setResetPwd(e.target.value)}
+              placeholder="请输入新密码"
+              className="field w-full"
+            />
+          </Field>
+        </Modal>
       )}
 
       {/* Add / Edit Role Modal (with full 18-permission RBAC tree) */}
       {roleModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35">
-          <form
-            onSubmit={handleSaveRole}
-            className="w-[560px] max-w-[94vw] rounded-[14px] bg-white shadow-2xl border border-[#e5ebf5] overflow-hidden"
-          >
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#f0f4fa]">
-              <span className="font-semibold text-[15px]">
-                {editingRole ? `编辑角色 (${editingRole.roleName})` : '添加角色'}
-              </span>
-              <button type="button" onClick={() => setRoleModalOpen(false)} className="text-[#64748b]">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-5 space-y-4 text-[13px] max-h-[70vh] overflow-y-auto">
-              <div className="flex items-end justify-between gap-3">
-                <div className="flex-1">
-                  <label className="block text-[12px] text-[#475569] mb-1">
-                    角色名称 <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    required
-                    maxLength={20}
-                    value={rName}
-                    onChange={(e) => setRName(e.target.value)}
-                    placeholder="如：高级运营 / 只读审核员"
-                    className="w-full h-9 px-3 rounded-lg border border-[#d6dfee]"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setRPerms(rPerms.length === ALL_PERM_CODES.length ? [] : [...ALL_PERM_CODES])
-                  }
-                  className="h-9 px-3 rounded-lg border border-[#d6dfee] text-[12px] text-[#2563eb] hover:bg-[#eff5ff]"
-                >
-                  {rPerms.length === ALL_PERM_CODES.length ? '全部取消' : '全选权限'}
-                </button>
-              </div>
+        <Modal
+          title={editingRole ? `编辑角色 (${editingRole.roleName})` : '添加角色'}
+          width={560}
+          onClose={() => setRoleModalOpen(false)}
+          onSubmit={handleSaveRole}
+          bodyClassName="space-y-4"
+          footer={<>
+            <button
+              type="button"
+              onClick={() => setRoleModalOpen(false)}
+              className="btn btn-pearl"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              className="btn btn-primary"
+            >
+              保存角色
+            </button>
+          </>}
+        >
+          <div className="flex items-end justify-between gap-3">
+            <Field label="角色名称" required className="flex-1">
+              <input
+                required
+                maxLength={20}
+                value={rName}
+                onChange={(e) => setRName(e.target.value)}
+                placeholder="如：高级运营 / 只读审核员"
+                className="field w-full"
+              />
+            </Field>
+            <button
+              type="button"
+              onClick={() =>
+                setRPerms(rPerms.length === ALL_PERM_CODES.length ? [] : [...ALL_PERM_CODES])
+              }
+              className="btn btn-pearl"
+            >
+              {rPerms.length === ALL_PERM_CODES.length ? '全部取消' : '全选权限'}
+            </button>
+          </div>
 
-              <div className="space-y-3">
-                {PERMISSION_TREE.map((grp) => (
-                  <div key={grp.group} className="rounded-xl border border-[#edf2fa] bg-[#fbfdff] p-3.5">
-                    <div className="text-[12.5px] font-semibold text-[#334155] mb-2">{grp.group}</div>
-                    <div className="grid grid-cols-2 gap-2">
-                      {grp.items.map((item) => {
-                        const checked = rPerms.includes(item.code);
-                        return (
-                          <label
-                            key={item.code}
-                            className="inline-flex items-center gap-2 text-[12.5px] text-[#475569] cursor-pointer"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() =>
-                                setRPerms((prev) =>
-                                  checked ? prev.filter((c) => c !== item.code) : [...prev, item.code]
-                                )
-                              }
-                              className="rounded accent-[#2563eb]"
-                            />
-                            <span>{item.label}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
+          <div className="space-y-3">
+            {PERMISSION_TREE.map((grp) => (
+              <div key={grp.group} className="rounded-lg border border-divider bg-pearl p-3.5">
+                <div className="text-caption font-semibold text-ink mb-2">{grp.group}</div>
+                <div className="grid grid-cols-2 gap-2">
+                  {grp.items.map((item) => {
+                    const checked = rPerms.includes(item.code);
+                    return (
+                      <label
+                        key={item.code}
+                        className="inline-flex items-center gap-2 text-caption text-ink-80 cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setRPerms((prev) =>
+                              checked ? prev.filter((c) => c !== item.code) : [...prev, item.code]
+                            )
+                          }
+                        />
+                        <span>{item.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-            <div className="px-5 py-3.5 border-t border-[#f0f4fa] flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setRoleModalOpen(false)}
-                className="h-9 px-4 rounded-lg border border-[#d6dfee] text-[#475569] text-[13px]"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                className="h-9 px-5 rounded-lg bg-[#2563eb] text-white text-[13px] font-medium hover:bg-[#1d4ed8]"
-              >
-                保存角色
-              </button>
-            </div>
-          </form>
-        </div>
+            ))}
+          </div>
+        </Modal>
       )}
     </div>
   );

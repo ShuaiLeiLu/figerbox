@@ -1,0 +1,266 @@
+import React, { useEffect, useState } from 'react';
+import { api } from '../../api';
+import type { BrowserProfile, Group, ProfileShareItem, ProxyItem, UserAccount } from '../../types';
+import { Field, Modal } from '../ui';
+
+type Notify = (msg: string, type?: 'success' | 'error' | 'info') => void;
+
+const actions = (onClose: () => void, text: string) => (
+  <>
+    <button type="button" onClick={onClose} className="btn btn-pearl">
+      取消
+    </button>
+    <button type="submit" className="btn btn-primary">
+      {text}
+    </button>
+  </>
+);
+
+interface BatchGroupDialogProps {
+  ids: string[];
+  groups: Group[];
+  onClose: () => void;
+  onDone: () => void;
+  onNotify: Notify;
+}
+
+export const BatchGroupDialog: React.FC<BatchGroupDialogProps> = ({ ids, groups, onClose, onDone, onNotify }) => {
+  const [groupId, setGroupId] = useState(groups[0]?.id || '');
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api.batchUpdateGroup(ids, groupId);
+      onClose();
+      onDone();
+      onNotify('分组已批量更新', 'success');
+    } catch (err: unknown) {
+      onNotify(String((err as Error).message || err), 'error');
+    }
+  };
+  return (
+    <Modal title={`修改 ${ids.length} 个窗口的分组`} width={400} onClose={onClose} onSubmit={submit} footer={actions(onClose, '确定')}>
+      <Field label="移到分组">
+        <select value={groupId} onChange={(e) => setGroupId(e.target.value)} className="field w-full">
+          <option value="">移出分组（默认无分组）</option>
+          {groups.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.groupName}
+            </option>
+          ))}
+        </select>
+      </Field>
+    </Modal>
+  );
+};
+
+interface BatchProxyDialogProps {
+  ids: string[];
+  proxies: ProxyItem[];
+  onClose: () => void;
+  onDone: () => void;
+  onNotify: Notify;
+}
+
+export const BatchProxyDialog: React.FC<BatchProxyDialogProps> = ({ ids, proxies, onClose, onDone, onNotify }) => {
+  const [proxyId, setProxyId] = useState(proxies[0]?.id || '');
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      if (!proxyId) {
+        await api.batchUpdateProxy({ ids, proxyMethod: 2, proxyType: 'noproxy' });
+      } else {
+        await api.batchUpdateProxy({ ids, proxyMethod: 3, proxyId, proxyType: 'socks5' });
+      }
+      onClose();
+      onDone();
+      onNotify('代理配置已批量更新', 'success');
+    } catch (err: unknown) {
+      onNotify(String((err as Error).message || err), 'error');
+    }
+  };
+  return (
+    <Modal title={`修改 ${ids.length} 个窗口的代理`} width={440} onClose={onClose} onSubmit={submit} footer={actions(onClose, '确定')}>
+      <Field label="使用代理">
+        <select value={proxyId} onChange={(e) => setProxyId(e.target.value)} className="field w-full">
+          <option value="">改为直连（不使用代理）</option>
+          {proxies.map((p) => (
+            <option key={p.id} value={p.id}>
+              [{p.proxyType.toUpperCase()}] {p.host}:{p.port}
+              {p.countryName ? ` - ${p.countryName}` : ''}
+            </option>
+          ))}
+        </select>
+      </Field>
+    </Modal>
+  );
+};
+
+interface ShareDialogProps {
+  target: BrowserProfile;
+  currentUser: UserAccount;
+  teamUsers: UserAccount[];
+  onClose: () => void;
+  onNotify: Notify;
+}
+
+export const ShareDialog: React.FC<ShareDialogProps> = ({ target, currentUser, teamUsers, onClose, onNotify }) => {
+  const [list, setList] = useState<ProfileShareItem[]>([]);
+  const [username, setUsername] = useState('');
+  const [remark, setRemark] = useState('');
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .listBrowserShares(target.id)
+      .catch(() => [] as ProfileShareItem[])
+      .then((res) => alive && setList(res || []));
+    return () => {
+      alive = false;
+    };
+  }, [target.id]);
+
+  return (
+    <Modal
+      title={`分享窗口 #${target.seq} ${target.name}`}
+      description="分享给同团队成员共同使用。选择成员后点「添加」。"
+      width={460}
+      onClose={onClose}
+      footer={
+        <button type="button" onClick={onClose} className="btn btn-pearl">
+          完成
+        </button>
+      }
+    >
+      <div className="flex items-center gap-2">
+        <select
+          value={username}
+          onChange={(e) => setUsername(e.target.value)}
+          className="field flex-1"
+        >
+          <option value="">请选择要分享的团队成员</option>
+          {teamUsers
+            .filter((u) => u.id !== currentUser.id)
+            .map((u) => (
+              <option key={u.id} value={u.username}>
+                {u.username} {u.name ? `(${u.name})` : ''}
+              </option>
+            ))}
+        </select>
+        <button
+          onClick={async () => {
+            if (!username) return onNotify('请选择团队成员', 'error');
+            try {
+              await api.shareBrowser(target.id, username, remark);
+              const updated = await api.listBrowserShares(target.id);
+              setList(updated || []);
+              setUsername('');
+              setRemark('');
+              onNotify('窗口分享成功', 'success');
+            } catch (e: unknown) {
+              onNotify(String((e as Error).message || e), 'error');
+            }
+          }}
+          className="btn btn-primary"
+        >
+          添加
+        </button>
+      </div>
+      <input
+        value={remark}
+        onChange={(e) => setRemark(e.target.value)}
+        placeholder="分享备注（选填）"
+        className="field w-full"
+      />
+
+      <div className="border-t border-divider pt-3">
+        <div className="text-fine font-semibold text-ink-80 mb-2">已分享成员（{list.length}）</div>
+        {list.length === 0 ? (
+          <div className="text-fine text-ink-60 py-3 text-center">暂未分享给任何成员</div>
+        ) : (
+          <div className="space-y-1.5 max-h-[150px] overflow-y-auto">
+            {list.map((s) => (
+              <div
+                key={s.id}
+                className="flex items-center justify-between px-3 py-1.5 rounded-sm bg-pearl border border-divider"
+              >
+                <div>
+                  <span className="font-semibold text-ink">{s.sharedWithUsername}</span>
+                  {s.sharedWithName && <span className="ml-1.5 text-fine text-ink-60">({s.sharedWithName})</span>}
+                  {s.remark && <span className="ml-2 text-fine text-ink-60">{s.remark}</span>}
+                </div>
+                <button
+                  onClick={async () => {
+                    await api.removeBrowserShare(s.id);
+                    setList((prev) => prev.filter((x) => x.id !== s.id));
+                    onNotify('已取消分享', 'info');
+                  }}
+                  className="link-danger"
+                >
+                  移除
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+    </Modal>
+  );
+};
+
+interface TransferDialogProps {
+  target: BrowserProfile;
+  teamUsers: UserAccount[];
+  groups: Group[];
+  onClose: () => void;
+  onDone: () => void;
+  onNotify: Notify;
+}
+
+export const TransferDialog: React.FC<TransferDialogProps> = ({ target, teamUsers, groups, onClose, onDone, onNotify }) => {
+  const [username, setUsername] = useState('');
+  const [groupId, setGroupId] = useState('');
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!username) return onNotify('请选择目标成员', 'error');
+    try {
+      await api.transferBrowsers([target.id], username, groupId);
+      onClose();
+      onDone();
+      onNotify('窗口转移成功', 'success');
+    } catch (err: unknown) {
+      onNotify(String((err as Error).message || err), 'error');
+    }
+  };
+  return (
+    <Modal
+      title={`转移窗口 #${target.seq} ${target.name}`}
+      description="转移后，窗口归属权将完全交给目标员工，请谨慎操作。"
+      width={440}
+      onClose={onClose}
+      onSubmit={submit}
+      footer={actions(onClose, '确认转移')}
+    >
+      <Field label="转移给用户">
+        <select value={username} onChange={(e) => setUsername(e.target.value)} className="field w-full">
+          <option value="">请选择目标成员</option>
+          {teamUsers.map((u) => (
+            <option key={u.id} value={u.username}>
+              {u.username} {u.name ? `(${u.name})` : ''}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field label="目标分组（选填）">
+        <select value={groupId} onChange={(e) => setGroupId(e.target.value)} className="field w-full">
+          <option value="">保持原分组不变</option>
+          {groups.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.groupName}
+            </option>
+          ))}
+        </select>
+      </Field>
+    </Modal>
+  );
+};

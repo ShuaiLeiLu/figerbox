@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { AlertCircle, CheckCircle2 } from 'lucide-react';
 import {
   api,
   getAuthToken,
@@ -8,6 +9,7 @@ import {
   setOnUnauthorized,
 } from './api';
 import type { Group, KernelStatus, NavTab, ProxyItem, UserAccount } from './types';
+import { DialogHost } from './components/ui';
 import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
 import { KernelModal } from './components/KernelModal';
@@ -108,7 +110,7 @@ export const App: React.FC = () => {
             notify(data.msg, 'error');
           }
         }
-      } catch {}
+      } catch { }
     });
     es.addEventListener('browser-opened', (ev) => {
       try {
@@ -118,7 +120,7 @@ export const App: React.FC = () => {
           delete copy[data.id];
           return copy;
         });
-      } catch {}
+      } catch { }
       setRefreshToken((n) => n + 1);
       loadMeta();
     });
@@ -130,7 +132,7 @@ export const App: React.FC = () => {
           delete copy[data.id];
           return copy;
         });
-      } catch {}
+      } catch { }
       setRefreshToken((n) => n + 1);
       loadMeta();
     });
@@ -150,7 +152,7 @@ export const App: React.FC = () => {
   };
 
   const handleLogout = async () => {
-    await api.logout().catch(() => {});
+    await api.logout().catch(() => { });
     await setAuthToken('');
     setUser(null);
     setActiveTab('browsers');
@@ -158,7 +160,7 @@ export const App: React.FC = () => {
 
   if (booting) {
     return (
-      <div className="w-full h-full flex items-center justify-center app-shell-bg text-[#475569] text-[13px]">
+      <div className="w-full h-full flex items-center justify-center bg-parchment text-ink-60 text-caption">
         正在初始化智纹浏览器...
       </div>
     );
@@ -177,7 +179,7 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="w-full h-full flex flex-col app-shell-bg overflow-hidden">
+    <div className="w-full h-full flex flex-col bg-parchment overflow-hidden">
       <TopBar
         user={user}
         kernel={kernel}
@@ -190,7 +192,7 @@ export const App: React.FC = () => {
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <Sidebar activeTab={activeTab} onSelectTab={setActiveTab} user={user} />
 
-        <main className="flex-1 min-w-0 pr-3 pb-3 pt-0.5 overflow-hidden">
+        <main className="flex-1 min-w-0 overflow-hidden">
           {activeTab === 'dashboard' && (
             <DashboardPage currentUser={user} onNavigate={setActiveTab} />
           )}
@@ -270,6 +272,8 @@ export const App: React.FC = () => {
         </main>
       </div>
 
+      <DialogHost />
+
       <KernelModal
         open={kernelModalOpen}
         kernel={kernel}
@@ -279,19 +283,16 @@ export const App: React.FC = () => {
       />
 
       {/* Toast stack */}
-      <div className="fixed top-14 right-4 z-[60] space-y-2 pointer-events-none">
+      <div className="fixed top-14 right-5 z-[60] flex flex-col items-end gap-2 pointer-events-none">
         {toasts.map((t) => (
           <div
             key={t.id}
-            className={`px-3.5 py-2 rounded-lg shadow-lg text-[12.5px] border pointer-events-auto ${
-              t.type === 'success'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                : t.type === 'error'
-                ? 'bg-red-50 border-red-200 text-red-700'
-                : 'bg-white border-[#dce4f2] text-[#334155]'
-            }`}
+            role={t.type === 'error' ? 'alert' : 'status'}
+            className="flex items-start gap-2.5 max-w-[360px] px-4 py-2.5 rounded-lg bg-tile-1 text-white text-caption pointer-events-auto"
           >
-            {t.msg}
+            {t.type === 'success' && <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0 text-success-dark" />}
+            {t.type === 'error' && <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-warning-dark" />}
+            <span>{t.msg}</span>
           </div>
         ))}
       </div>

@@ -1,16 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import {
-  Play,
-  Square,
-  Pause,
-  RefreshCw,
-  Crown,
-  LayoutGrid,
-  Type,
-  Globe,
-  Settings,
-  Layers,
-} from 'lucide-react';
+import { Crown, Layers, Pause, Play, Square } from 'lucide-react';
+import { PageHeader, RefreshButton, Segment, SettingRow, Switch, TableEmpty } from '../components/ui';
 import { api } from '../api';
 
 interface OpenedWin {
@@ -157,87 +147,70 @@ export const SynchronizerPage: React.FC<SynchronizerPageProps> = ({ onNotify }) 
   };
 
   return (
-    <div className="h-full flex flex-col bg-white rounded-[14px] border border-white shadow-[0_2px_18px_rgba(30,64,175,0.06)] overflow-hidden">
-      {/* Header */}
-      <div className="px-5 pt-4 pb-3 border-b border-[#f0f4fa] flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-4">
-          <div className="flex items-center gap-2">
-            <Layers className="w-4 h-4 text-[#2563eb]" />
-            <h2 className="text-[15px] font-semibold text-[#1e293b]">窗口同步器（1 控多群控）</h2>
-          </div>
-          <div className="inline-flex rounded-[9px] bg-[#f1f5fb] p-1 text-[12.5px]">
-            {[
-              { id: 'windows', label: '选择同步窗口' },
-              { id: 'actions', label: '同步操作' },
-              { id: 'settings', label: '同步设置' },
-            ].map((t) => (
-              <button
-                key={t.id}
-                onClick={() => setSubTab(t.id as 'windows' | 'actions' | 'settings')}
-                className={`px-3 py-1 rounded-[7px] transition ${
-                  subTab === t.id
-                    ? 'bg-white text-[#2563eb] font-semibold shadow-xs'
-                    : 'text-[#64748b] hover:text-[#334155]'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {!syncActive ? (
-            <button
-              onClick={handleStartSync}
-              className="inline-flex items-center gap-1.5 h-[34px] px-4 rounded-[8px] bg-gradient-to-b from-[#3378ff] to-[#1e5ef3] text-white text-[13px] font-medium hover:from-[#2b6ff5] hover:to-[#1852dc] shadow-[0_2px_8px_rgba(37,99,235,0.22)] transition"
-            >
-              <Play className="w-3.5 h-3.5" />
-              <span>开始同步</span>
-            </button>
-          ) : (
-            <>
-              <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[12px] font-medium">
-                {syncPaused ? '已暂停' : `${selectedIds.length} 个窗口同步中...`}
-              </span>
-              <button
-                onClick={handleTogglePause}
-                className="inline-flex items-center gap-1 h-[32px] px-3 rounded-[8px] border border-[#dce4f2] text-[#334155] text-[12.5px] hover:border-[#2563eb]"
-              >
-                <Pause className="w-3.5 h-3.5" />
-                <span>{syncPaused ? '继续' : '暂停'}</span>
-              </button>
-              <button
-                onClick={handleStopSync}
-                className="inline-flex items-center gap-1 h-[32px] px-3 rounded-[8px] bg-red-600 text-white text-[12.5px] hover:bg-red-700"
-              >
-                <Square className="w-3.5 h-3.5" />
-                <span>停止同步</span>
-              </button>
-            </>
-          )}
+    <div className="page">
+      <PageHeader
+        title="窗口同步器"
+        tabs={
+          <Segment
+            value={subTab}
+            onChange={setSubTab}
+            options={[
+              ['windows', '选择窗口'],
+              ['actions', '同步操作'],
+              ['settings', '同步设置'],
+            ]}
+          />
+        }
+      >
+        <RefreshButton onClick={loadOpened} />
+        {!syncActive ? (
           <button
-            onClick={loadOpened}
-            title="刷新已打开窗口"
-            className="w-8 h-8 flex items-center justify-center rounded-[8px] border border-[#dce4f2] text-[#64748b] hover:text-[#2563eb]"
+            onClick={handleStartSync}
+            className="btn btn-primary"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <Play className="w-3.5 h-3.5" />
+            <span>开始同步</span>
           </button>
-        </div>
-      </div>
+        ) : (
+          <>
+            <span className="tag tag-success">
+              {syncPaused ? '已暂停' : `${selectedIds.length} 个窗口同步中...`}
+            </span>
+            <button
+              onClick={handleTogglePause}
+              className="btn btn-pearl"
+            >
+              <Pause className="w-3.5 h-3.5" />
+              <span>{syncPaused ? '继续' : '暂停'}</span>
+            </button>
+            <button
+              onClick={handleStopSync}
+              className="btn btn-danger-solid"
+            >
+              <Square className="w-3.5 h-3.5" />
+              <span>停止同步</span>
+            </button>
+          </>
+        )}
+      </PageHeader>
 
       {/* Tab 1: Select Sync Windows */}
       {subTab === 'windows' && (
-        <div className="flex-1 overflow-auto p-5 space-y-3">
-          <div className="rounded-lg bg-[#f8faff] border border-[#dce7fb] px-4 py-2.5 text-[12px] text-[#475569]">
-            在下方已打开窗口列表中勾选 ≥ 2 个窗口并指定一个「主控」窗口，点击右上角「开始同步」即可将主控窗口的点击、滚轮与输入实时同步到所有被控窗口。
+        <div className="flex-1 flex flex-col min-h-0">
+          <div className="toolbar">
+            <p className="text-caption text-ink-60">
+              勾选至少 2 个窗口，指定其中一个为「主控」，再点「开始同步」。主控窗口的点击、滚轮和输入会实时同步到其他窗口。
+            </p>
+            {selectedIds.length > 0 && (
+              <span className="text-caption font-semibold text-ink whitespace-nowrap">已选 {selectedIds.length} 个</span>
+            )}
           </div>
 
-          <div className="rounded-[10px] border border-[#e6edf8] overflow-hidden">
-            <table className="w-full text-left border-collapse text-[12.5px]">
-              <thead className="bg-[#f7f9fc] text-[#64748b] text-[12px] border-b border-[#eff3f9]">
+          <div className="flex-1 overflow-auto">
+            <table className="data-table">
+              <thead>
                 <tr>
-                  <th className="w-10 py-2.5 pl-4">
+                  <th className="w-10">
                     <input
                       type="checkbox"
                       disabled={syncActive}
@@ -245,29 +218,29 @@ export const SynchronizerPage: React.FC<SynchronizerPageProps> = ({ onNotify }) 
                       onChange={() =>
                         setSelectedIds(selectedIds.length === opened.length ? [] : opened.map((x) => x.id))
                       }
-                      className="accent-[#2563eb]"
                     />
                   </th>
-                  <th className="w-20 py-2.5 px-2 font-medium">序号</th>
-                  <th className="py-2.5 px-2 font-medium">窗口名称</th>
-                  <th className="w-28 py-2.5 px-2 font-medium">角色</th>
-                  <th className="w-32 py-2.5 pr-4 text-right font-medium">操作</th>
+                  <th className="w-20">序号</th>
+                  <th>窗口名称</th>
+                  <th className="w-28">角色</th>
+                  <th className="w-32">操作</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#f1f5f9]">
+              <tbody>
                 {opened.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="py-16 text-center text-[#94a3b8]">
-                      当前没有已打开的浏览器窗口，请先在「浏览器窗口」页面打开至少 2 个窗口
-                    </td>
-                  </tr>
+                  <TableEmpty
+                    colSpan={5}
+                    icon={Layers}
+                    title="还没有打开的窗口"
+                    description="先到「浏览器窗口」页面打开至少 2 个窗口，再回来同步。"
+                  />
                 ) : (
                   opened.map((w) => {
                     const checked = selectedIds.includes(w.id);
                     const isMaster = masterId === w.id;
                     return (
-                      <tr key={w.id} className="hover:bg-[#f8fbff]">
-                        <td className="py-2.5 pl-4">
+                      <tr key={w.id} className={checked ? 'is-selected' : undefined}>
+                        <td>
                           <input
                             type="checkbox"
                             disabled={syncActive}
@@ -277,25 +250,24 @@ export const SynchronizerPage: React.FC<SynchronizerPageProps> = ({ onNotify }) 
                                 checked ? prev.filter((x) => x !== w.id) : [...prev, w.id]
                               )
                             }
-                            className="accent-[#2563eb]"
                           />
                         </td>
-                        <td className="py-2.5 px-2 font-mono text-[#475569]">#{w.seq}</td>
-                        <td className="py-2.5 px-2 font-medium text-[#1e293b]">{w.name}</td>
-                        <td className="py-2.5 px-2">
+                        <td className="tnum text-ink-80">#{w.seq}</td>
+                        <td className="font-semibold text-ink">{w.name}</td>
+                        <td>
                           {isMaster ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-[11px] font-medium">
+                            <span className="tag bg-ink text-white">
                               <Crown className="w-3 h-3" /> 主控
                             </span>
                           ) : checked ? (
-                            <span className="px-2 py-0.5 rounded-full bg-[#eff5ff] text-[#2563eb] text-[11px]">
+                            <span className="tag">
                               被控
                             </span>
                           ) : (
-                            <span className="text-[#94a3b8] text-[11.5px]">未勾选</span>
+                            <span className="text-ink-60 text-fine">未勾选</span>
                           )}
                         </td>
-                        <td className="py-2.5 pr-4 text-right">
+                        <td>
                           {!isMaster && (
                             <button
                               disabled={syncActive}
@@ -303,7 +275,7 @@ export const SynchronizerPage: React.FC<SynchronizerPageProps> = ({ onNotify }) 
                                 setMasterId(w.id);
                                 if (!checked) setSelectedIds((prev) => [...prev, w.id]);
                               }}
-                              className="text-[#2563eb] hover:underline disabled:opacity-40"
+                              className="link"
                             >
                               设为主控
                             </button>
@@ -321,11 +293,11 @@ export const SynchronizerPage: React.FC<SynchronizerPageProps> = ({ onNotify }) 
 
       {/* Tab 2: Sync Operations (Window Arrange + Text Management + Tab Sync) */}
       {subTab === 'actions' && (
-        <div className="flex-1 overflow-auto p-5 grid grid-cols-1 lg:grid-cols-2 gap-4 text-[13px]">
+        <div className="flex-1 overflow-auto p-6 bg-parchment grid grid-cols-1 lg:grid-cols-2 gap-5 content-start text-caption">
           {/* Window Layout */}
-          <section className="rounded-[12px] border border-[#e6edf8] p-4 space-y-3">
-            <h3 className="font-semibold text-[#1e293b] flex items-center gap-1.5">
-              <LayoutGrid className="w-4 h-4 text-[#2563eb]" /> 窗口排列与控制
+          <section className="card space-y-4">
+            <h3 className="text-body font-semibold text-ink">
+              窗口排列与控制
             </h3>
             <div className="flex flex-wrap gap-2">
               <button
@@ -333,13 +305,13 @@ export const SynchronizerPage: React.FC<SynchronizerPageProps> = ({ onNotify }) 
                   const res = await api.arrangeFlexable([], 'asc');
                   onNotify(`已自适应排列 ${res.arranged} 个窗口`, 'success');
                 }}
-                className="h-[32px] px-3 rounded-[8px] bg-[#eff5ff] text-[#2563eb] text-[12px] font-medium hover:bg-[#e0ecff]"
+                className="btn btn-pearl"
               >
                 一键自适应排列
               </button>
               <button
                 onClick={() => handleTabsAction('activate_all')}
-                className="h-[32px] px-3 rounded-[8px] border border-[#dce4f2] text-[#334155] text-[12px] hover:border-[#2563eb]"
+                className="btn btn-pearl"
               >
                 全部激活置顶
               </button>
@@ -347,26 +319,26 @@ export const SynchronizerPage: React.FC<SynchronizerPageProps> = ({ onNotify }) 
           </section>
 
           {/* Tab Sync & Bulk Open URLs */}
-          <section className="rounded-[12px] border border-[#e6edf8] p-4 space-y-3">
-            <h3 className="font-semibold text-[#1e293b] flex items-center gap-1.5">
-              <Globe className="w-4 h-4 text-[#2563eb]" /> 标签页同步管理
+          <section className="card space-y-4">
+            <h3 className="text-body font-semibold text-ink">
+              标签页同步管理
             </h3>
             <div className="flex flex-wrap gap-2">
               <button
                 onClick={() => handleTabsAction('sync_from_master')}
-                className="h-[30px] px-3 rounded-[7px] bg-[#eff5ff] text-[#2563eb] text-[12px] font-medium hover:bg-[#e0ecff]"
+                className="btn btn-pearl"
               >
                 同步主控标签页
               </button>
               <button
                 onClick={() => handleTabsAction('close_others')}
-                className="h-[30px] px-2.5 rounded-[7px] border border-[#dce4f2] text-[#475569] text-[12px] hover:border-[#2563eb]"
+                className="btn btn-pearl"
               >
                 关闭其他标签页
               </button>
               <button
                 onClick={() => handleTabsAction('close_blank')}
-                className="h-[30px] px-2.5 rounded-[7px] border border-[#dce4f2] text-[#475569] text-[12px] hover:border-[#2563eb]"
+                className="btn btn-pearl"
               >
                 关闭空白标签页
               </button>
@@ -376,21 +348,20 @@ export const SynchronizerPage: React.FC<SynchronizerPageProps> = ({ onNotify }) 
               value={urlsText}
               onChange={(e) => setUrlsText(e.target.value)}
               placeholder={'批量打开链接（每行一个网址），示例：\nhttps://google.com\nhttps://github.com'}
-              className="w-full p-2.5 rounded-[8px] border border-[#dce4f2] text-[12px] font-mono outline-none focus:border-[#2563eb]"
+              className="field w-full font-mono"
             />
             <div className="flex items-center justify-between">
-              <label className="inline-flex items-center gap-1.5 text-[12px] text-[#475569] cursor-pointer">
+              <label className="inline-flex items-center gap-1.5 text-fine text-ink-80 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={openFirstCurrent}
                   onChange={(e) => setOpenFirstCurrent(e.target.checked)}
-                  className="accent-[#2563eb]"
                 />
                 <span>当前标签页打开首行</span>
               </label>
               <button
                 onClick={() => handleTabsAction('open_urls')}
-                className="h-[32px] px-3.5 rounded-[8px] bg-[#2563eb] text-white text-[12px] font-medium hover:bg-[#1d4ed8]"
+                className="btn btn-ghost"
               >
                 批量打开链接
               </button>
@@ -398,35 +369,29 @@ export const SynchronizerPage: React.FC<SynchronizerPageProps> = ({ onNotify }) 
           </section>
 
           {/* Text Management (Unified / Diff) */}
-          <section className="lg:col-span-2 rounded-[12px] border border-[#e6edf8] p-4 space-y-3">
+          <section className="lg:col-span-2 card space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="font-semibold text-[#1e293b] flex items-center gap-1.5">
-                <Type className="w-4 h-4 text-[#2563eb]" /> 文本管理（同步输入）
+              <h3 className="text-body font-semibold text-ink">
+                文本管理（同步输入）
               </h3>
-              <div className="flex items-center gap-3 text-[12px]">
-                <label className="inline-flex items-center gap-1.5 cursor-pointer text-[#475569]">
+              <div className="flex items-center gap-3 text-fine">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-ink-80">
                   <input
                     type="checkbox"
                     checked={clearBefore}
                     onChange={(e) => setClearBefore(e.target.checked)}
-                    className="accent-[#2563eb]"
                   />
                   <span>输入前清空原内容</span>
                 </label>
-                <div className="inline-flex rounded-[7px] bg-[#f1f5fb] p-0.5">
-                  <button
-                    onClick={() => setTextMode('unified')}
-                    className={`px-2.5 py-1 rounded-[5px] ${textMode === 'unified' ? 'bg-white text-[#2563eb] font-medium' : 'text-[#64748b]'}`}
-                  >
-                    相同文本
-                  </button>
-                  <button
-                    onClick={() => setTextMode('diff')}
-                    className={`px-2.5 py-1 rounded-[5px] ${textMode === 'diff' ? 'bg-white text-[#2563eb] font-medium' : 'text-[#64748b]'}`}
-                  >
-                    差异文本（逐行分发）
-                  </button>
-                </div>
+                <Segment
+                  label="文本方式"
+                  value={textMode}
+                  onChange={setTextMode}
+                  options={[
+                    ['unified', '相同文本'],
+                    ['diff', '逐行分发'],
+                  ]}
+                />
               </div>
             </div>
             {textMode === 'unified' ? (
@@ -435,7 +400,7 @@ export const SynchronizerPage: React.FC<SynchronizerPageProps> = ({ onNotify }) 
                 value={unifiedText}
                 onChange={(e) => setUnifiedText(e.target.value)}
                 placeholder="输入要同步发送到所有窗口焦点输入框的相同文本..."
-                className="w-full p-2.5 rounded-[8px] border border-[#dce4f2] text-[12.5px] outline-none focus:border-[#2563eb]"
+                className="field w-full"
               />
             ) : (
               <textarea
@@ -443,13 +408,13 @@ export const SynchronizerPage: React.FC<SynchronizerPageProps> = ({ onNotify }) 
                 value={diffText}
                 onChange={(e) => setDiffText(e.target.value)}
                 placeholder="每行一条差异文本，将按窗口顺序依次分发输入到每个窗口..."
-                className="w-full p-2.5 rounded-[8px] border border-[#dce4f2] text-[12.5px] outline-none focus:border-[#2563eb]"
+                className="field w-full"
               />
             )}
             <div className="flex justify-end">
               <button
                 onClick={handleSendText}
-                className="h-[34px] px-4 rounded-[8px] bg-[#2563eb] text-white text-[12.5px] font-medium hover:bg-[#1d4ed8]"
+                className="btn btn-ghost"
               >
                 同步输入到窗口
               </button>
@@ -460,55 +425,41 @@ export const SynchronizerPage: React.FC<SynchronizerPageProps> = ({ onNotify }) 
 
       {/* Tab 3: Sync Settings */}
       {subTab === 'settings' && (
-        <div className="flex-1 overflow-auto p-5 max-w-[600px] space-y-4 text-[13px]">
-          <div className="rounded-[12px] border border-[#e6edf8] p-4 space-y-4">
-            <h3 className="font-semibold text-[#1e293b] flex items-center gap-1.5">
-              <Settings className="w-4 h-4 text-[#2563eb]" /> 同步器防风控参数设置
-            </h3>
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="font-medium text-[#334155]">鼠标事件随机延迟区间 (ms)</div>
-                <div className="text-[11.5px] text-[#94a3b8]">被控窗口将在该区间内随机延迟执行点击，避免同步特征</div>
-              </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min={0}
-                  value={clickDelayMin}
-                  onChange={(e) => setClickDelayMin(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-20 h-[32px] px-2 rounded border border-[#dce4f2] text-right"
-                />
-                <span>~</span>
-                <input
-                  type="number"
-                  min={0}
-                  value={clickDelayMax}
-                  onChange={(e) => setClickDelayMax(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-20 h-[32px] px-2 rounded border border-[#dce4f2] text-right"
-                />
-                <span className="text-[#64748b] text-[12px]">ms</span>
-              </div>
-            </div>
-            <div className="flex items-center justify-between">
-              <div className="font-medium text-[#334155]">仿真输入速度 (ms/字)</div>
+        <div className="flex-1 overflow-auto p-6 bg-parchment">
+          <section className="card max-w-[720px]">
+            <h3 className="text-body font-semibold text-ink mb-2">防风控参数</h3>
+            <SettingRow label="鼠标事件随机延迟" desc="被控窗口会在这个区间内随机延迟执行点击，避免动作完全一致">
+              <input
+                type="number"
+                min={0}
+                value={clickDelayMin}
+                onChange={(e) => setClickDelayMin(Math.max(0, Number(e.target.value) || 0))}
+                className="field w-20 text-right"
+              />
+              <span className="text-ink-60">~</span>
+              <input
+                type="number"
+                min={0}
+                value={clickDelayMax}
+                onChange={(e) => setClickDelayMax(Math.max(0, Number(e.target.value) || 0))}
+                className="field w-20 text-right"
+              />
+              <span className="text-ink-60 text-fine">毫秒</span>
+            </SettingRow>
+            <SettingRow label="仿真输入速度">
               <input
                 type="number"
                 min={10}
                 value={typingDelayMs}
                 onChange={(e) => setTypingDelayMs(Math.max(10, Number(e.target.value) || 60))}
-                className="w-24 h-[32px] px-2 rounded border border-[#dce4f2] text-right"
+                className="field w-24 text-right"
               />
-            </div>
-            <div className="flex items-center justify-between">
-              <div className="font-medium text-[#334155]">开始同步后自动自适应排列窗口</div>
-              <input
-                type="checkbox"
-                checked={autoArrange}
-                onChange={(e) => setAutoArrange(e.target.checked)}
-                className="w-4 h-4 accent-[#2563eb]"
-              />
-            </div>
-          </div>
+              <span className="text-ink-60 text-fine">毫秒/字</span>
+            </SettingRow>
+            <SettingRow label="开始同步后自动排列窗口">
+              <Switch checked={autoArrange} onChange={setAutoArrange} label="开始同步后自动排列窗口" />
+            </SettingRow>
+          </section>
         </div>
       )}
     </div>
