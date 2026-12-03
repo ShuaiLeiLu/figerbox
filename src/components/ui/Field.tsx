@@ -16,7 +16,7 @@ export const Field: React.FC<FieldProps> = ({ label, required, hint, className, 
   const id = useId();
   const control = isControl(children) ? React.cloneElement(children, { id: children.props.id || id }) : children;
   return (
-    <div className={className}>
+    <div className={`min-w-0 ${className || ''}`}>
       <label htmlFor={isControl(children) ? children.props.id || id : undefined} className="form-label">
         {label}
         {required && <span className="text-danger"> *</span>}

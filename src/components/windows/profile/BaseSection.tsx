@@ -27,15 +27,15 @@ export const BaseSection: React.FC<BaseSectionProps> = ({ form, setForm, nameLen
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-4">
         <Field label="窗口名称">
-          <div className="relative">
+          <div className="relative min-w-0">
             <input
               maxLength={100}
               value={form.name || ''}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
               placeholder="自定义浏览器窗口名称"
-              className="field w-full pl-3 pr-12"
+              className="field w-full !pl-3 !pr-14"
             />
-            <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-fine text-ink-60">
+            <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-micro text-ink-48 tnum">
               {nameLen}/100
             </span>
           </div>
@@ -107,69 +107,69 @@ export const BaseSection: React.FC<BaseSectionProps> = ({ form, setForm, nameLen
         </Field>
       </div>
 
-      <div className="flex items-center gap-3 text-caption text-ink-80">
-        <span className="font-semibold text-ink">校验重复项</span>
-        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={checkDupByUser}
-            onChange={(e) => setCheckDupByUser(e.target.checked)}
-          />
-          <span>根据用户名校验</span>
-        </label>
+      <div className="grid grid-cols-2 gap-4 items-center">
+        <div className="flex items-center gap-3 text-caption text-ink-80 min-w-0">
+          <span className="font-semibold text-ink shrink-0">校验重复项</span>
+          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none whitespace-nowrap">
+            <input
+              type="checkbox"
+              checked={checkDupByUser}
+              onChange={(e) => setCheckDupByUser(e.target.checked)}
+            />
+            <span>根据用户名校验</span>
+          </label>
+        </div>
+
+        <div className="flex items-center gap-3 text-caption text-ink min-w-0">
+          <span className="font-semibold text-ink shrink-0">多开设置</span>
+          <label className="inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
+            <input
+              type="radio"
+              name="multiOpen"
+              checked={form.allowMultiOpen !== false}
+              onChange={() => setForm({ ...form, allowMultiOpen: true })}
+            />
+            <span>允许</span>
+          </label>
+          <label className="inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
+            <input
+              type="radio"
+              name="multiOpen"
+              checked={form.allowMultiOpen === false}
+              onChange={() => setForm({ ...form, allowMultiOpen: false })}
+            />
+            <span>不允许</span>
+          </label>
+        </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-4 items-start">
-        <Field label="2FA秘钥">
-          <div className="flex gap-1.5">
-            <input
-              value={form.faSecretKey || ''}
-              onChange={(e) => setForm({ ...form, faSecretKey: e.target.value })}
-              placeholder="请输入 Base32 秘钥"
-              className="field flex-1"
-            />
-            {form.faSecretKey?.trim() && (
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    const r = await api.generateTotp(form.faSecretKey!.trim());
-                    navigator.clipboard?.writeText(r.code);
-                    onNotify(`2FA 验证码：${r.code}（剩余 ${r.remainingSeconds}s，已复制）`, 'success');
-                  } catch (err: unknown) {
-                    onNotify(String((err as Error).message || err), 'error');
-                  }
-                }}
-                className="btn btn-pearl shrink-0"
-              >
-                获取验证码
-              </button>
-            )}
-          </div>
-        </Field>
-        <Field label="多开设置">
-          <div className="h-[36px] flex items-center gap-5 text-caption text-ink">
-            <label className="inline-flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="radio"
-                name="multiOpen"
-                checked={form.allowMultiOpen !== false}
-                onChange={() => setForm({ ...form, allowMultiOpen: true })}
-              />
-              <span>允许</span>
-            </label>
-            <label className="inline-flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="radio"
-                name="multiOpen"
-                checked={form.allowMultiOpen === false}
-                onChange={() => setForm({ ...form, allowMultiOpen: false })}
-              />
-              <span>不允许</span>
-            </label>
-          </div>
-        </Field>
-      </div>
+      <Field label="2FA秘钥">
+        <div className="flex items-center gap-2 min-w-0">
+          <input
+            value={form.faSecretKey || ''}
+            onChange={(e) => setForm({ ...form, faSecretKey: e.target.value })}
+            placeholder="请输入 Base32 秘钥或 otpauth:// 链接"
+            className="field flex-1 min-w-0 font-mono"
+          />
+          {form.faSecretKey?.trim() && (
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const r = await api.generateTotp(form.faSecretKey!.trim());
+                  navigator.clipboard?.writeText(r.code);
+                  onNotify(`2FA 验证码：${r.code}（剩余 ${r.remainingSeconds}s，已复制）`, 'success');
+                } catch (err: unknown) {
+                  onNotify(String((err as Error).message || err), 'error');
+                }
+              }}
+              className="btn btn-pearl shrink-0 whitespace-nowrap"
+            >
+              获取验证码
+            </button>
+          )}
+        </div>
+      </Field>
 
       <Field label="备注">
         <input
@@ -181,7 +181,7 @@ export const BaseSection: React.FC<BaseSectionProps> = ({ form, setForm, nameLen
       </Field>
 
       <Field label="打开指定网址">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           <textarea
             rows={3}
             value={urlDraft}
@@ -189,7 +189,7 @@ export const BaseSection: React.FC<BaseSectionProps> = ({ form, setForm, nameLen
             placeholder={
               '1.网址前请加http://或https://或chrome-extension://;\n2.输入框中支持输入多行网址，每行填写一条网址;\n3.网址输入后，请点击右侧的"+"按钮。'
             }
-            className="field flex-1 resize-none"
+            className="field flex-1 min-w-0 resize-none"
           />
           <button
             type="button"
