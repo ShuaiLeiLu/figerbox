@@ -3,9 +3,9 @@ $ProjectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $ProjectRoot
 
 Write-Host "[1/3] Checking Docker Rust backend container..." -ForegroundColor Cyan
-docker compose up -d
+docker compose up -d --build
 if ($LASTEXITCODE -ne 0) {
-    Write-Error "Failed to start Docker backend. Please ensure Docker Desktop is running."
+    Write-Error "Failed to start the Docker backend. Check Docker Desktop and the PostgreSQL connection settings."
     exit 1
 }
 
