@@ -7,8 +7,11 @@ import {
   ExternalLink,
   Loader2,
   Monitor,
-  MoreHorizontal,
+  MoreVertical,
+  Pencil,
+  Play,
   Plus,
+  Square,
   Star,
   Terminal,
 } from 'lucide-react';
@@ -30,6 +33,7 @@ interface WindowTableProps {
   onToggleAll: () => void;
   onToggleOne: (id: string) => void;
   onCreate: () => void;
+  onEdit: (item: BrowserProfile) => void;
   onOpen: (item: BrowserProfile) => void;
   onClose: (item: BrowserProfile) => void;
   onStopOpening: (item: BrowserProfile) => void;
@@ -39,29 +43,54 @@ interface WindowTableProps {
   rowMenu: (item: BrowserProfile) => MenuEntry[];
 }
 
-const shortTime = (t: string) => (!t ? '-' : t.length >= 16 ? t.slice(5, 16) : t);
+function splitDateTime(raw?: string): { date: string; time: string } {
+  if (!raw) return { date: '—', time: '' };
+  const parts = raw.trim().split(/\s+/);
+  if (parts.length >= 2) {
+    return { date: parts[0], time: parts[1].slice(0, 8) };
+  }
+  return { date: raw, time: '' };
+}
 
-const OsIcon: React.FC<{ osName?: string }> = ({ osName }) => {
+function formatLastOpen(raw?: string): string {
+  if (!raw) return '';
+  return raw.length >= 16 ? raw.slice(0, 16) : raw;
+}
+
+const OsIcon: React.FC<{ osName?: string; title?: string }> = ({ osName, title }) => {
   const s = (osName || '').toLowerCase();
   const Icon = s.includes('mac') ? Apple : s.includes('linux') ? Terminal : Monitor;
-  return <Icon className="w-4 h-4 text-ink-60" />;
+  return (
+    <span
+      title={title}
+      className="w-6 h-6 rounded-xs bg-parchment text-ink-60 inline-flex items-center justify-center shrink-0"
+    >
+      <Icon className="w-3.5 h-3.5" />
+    </span>
+  );
 };
 
 const ProxyCell: React.FC<{ item: BrowserProfile }> = ({ item }) => {
-  const direct = item.proxyType === 'noproxy' || !item.host;
-  const place = item.lastCountry
-    ? `${item.lastCountry}${item.lastCountryCode ? `(${item.lastCountryCode})` : ''}`
-    : direct
-      ? ''
-      : `${item.host}:${item.port}`;
+  const direct = item.proxyType === 'noproxy' || (!item.host && !item.lastIp);
+  const location = item.lastCountry
+    ? `${item.lastCountry}${item.lastCountryCode ? ` · ${item.lastCountryCode}` : ''}`
+    : '';
+  const primaryText = item.lastIp || (direct ? '本机网络' : `${item.host}:${item.port}`);
+
   return (
-    <>
-      <div className="flex items-center gap-2">
-        <span className="tnum text-ink">{item.lastIp || (direct ? '本机网络' : `${item.host}:${item.port}`)}</span>
-        <span className="tag uppercase">{direct ? '直连' : item.proxyType}</span>
+    <div className="space-y-1 min-w-0">
+      <div className="tnum text-caption text-ink truncate" title={primaryText}>
+        {primaryText}
       </div>
-      {place && <div className="text-fine text-ink-60 truncate max-w-[200px] mt-0.5">{place}</div>}
-    </>
+      <div className="flex items-center gap-1.5 min-w-0">
+        <span className="tag uppercase">{direct ? '直连' : item.proxyType}</span>
+        {location && (
+          <span className="text-micro text-ink-60 truncate max-w-[150px]" title={location}>
+            {location}
+          </span>
+        )}
+      </div>
+    </div>
   );
 };
 
@@ -74,31 +103,35 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
     const Icon = !active ? ArrowUpDown : sortDir === 'asc' ? ArrowUp : ArrowDown;
     return (
       <th className={className} aria-sort={active ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
-        <button type="button" onClick={() => props.onSort(col)} className="inline-flex items-center gap-1 hover:text-ink">
-          {label}
-          <Icon className={`w-3 h-3 ${active ? 'text-ink' : 'opacity-50'}`} />
+        <button
+          type="button"
+          onClick={() => props.onSort(col)}
+          className="inline-flex items-center gap-1 hover:text-ink"
+        >
+          <span>{label}</span>
+          <Icon className={`w-3 h-3 ${active ? 'text-primary' : 'opacity-45'}`} />
         </button>
       </th>
     );
   };
 
   return (
-    <div className="flex-1 overflow-auto">
-      <table className="data-table has-actions">
+    <div className="flex-1 overflow-auto bg-canvas">
+      <table className="data-table has-actions table-fixed min-w-[980px]">
         <thead>
           <tr>
-            <th className="w-10">
+            <th className="w-12 !py-3">
               <input type="checkbox" aria-label="全选本页" checked={allChecked} onChange={props.onToggleAll} />
             </th>
-            {sortHeader('seq', '序号', 'w-16')}
-            <th className="min-w-[200px]">窗口</th>
-            <th className="w-28">分组</th>
-            <th className="min-w-[170px]">代理 IP</th>
-            <th className="w-20">内核</th>
-            <th className="min-w-[110px]">备注</th>
-            {sortHeader('createdTime', '创建时间', 'w-28')}
-            {sortHeader('lastOpenTime', '最近打开', 'w-28')}
-            <th className="w-40">操作</th>
+            {sortHeader('seq', '序号', 'w-16 !py-3')}
+            <th className="w-28 !py-3">分组</th>
+            <th className="w-[240px] !py-3">名称</th>
+            <th className="w-24 !py-3">状态</th>
+            <th className="w-20 text-center !py-3">2FA</th>
+            <th className="w-[190px] !py-3">代理信息</th>
+            {sortHeader('createdTime', '创建时间', 'w-28 !py-3')}
+            <th className="w-16 text-center !py-3">常用</th>
+            {sortHeader('lastOpenTime', '操作', 'w-40 !py-3')}
           </tr>
         </thead>
         <tbody>
@@ -111,7 +144,7 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
               description={props.filtered ? '换个关键词或筛选条件试试。' : '每个窗口都有独立的指纹、Cookie 和代理。'}
               action={
                 !props.filtered && (
-                  <button onClick={props.onCreate} className="btn btn-ghost">
+                  <button onClick={props.onCreate} className="btn btn-primary">
                     <Plus className="w-4 h-4" />
                     <span>创建窗口</span>
                   </button>
@@ -123,9 +156,12 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
               const selected = selectedIds.includes(item.id);
               const openMsg = openingMessages[item.id];
               const fp = item.browserFingerPrint;
+              const created = splitDateTime(item.createdTime);
+              const lastOpen = formatLastOpen(item.lastOpenTime);
+
               return (
-                <tr key={item.id} className={selected ? 'is-selected' : undefined}>
-                  <td>
+                <tr key={item.id} className={`group ${selected ? 'is-selected' : ''}`}>
+                  <td className="!py-3.5">
                     <input
                       type="checkbox"
                       aria-label={`选择窗口 ${item.name}`}
@@ -133,111 +169,155 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
                       onChange={() => props.onToggleOne(item.id)}
                     />
                   </td>
-                  <td className="tnum text-ink-60">{item.seq}</td>
-                  <td>
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => props.onToggleFavorite(item)}
-                        title={item.isFavorite ? '取消常用' : '设为常用'}
-                        aria-label={item.isFavorite ? '取消常用' : '设为常用'}
-                        className={`shrink-0 ${item.isFavorite ? 'text-warning-dark' : 'text-chip hover:text-warning-dark'}`}
+
+                  <td className="!py-3.5 tnum text-ink-60 font-mono text-fine overflow-hidden">
+                    {item.seq}
+                  </td>
+
+                  <td className="!py-3.5 overflow-hidden">
+                    <span
+                      className={`block truncate text-caption ${
+                        item.groupName ? 'text-ink-80' : 'text-ink-48'
+                      }`}
+                      title={item.groupName || '默认分组'}
+                    >
+                      {item.groupName || '默认分组'}
+                    </span>
+                  </td>
+
+                  <td className="!py-3.5 overflow-hidden">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <OsIcon
+                        osName={fp.osName}
+                        title={`${fp.osName} · ${fp.brand || 'Chrome'} ${fp.coreVersion} · Seed ${fp.seed}`}
+                      />
+                      <span
+                        className="font-semibold text-ink truncate flex-1 min-w-0"
+                        title={item.remark ? `${item.name}\n备注：${item.remark}` : item.name}
                       >
-                        <Star className={`w-4 h-4 ${item.isFavorite ? 'fill-warning-dark' : ''}`} />
-                      </button>
-                      <span className="font-semibold text-ink truncate max-w-[180px]" title={item.name}>
                         {item.name}
                       </span>
-                      {item.status === 1 && (
-                        <span className="tag tag-success">
-                          <span className="w-1.5 h-1.5 rounded-full bg-success-dark" />
-                          运行中
-                        </span>
-                      )}
-                      {item.isShared && <span className="tag">分享</span>}
-                      {item.faSecretKey && (
-                        <button
-                          onClick={() => props.onCopyTotp(item)}
-                          title="复制当前 2FA 验证码"
-                          className="px-1.5 py-0.5 rounded-xs bg-primary-soft text-primary text-micro font-semibold hover:bg-primary hover:text-white"
-                        >
-                          2FA
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => props.onEdit(item)}
+                        title="编辑窗口"
+                        aria-label={`编辑窗口 ${item.name}`}
+                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded-xs text-ink-48 hover:text-primary hover:bg-primary-soft transition-opacity shrink-0"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-                    {item.ownerName && props.showOwner && (
-                      <div className="text-fine text-ink-60 mt-0.5 pl-6">归属：{item.ownerName}</div>
-                    )}
-                    {openMsg && item.status === 2 && (
-                      <div className="text-fine text-primary truncate max-w-[220px] mt-0.5 pl-6">{openMsg}</div>
+                  </td>
+
+                  <td className="!py-3.5 overflow-hidden">
+                    {item.status === 1 ? (
+                      <span className="tag tag-success">
+                        <span className="w-1.5 h-1.5 rounded-full bg-success-dark" />
+                        运行中
+                      </span>
+                    ) : item.status === 2 ? (
+                      <span className="tag tag-warning" title={openMsg || '正在启动'}>
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        启动中
+                      </span>
+                    ) : (
+                      <span className="text-fine text-ink-48">未启动</span>
                     )}
                   </td>
-                  <td>
-                    <span className="block max-w-[110px] truncate text-ink-80" title={item.groupName}>
-                      {item.groupName || '-'}
-                    </span>
+
+                  <td className="!py-3.5 text-center overflow-hidden">
+                    {item.faSecretKey ? (
+                      <button
+                        type="button"
+                        onClick={() => props.onCopyTotp(item)}
+                        title="点击复制当前 2FA 验证码"
+                        className="px-2 py-0.5 rounded-xs bg-primary-soft text-primary text-micro font-semibold hover:bg-primary hover:text-white transition-colors"
+                      >
+                        2FA
+                      </button>
+                    ) : (
+                      <span className="text-fine text-ink-48">—</span>
+                    )}
                   </td>
-                  <td>
+
+                  <td className="!py-3.5 overflow-hidden">
                     <ProxyCell item={item} />
                   </td>
-                  <td>
-                    <span
-                      className="inline-flex items-center gap-1.5 text-ink-80 tnum"
-                      title={`${fp.osName} · ${fp.brand} ${fp.coreVersion} · Seed ${fp.seed}`}
+
+                  <td className="!py-3.5 tnum overflow-hidden">
+                    <div className="text-fine text-ink-80 truncate">{created.date}</div>
+                    {created.time && <div className="text-micro text-ink-48 mt-0.5 truncate">{created.time}</div>}
+                  </td>
+
+                  <td className="!py-3.5 text-center">
+                    <button
+                      type="button"
+                      onClick={() => props.onToggleFavorite(item)}
+                      title={item.isFavorite ? '取消常用' : '设为常用'}
+                      aria-label={item.isFavorite ? '取消常用' : '设为常用'}
+                      className={`inline-flex items-center justify-center w-8 h-8 rounded-full hover:bg-black/[0.04] ${
+                        item.isFavorite ? 'text-warning-dark' : 'text-chip hover:text-warning-dark'
+                      }`}
                     >
-                      <OsIcon osName={fp.osName} />
-                      {fp.coreVersion}
-                    </span>
+                      <Star className={`w-4 h-4 ${item.isFavorite ? 'fill-warning-dark' : ''}`} />
+                    </button>
                   </td>
-                  <td>
-                    <span className="block max-w-[140px] truncate text-ink-60" title={item.remark}>
-                      {item.remark || '-'}
-                    </span>
-                  </td>
-                  <td className="text-ink-60 text-fine tnum">{shortTime(item.createdTime)}</td>
-                  <td className="text-ink-60 text-fine tnum">{shortTime(item.lastOpenTime)}</td>
-                  <td>
-                    <div className="flex items-center gap-1">
-                      {item.status === 1 ? (
-                        <>
-                          <button
-                            onClick={() => props.onClose(item)}
-                            className="inline-flex items-center justify-center h-7 px-3 rounded-full bg-danger-soft text-danger text-fine font-semibold hover:bg-danger hover:text-white whitespace-nowrap"
-                          >
-                            关闭
-                          </button>
-                          <button
-                            onClick={() => props.onBringToFront(item)}
-                            title="把这个窗口放到最前面"
-                            aria-label="把这个窗口放到最前面"
-                            className="btn-icon"
-                          >
-                            <ExternalLink className="w-4 h-4" />
-                          </button>
-                        </>
-                      ) : item.status === 2 ? (
-                        <button
-                          onClick={() => props.onStopOpening(item)}
-                          title="点击停止启动"
-                          className="inline-flex items-center justify-center gap-1 h-7 px-3 rounded-full bg-warning-soft text-warning text-fine font-semibold hover:opacity-85 whitespace-nowrap"
-                        >
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                          启动中
-                        </button>
-                      ) : (
-                        <button
-                          onClick={() => props.onOpen(item)}
-                          className="inline-flex items-center justify-center h-7 px-3 rounded-full bg-primary-soft text-primary text-fine font-semibold hover:bg-primary hover:text-white whitespace-nowrap"
-                        >
-                          打开
-                        </button>
-                      )}
+
+                  <td className="!py-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-col items-start min-w-0">
+                        <div className="flex items-center gap-1">
+                          {item.status === 1 ? (
+                            <>
+                              <button
+                                onClick={() => props.onClose(item)}
+                                className="inline-flex items-center justify-center gap-1.5 h-7 px-3.5 rounded-full bg-danger-soft text-danger text-fine font-semibold hover:bg-danger hover:text-white whitespace-nowrap"
+                              >
+                                <Square className="w-2.5 h-2.5 fill-current" />
+                                <span>关闭</span>
+                              </button>
+                              <button
+                                onClick={() => props.onBringToFront(item)}
+                                title="把窗口放到最前面"
+                                aria-label="把窗口放到最前面"
+                                className="w-7 h-7 inline-flex items-center justify-center rounded-full text-ink-60 hover:bg-black/[0.06] hover:text-ink"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          ) : item.status === 2 ? (
+                            <button
+                              onClick={() => props.onStopOpening(item)}
+                              title="点击停止启动"
+                              className="inline-flex items-center justify-center gap-1.5 h-7 px-3.5 rounded-full bg-warning-soft text-warning text-fine font-semibold hover:opacity-85 whitespace-nowrap"
+                            >
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                              <span>启动中</span>
+                            </button>
+                          ) : (
+                            <button
+                              onClick={() => props.onOpen(item)}
+                              className="inline-flex items-center justify-center gap-1.5 h-7 px-3.5 rounded-full bg-primary text-white text-fine font-semibold hover:bg-primary-focus whitespace-nowrap"
+                            >
+                              <Play className="w-2.5 h-2.5 fill-current" />
+                              <span>启动</span>
+                            </button>
+                          )}
+                        </div>
+                        {lastOpen && (
+                          <span className="mt-1 text-micro text-ink-48 tnum whitespace-nowrap" title={`最近打开：${item.lastOpenTime}`}>
+                            {lastOpen}
+                          </span>
+                        )}
+                      </div>
+
                       <Menu
                         title={`窗口「${item.name}」的更多操作`}
-                        className="btn-icon"
-                        width={144}
+                        className="btn-icon shrink-0"
+                        width={148}
                         items={props.rowMenu(item)}
                       >
-                        <MoreHorizontal className="w-4 h-4" />
+                        <MoreVertical className="w-4 h-4" />
                       </Menu>
                     </div>
                   </td>
