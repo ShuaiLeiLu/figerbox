@@ -31,13 +31,17 @@ const KERNEL_DOWNLOAD_URL =
 
 // ==================== HTTP Helper to Docker Rust Backend ====================
 
+const KEEP_ALIVE_HTTP_AGENT = new http.Agent({ keepAlive: true, keepAliveMsecs: 30000, maxSockets: 16 });
+const KEEP_ALIVE_HTTPS_AGENT = new https.Agent({ keepAlive: true, keepAliveMsecs: 30000, maxSockets: 16 });
+
 function backendRequest(baseUrl, endpoint, method = 'POST', body = undefined, timeoutMs = 20000, authToken = '') {
   return new Promise((resolve, reject) => {
     const cleanBase = String(baseUrl || '').replace(/\/+$/, '');
     const cleanPath = String(endpoint || '').replace(/^\/+/, '');
     const urlObj = new URL(`${cleanBase}/${cleanPath}`);
     const payload = method === 'POST' ? JSON.stringify(body ?? {}) : null;
-    const lib = urlObj.protocol === 'https:' ? https : http;
+    const isHttps = urlObj.protocol === 'https:';
+    const lib = isHttps ? https : http;
     const headers = {};
     if (payload) {
       headers['Content-Type'] = 'application/json';
@@ -49,10 +53,11 @@ function backendRequest(baseUrl, endpoint, method = 'POST', body = undefined, ti
     const req = lib.request(
       {
         hostname: urlObj.hostname,
-        port: urlObj.port || (urlObj.protocol === 'https:' ? 443 : 80),
+        port: urlObj.port || (isHttps ? 443 : 80),
         path: urlObj.pathname + urlObj.search,
         method,
         timeout: timeoutMs,
+        agent: isHttps ? KEEP_ALIVE_HTTPS_AGENT : KEEP_ALIVE_HTTP_AGENT,
         headers,
       },
       (res) => {
@@ -270,7 +275,7 @@ async function waitForCdp(debugPort, timeoutMs = 25000) {
     } catch {
       // retry
     }
-    await new Promise((r) => setTimeout(r, 250));
+    await new Promise((r) => setTimeout(r, 60));
   }
   throw new Error('等待 Chromium CDP 调试端口就绪超时');
 }
@@ -641,6 +646,29 @@ class HostBrowserManager {
       downloadMessage: '',
     };
     this.cachedKernelPath = '';
+    this.geoCache = new Map(); // proxyKey -> { geo, ts }
+    this.metaCache = {
+      settings: null,
+      settingsTs: 0,
+      extCfg: null,
+      extCfgTs: 0,
+      proxiesPage: null,
+      proxiesTs: 0,
+    };
+  }
+
+  async _getCachedMeta(key, ttlMs, fetcher) {
+    const now = Date.now();
+    const tsKey = `${key}Ts`;
+    if (this.metaCache[key] && now - this.metaCache[tsKey] < ttlMs) {
+      return this.metaCache[key];
+    }
+    const val = await fetcher();
+    if (val !== null && val !== undefined) {
+      this.metaCache[key] = val;
+      this.metaCache[tsKey] = Date.now();
+    }
+    return val;
   }
 
   setAuthToken(token) {
@@ -684,12 +712,12 @@ class HostBrowserManager {
     return null;
   }
 
-  async findChromeExecutable() {
+  async findChromeExecutable(preloadedSettings = null) {
     if (this.cachedKernelPath && fs.existsSync(this.cachedKernelPath)) {
       return this.cachedKernelPath;
     }
     try {
-      const cfg = await this._api('/configs/all', 'GET');
+      const cfg = preloadedSettings || (await this._api('/configs/all', 'GET'));
       if (cfg && cfg.kernelPath && fs.existsSync(cfg.kernelPath)) {
         this.cachedKernelPath = cfg.kernelPath;
         return cfg.kernelPath;
@@ -825,9 +853,9 @@ class HostBrowserManager {
 
   // ---- Local Cache Directory ----
 
-  async getCacheRoot() {
+  async getCacheRoot(preloadedSettings = null) {
     try {
-      const cfg = await this._api('/configs/all', 'GET');
+      const cfg = preloadedSettings || (await this._api('/configs/all', 'GET'));
       if (cfg && cfg.cacheDir && !cfg.cacheDir.startsWith('/')) {
         return cfg.cacheDir;
       }
@@ -1004,15 +1032,22 @@ class HostBrowserManager {
     let bridgeKey;
     let child;
     try {
-      const chromeExe = await this.findChromeExecutable();
+      this._notifyOpening(id, '正在准备环境配置...', 'info');
+
+      // Phase 1: Single parallel batch for profile detail + short-TTL cached settings/extended/proxy pool
+      const [profile, settings, extCfg, proxiesPage] = await Promise.all([
+        this._api('/browser/detail', 'POST', { id }),
+        this._getCachedMeta('settings', 30000, () => this._api('/configs/all', 'GET')),
+        this._getCachedMeta('extCfg', 30000, () => this._api('/configs/extended', 'GET').catch(() => null)),
+        this._getCachedMeta('proxiesPage', 15000, () =>
+          this._api('/proxy/list', 'POST', { page: 0, pageSize: 500 }).catch(() => null)
+        ),
+      ]);
+
+      const chromeExe = await this.findChromeExecutable(settings);
       if (!chromeExe) {
         throw new Error('未找到指纹 Chromium 148 内核，请先点击顶部【内核状态】下载或指定 chrome.exe 路径');
       }
-
-      const [profile, settings] = await Promise.all([
-        this._api('/browser/detail', 'POST', { id }),
-        this._api('/configs/all', 'GET'),
-      ]);
 
       // Performance guard (matching BitBrowser jc.check())
       if (settings && settings.perfGuardEnabled) {
@@ -1022,13 +1057,11 @@ class HostBrowserManager {
         }
       }
 
-      await this._notifyOpening(id, '正在准备环境配置...', 'info');
-
       if (profile.clearCacheFilesBeforeLaunch) {
         await this.clearCache([id], true);
       }
 
-      const cacheRoot = await this.getCacheRoot();
+      const cacheRoot = await this.getCacheRoot(settings);
       const userDataDir = path.join(cacheRoot, id);
       fs.mkdirSync(userDataDir, { recursive: true });
 
@@ -1040,20 +1073,17 @@ class HostBrowserManager {
         username: profile.proxyUserName || '',
         password: profile.proxyPassword || '',
       };
+      let poolProxy = null;
 
       if (profile.proxyMethod === 3 && profile.proxyId) {
-        const proxiesPage = await this._api('/proxy/list', 'POST', {
-          page: 0,
-          pageSize: 500,
-        }).catch(() => null);
-        const found = proxiesPage?.list?.find((p) => p.id === profile.proxyId);
-        if (found) {
+        poolProxy = proxiesPage?.list?.find((p) => p.id === profile.proxyId) || null;
+        if (poolProxy) {
           proxyCfg = {
-            proxyType: found.proxyType,
-            host: found.host,
-            port: found.port,
-            username: found.proxyUserName,
-            password: found.proxyPassword,
+            proxyType: poolProxy.proxyType,
+            host: poolProxy.host,
+            port: poolProxy.port,
+            username: poolProxy.proxyUserName,
+            password: poolProxy.proxyPassword,
           };
         }
       }
@@ -1062,41 +1092,82 @@ class HostBrowserManager {
         throw new Error('已取消打开');
       }
 
-      // Proxy GeoIP check directly on Windows host (so 127.0.0.1:7890 / Clash / LAN proxies match Chromium's network!)
+      // Phase 2: Fast GeoIP resolution (0ms cache/pool hit when IP-change guards are off; parallel 3-node race when live check is needed)
       let geoResult = null;
       const hasProxy = proxyCfg.proxyType && proxyCfg.proxyType !== 'noproxy' && proxyCfg.host && proxyCfg.port > 0;
       if (hasProxy) {
-        await this._notifyOpening(id, '正在检测代理连通性与 IP 归属地...', 'info');
-        try {
-          geoResult = await this.checkProxyHost({
+        const geoKey = `${proxyCfg.proxyType}|${proxyCfg.host}|${proxyCfg.port}|${proxyCfg.username}`;
+        const strictLiveCheck = Boolean(profile.stopWhileIpChange || profile.stopWhileCountryChange);
+        const cached = this.geoCache.get(geoKey);
+        const cacheFresh = cached && Date.now() - cached.ts < 10 * 60 * 1000;
+
+        if (!strictLiveCheck && cacheFresh) {
+          geoResult = cached.geo;
+        } else if (!strictLiveCheck && poolProxy && poolProxy.lastIp && poolProxy.countryCode) {
+          geoResult = {
+            ip: poolProxy.lastIp,
+            countryName: poolProxy.countryName || poolProxy.countryCode,
+            countryCode: poolProxy.countryCode,
+            city: poolProxy.city || '',
+            timeZone: poolProxy.timeZone || 'America/Los_Angeles',
+            latitude: Number(poolProxy.latitude || 0),
+            longitude: Number(poolProxy.longitude || 0),
+            languages: poolProxy.languages || this._countryToLang(poolProxy.countryCode),
+            latencyMs: Number(poolProxy.latencyMs || 0),
+          };
+          this.geoCache.set(geoKey, { geo: geoResult, ts: Date.now() });
+          // Refresh GeoIP silently in the background without delaying window launch
+          this.checkProxyHost({
             proxyType: proxyCfg.proxyType,
             host: proxyCfg.host,
             port: proxyCfg.port,
             proxyUserName: proxyCfg.username,
             proxyPassword: proxyCfg.password,
-          });
-          if (profile.stopWhileIpChange && profile.lastIp && geoResult.ip && profile.lastIp !== geoResult.ip) {
-            throw new Error(`IP 已发生变化 (${profile.lastIp} -> ${geoResult.ip})，已按配置禁止打开`);
-          }
-          if (
-            profile.stopWhileCountryChange &&
-            profile.lastCountryCode &&
-            geoResult.countryCode &&
-            profile.lastCountryCode !== geoResult.countryCode
-          ) {
-            throw new Error(
-              `国家/地区已发生变化 (${profile.lastCountryCode} -> ${geoResult.countryCode})，已按配置禁止打开`
-            );
-          }
-          await this._api('/browser/event/last-ip', 'POST', {
-            id,
-            ip: geoResult.ip || '',
-            countryName: geoResult.countryName || '',
-            countryCode: geoResult.countryCode || '',
-          }).catch(() => {});
-        } catch (err) {
-          if (profile.stopWhileNetError || String(err.message).includes('禁止打开')) {
-            throw err;
+          })
+            .then((fresh) => {
+              if (fresh && fresh.ip) {
+                this._api('/browser/event/last-ip', 'POST', {
+                  id,
+                  ip: fresh.ip,
+                  countryName: fresh.countryName || '',
+                  countryCode: fresh.countryCode || '',
+                }).catch(() => {});
+              }
+            })
+            .catch(() => {});
+        } else {
+          this._notifyOpening(id, '正在检测代理连通性与 IP 归属地...', 'info');
+          try {
+            geoResult = await this.checkProxyHost({
+              proxyType: proxyCfg.proxyType,
+              host: proxyCfg.host,
+              port: proxyCfg.port,
+              proxyUserName: proxyCfg.username,
+              proxyPassword: proxyCfg.password,
+            });
+            if (profile.stopWhileIpChange && profile.lastIp && geoResult.ip && profile.lastIp !== geoResult.ip) {
+              throw new Error(`IP 已发生变化 (${profile.lastIp} -> ${geoResult.ip})，已按配置禁止打开`);
+            }
+            if (
+              profile.stopWhileCountryChange &&
+              profile.lastCountryCode &&
+              geoResult.countryCode &&
+              profile.lastCountryCode !== geoResult.countryCode
+            ) {
+              throw new Error(
+                `国家/地区已发生变化 (${profile.lastCountryCode} -> ${geoResult.countryCode})，已按配置禁止打开`
+              );
+            }
+            this._api('/browser/event/last-ip', 'POST', {
+              id,
+              ip: geoResult.ip || '',
+              countryName: geoResult.countryName || '',
+              countryCode: geoResult.countryCode || '',
+            }).catch(() => {});
+          } catch (err) {
+            if (profile.stopWhileNetError || String(err.message).includes('禁止打开')) {
+              throw err;
+            }
           }
         }
       }
@@ -1105,33 +1176,29 @@ class HostBrowserManager {
         throw new Error('已取消打开');
       }
 
-      // Acquire local loopback auth bridge if proxy requires auth / SSH
-      const proxyBridge = await this.proxyPool.acquire(id, proxyCfg);
+      // Phase 3: Acquire local proxy bridge + debug port (local <2ms), then run build-args & extension sync in parallel!
+      this._notifyOpening(id, '正在生成 C++ 引擎级指纹参数...', 'info');
+      const [proxyBridge, debugPort] = await Promise.all([
+        this.proxyPool.acquire(id, proxyCfg),
+        pickFreePort(),
+      ]);
       bridgeKey = proxyBridge.bridgeKey;
-      const debugPort = await pickFreePort();
 
-      // Call Docker Rust backend to build 1:1 C++ fingerprint-chromium CLI args & Preferences patch!
-      await this._notifyOpening(id, '正在生成 C++ 引擎级指纹参数...', 'info');
-      const buildRes = await this._api('/browser/build-args', 'POST', {
-        id,
-        userDataDir,
-        debugPort,
-        proxyServer: proxyBridge.proxyServer,
-        geo: geoResult,
-        extraArgs,
-      });
+      const [buildRes, extResult] = await Promise.all([
+        this._api('/browser/build-args', 'POST', {
+          id,
+          userDataDir,
+          debugPort,
+          proxyServer: proxyBridge.proxyServer,
+          geo: geoResult,
+          extraArgs,
+        }),
+        this._prepareExtensionsForProfile(profile).catch(() => ({ paths: [], pinIds: [], unpinIds: [] })),
+      ]);
 
-      // 1:1 BitBrowser: Check & sync team extensions + AutoFill helper + global bookmarks
+      // 1:1 BitBrowser: Merge team extensions + AutoFill helper + global bookmarks
       try {
-        await this._notifyOpening(id, '检查并同步扩展中...', 'info');
-        const extResult = await this._prepareExtensionsForProfile(profile);
-        const extPaths = [...extResult.paths];
-
-        // Load extended settings for global autofill & bookmarks
-        let extCfg = null;
-        try {
-          extCfg = await this._api('/configs/extended', 'GET');
-        } catch {}
+        const extPaths = [...(extResult.paths || [])];
 
         // Pre-launch cookie / history cleanup policies
         const fpObj = profile.browserFingerPrint || {};
@@ -1166,7 +1233,7 @@ class HostBrowserManager {
           argsArr.push(`--load-extension=${merged}`);
           buildRes.args = argsArr;
         }
-        if (extResult.pinIds.length > 0 || extResult.unpinIds.length > 0) {
+        if ((extResult.pinIds || []).length > 0 || (extResult.unpinIds || []).length > 0) {
           buildRes.preferencesPatch = buildRes.preferencesPatch || {};
           buildRes.preferencesPatch.extensions = buildRes.preferencesPatch.extensions || {};
           if (extResult.pinIds.length > 0) {
@@ -1174,7 +1241,7 @@ class HostBrowserManager {
           }
         }
       } catch {
-        // Non-fatal if extension fetch temporarily fails
+        // Non-fatal if extension merge temporarily fails
       }
 
       this._applyPreferencesPatch(userDataDir, buildRes.preferencesPatch);
@@ -1194,7 +1261,7 @@ class HostBrowserManager {
       const flagArgs = (buildRes.args || []).filter((a) => String(a).startsWith('--'));
       buildRes.args = [...flagArgs, workbenchUrl];
 
-      await this._notifyOpening(id, '正在启动 Chromium 148 窗口...', 'info');
+      this._notifyOpening(id, '正在启动 Chromium 148 窗口...', 'info');
       if (this.stopRequestedIds.has(id)) throw new Error('已取消打开');
       child = spawn(chromeExe, buildRes.args, {
         detached: false,
@@ -1205,12 +1272,16 @@ class HostBrowserManager {
       const startupError = new Promise((_, reject) => child.once('error', reject));
       const endpoints = await Promise.race([waitForCdp(debugPort), startupError]);
 
+      // Run geolocation override & inject-once cookie sync in parallel
+      const postTasks = [];
       if (buildRes.geolocation) {
-        await cdpSetGeolocation(
-          endpoints.httpEndpoint,
-          buildRes.geolocation.latitude,
-          buildRes.geolocation.longitude,
-          buildRes.geolocation.accuracy
+        postTasks.push(
+          cdpSetGeolocation(
+            endpoints.httpEndpoint,
+            buildRes.geolocation.latitude,
+            buildRes.geolocation.longitude,
+            buildRes.geolocation.accuracy
+          ).catch(() => {})
         );
       }
 
@@ -1219,7 +1290,7 @@ class HostBrowserManager {
       // after import, or after user pasted/restored updated cookies).
       // Never overwrite Chromium's live Cookies DB on subsequent launches, otherwise freshly
       // logged-in sessions and rotating tokens (e.g. Google DBSC / __Secure-1PSIDTS) get wiped!
-      const effectiveCookie = this.getLocalProfileCookie(id) || (profile.cookie ? String(profile.cookie).trim() : '');
+      const effectiveCookie = localCookieRaw;
       if (effectiveCookie) {
         const cookieMarkerPath = path.join(userDataDir, '.fingerbox_cookie_hash');
         const nextHash = this._cookieHash(effectiveCookie);
@@ -1230,18 +1301,26 @@ class HostBrowserManager {
           }
         } catch {}
         if (prevHash !== nextHash) {
-          const injectRes = await this._injectCookiesViaCdp(
-            endpoints.wsEndpoint,
-            endpoints.httpEndpoint,
-            effectiveCookie,
-            profile.url || profile.platform || ''
-          ).catch(() => ({ injected: 0 }));
-          if (injectRes && injectRes.injected > 0) {
-            try {
-              fs.writeFileSync(cookieMarkerPath, nextHash, 'utf8');
-            } catch {}
-          }
+          postTasks.push(
+            this._injectCookiesViaCdp(
+              endpoints.wsEndpoint,
+              endpoints.httpEndpoint,
+              effectiveCookie,
+              profile.url || profile.platform || ''
+            )
+              .then((injectRes) => {
+                if (injectRes && injectRes.injected > 0) {
+                  try {
+                    fs.writeFileSync(cookieMarkerPath, nextHash, 'utf8');
+                  } catch {}
+                }
+              })
+              .catch(() => {})
+          );
         }
+      }
+      if (postTasks.length > 0) {
+        await Promise.all(postTasks);
       }
 
       if (this.stopRequestedIds.has(id)) throw new Error('已取消打开');
@@ -1261,12 +1340,12 @@ class HostBrowserManager {
       };
       this.running.set(id, info);
 
-      const registered = this._api('/browser/event/opened', 'POST', this._openResult(info));
+      const registered = this._api('/browser/event/opened', 'POST', this._openResult(info)).catch(() => {});
       child.once('exit', async () => {
         if (this.running.get(id) === info && !this.closing.has(id)) {
           this.running.delete(id);
           this.proxyPool.release(id, info.bridgeKey);
-          await registered.catch(() => {});
+          await registered;
           this._api('/browser/event/closed', 'POST', {
             id,
             seq: info.seq,
@@ -1275,8 +1354,7 @@ class HostBrowserManager {
           }).catch(() => {});
         }
       });
-      await registered;
-      if (this.running.get(id) !== info) throw new Error('Chromium 已退出');
+      // Do not block UI button transition on remote /browser/event/opened RTT; Chromium is already live!
       return this._openResult(info);
     } catch (err) {
       if (this.running.get(id)?.proc === child) this.running.delete(id);
@@ -2715,7 +2793,7 @@ class HostBrowserManager {
     });
   }
 
-  async _fetchGeoJsonHost(cfg, provider) {
+  async _fetchGeoJsonHost(cfg, provider, timeoutMs = 4500) {
     const ptype = String(cfg.proxyType || 'noproxy').toLowerCase();
     const isDirect = !ptype || ptype === 'noproxy' || !cfg.host || !cfg.port;
     const { host, port, path: reqPath, useTls } = provider;
@@ -2723,15 +2801,16 @@ class HostBrowserManager {
     if (isDirect) {
       const sock = net.connect(port, host);
       await new Promise((res, rej) => {
-        sock.once('connect', res);
-        sock.once('error', rej);
+        const t = setTimeout(() => { sock.destroy(); rej(new Error('Direct connect timeout')); }, timeoutMs);
+        sock.once('connect', () => { clearTimeout(t); res(); });
+        sock.once('error', (e) => { clearTimeout(t); rej(e); });
       });
-      return this._httpRequestOverSocket(sock, host, reqPath, useTls, 9000);
+      return this._httpRequestOverSocket(sock, host, reqPath, useTls, timeoutMs);
     }
 
     if (ptype === 'socks5') {
-      const sock = await this._dialSocks5Proxy(cfg, host, port, 9000);
-      return this._httpRequestOverSocket(sock, host, reqPath, useTls, 9000);
+      const sock = await this._dialSocks5Proxy(cfg, host, port, timeoutMs);
+      return this._httpRequestOverSocket(sock, host, reqPath, useTls, timeoutMs);
     }
 
     // HTTP / HTTPS proxy: plain HTTP proxy request for port 80, CONNECT tunnel for port 443
@@ -2750,7 +2829,7 @@ class HostBrowserManager {
             method: 'GET',
             path: `http://${host}${reqPath}`,
             headers,
-            timeout: 9000,
+            timeout: timeoutMs,
           },
           (res) => {
             const chunks = [];
@@ -2772,8 +2851,8 @@ class HostBrowserManager {
         req.end();
       });
     } else {
-      const sock = await this._dialHttpConnectProxy(cfg, host, port, 9000);
-      return this._httpRequestOverSocket(sock, host, reqPath, true, 9000);
+      const sock = await this._dialHttpConnectProxy(cfg, host, port, timeoutMs);
+      return this._httpRequestOverSocket(sock, host, reqPath, true, timeoutMs);
     }
   }
 
@@ -2890,18 +2969,26 @@ class HostBrowserManager {
       },
     ];
 
-    let lastErr = '';
     try {
-      for (const p of providers) {
-        try {
-          const json = await this._fetchGeoJsonHost(effectiveCfg, p);
+      // Race all 3 GeoIP providers in parallel so the fastest responder wins (instead of waiting 9s+9s+9s serially!)
+      const result = await Promise.any(
+        providers.map(async (p) => {
+          const json = await this._fetchGeoJsonHost(effectiveCfg, p, 4500);
           const parsed = p.parse(json);
-          if (parsed) return parsed;
-        } catch (err) {
-          lastErr = String(err && err.message ? err.message : err);
-        }
+          if (!parsed) throw new Error(`${p.name} returned empty geo`);
+          return parsed;
+        })
+      );
+      if (cfg.proxyType !== 'noproxy' && cfg.host && cfg.port > 0) {
+        const geoKey = `${cfg.proxyType}|${cfg.host}|${cfg.port}|${cfg.username}`;
+        this.geoCache.set(geoKey, { geo: result, ts: Date.now() });
       }
-      throw new Error(`代理连接失败: ${lastErr || '所有 IP 检测节点均无法连接'}`);
+      return result;
+    } catch (aggErr) {
+      const msgs = aggErr && Array.isArray(aggErr.errors)
+        ? aggErr.errors.map((e) => String(e && e.message ? e.message : e)).filter(Boolean)
+        : [String(aggErr && aggErr.message ? aggErr.message : aggErr)];
+      throw new Error(`代理连接失败: ${msgs[0] || '所有 IP 检测节点均无法连接'}`);
     } finally {
       if (sshProc) {
         try { sshProc.kill(); } catch {}
