@@ -35,6 +35,7 @@ jobs:
       production_url: ${{ steps.config.outputs.production_url }}
       production_host: ${{ steps.config.outputs.production_host }}
       production_port: ${{ steps.config.outputs.production_port }}
+      production_path: ${{ steps.config.outputs.production_path }}
       version: ${{ steps.config.outputs.version }}
       docker_artifact_id: ${{ steps.docker_artifact.outputs.artifact-id }}
       docker_archive_sha256: ${{ steps.image.outputs.sha256 }}
@@ -50,12 +51,12 @@ jobs:
           const { isIPv4 } = require('node:net');
           const { backendUrl } = require('./config/production.json');
           const url = new URL(backendUrl);
-          if (!isIPv4(url.hostname) || url.hostname.startsWith('127.') || !url.port || backendUrl !== `https://${url.host}`) {
-            throw new Error('The production backend must use the server IPv4 address and HTTPS port');
+          if (!isIPv4(url.hostname) || url.hostname.startsWith('127.') || backendUrl !== `https://${url.hostname}/fingerbox`) {
+            throw new Error('The production backend must use the shared HTTPS entry at /fingerbox');
           }
           const [major, minor, patch] = require('./package.json').version.split('.').map(Number);
           const version = `${major}.${minor}.${patch + Number(process.env.GITHUB_RUN_NUMBER)}`;
-          appendFileSync(process.env.GITHUB_OUTPUT, `production_url=${backendUrl}\nproduction_host=${url.hostname}\nproduction_port=${url.port}\nversion=${version}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `production_url=${backendUrl}\nproduction_host=${url.hostname}\nproduction_port=${url.port || '443'}\nproduction_path=${url.pathname}\nversion=${version}\n`);
           NODE
       - name: Build and smoke-test the production backend
         id: image
@@ -159,6 +160,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           PRODUCTION_HOST: ${{ needs.backend.outputs.production_host }}
           PRODUCTION_PORT: ${{ needs.backend.outputs.production_port }}
+          PRODUCTION_PATH: ${{ needs.backend.outputs.production_path }}
           PRODUCTION_URL: ${{ needs.backend.outputs.production_url }}
           DOCKER_ARTIFACT_ID: ${{ needs.backend.outputs.docker_artifact_id }}
           DOCKER_ARCHIVE_SHA256: ${{ needs.backend.outputs.docker_archive_sha256 }}
@@ -187,7 +189,7 @@ jobs:
           { printf '%s\n' "$artifact_url" "$DOCKER_ARCHIVE_SHA256"; tar -cf - compose.yml migrate-legacy.py; } |
             ssh -T -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o IdentitiesOnly=yes \
               -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" -i "$ssh_dir/key" \
-              "root@$PRODUCTION_HOST" "deploy-artifact $GITHUB_SHA $PRODUCTION_HOST $PRODUCTION_PORT"
+              "root@$PRODUCTION_HOST" "deploy-artifact $GITHUB_SHA $PRODUCTION_HOST $PRODUCTION_PORT $PRODUCTION_PATH"
           curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 3 --max-time 10 "$PRODUCTION_URL/health" |
             jq -e '.success and (.data.service == "bitbrowser-lite-rust")'
           echo 'deployed=true' >> "$GITHUB_OUTPUT"

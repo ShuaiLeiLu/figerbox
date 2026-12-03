@@ -2,15 +2,16 @@
 set -Eeuo pipefail
 umask 077
 
-command_pattern='^(deploy|deploy-artifact) ([0-9a-f]{40}) ([0-9]{1,3}(\.[0-9]{1,3}){3}) ([0-9]{1,5})$'
+command_pattern='^(deploy|deploy-artifact) ([0-9a-f]{40}) ([0-9]{1,3}(\.[0-9]{1,3}){3}) ([0-9]{1,5})( (/fingerbox))?$'
 if [[ ! ${SSH_ORIGINAL_COMMAND:-} =~ $command_pattern ]]; then
-  echo 'Expected a deploy command with a commit SHA, production IP and HTTPS port.' >&2
+  echo 'Expected a deploy command with a commit SHA, production IP, HTTPS port and optional API path.' >&2
   exit 2
 fi
 mode=${BASH_REMATCH[1]}
 export RELEASE_SHA=${BASH_REMATCH[2]}
 export PRODUCTION_HOST=${BASH_REMATCH[3]}
 export PRODUCTION_PORT=${BASH_REMATCH[5]}
+export PRODUCTION_PATH=${BASH_REMATCH[7]:-}
 
 root=/opt/fingerbox
 releases=$root/releases
@@ -74,8 +75,8 @@ for file in compose.yml migrate-legacy.py; do
     install -m 644 "$staging/$file" "$candidate/$file"
   fi
 done
-printf 'RELEASE_SHA=%s\nPRODUCTION_HOST=%s\nPRODUCTION_PORT=%s\n' \
-  "$RELEASE_SHA" "$PRODUCTION_HOST" "$PRODUCTION_PORT" > "$candidate/release.env"
+printf 'RELEASE_SHA=%s\nPRODUCTION_HOST=%s\nPRODUCTION_PORT=%s\nPRODUCTION_PATH=%s\n' \
+  "$RELEASE_SHA" "$PRODUCTION_HOST" "$PRODUCTION_PORT" "$PRODUCTION_PATH" > "$candidate/release.env"
 
 compose() {
   local release_dir=$1
@@ -86,7 +87,7 @@ compose() {
 
 check_https() {
   curl --noproxy '*' --fail --silent --show-error --max-time 6 \
-    --resolve "$PRODUCTION_HOST:$PRODUCTION_PORT:127.0.0.1" "https://$PRODUCTION_HOST:$PRODUCTION_PORT/health" |
+    --resolve "$PRODUCTION_HOST:$PRODUCTION_PORT:127.0.0.1" "https://$PRODUCTION_HOST:$PRODUCTION_PORT$PRODUCTION_PATH/health" |
     grep -q '"service":"bitbrowser-lite-rust"'
 }
 
@@ -96,7 +97,7 @@ publish_current() {
 }
 
 restore_previous_backend() {
-  (unset RELEASE_SHA PRODUCTION_HOST PRODUCTION_PORT
+  (unset RELEASE_SHA PRODUCTION_HOST PRODUCTION_PORT PRODUCTION_PATH
     compose "$previous" up --detach --no-deps --wait --wait-timeout 60 backend)
 }
 
@@ -115,7 +116,7 @@ if [[ -n $previous ]] && ! grep -Eq '^[[:space:]]*BIT_DATABASE_URL(_FILE)?:' "$p
   docker network disconnect "$gateway_network" caddy
   gateway_paused=true
   if ! (
-    (unset RELEASE_SHA PRODUCTION_HOST PRODUCTION_PORT; compose "$previous" stop backend) &&
+    (unset RELEASE_SHA PRODUCTION_HOST PRODUCTION_PORT PRODUCTION_PATH; compose "$previous" stop backend) &&
       up_backend &&
       (
         PYTHONUTF8=1 python3 "$candidate/migrate-legacy.py" "$legacy_data/db.sqlite" "$backup/db.sqlite" |

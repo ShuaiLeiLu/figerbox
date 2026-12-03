@@ -31,7 +31,7 @@ const KERNEL_DOWNLOAD_URL =
 
 function backendRequest(baseUrl, endpoint, method = 'POST', body = undefined, timeoutMs = 20000, authToken = '') {
   return new Promise((resolve, reject) => {
-    const urlObj = new URL(endpoint, baseUrl);
+    const urlObj = new URL(endpoint.replace(/^\/+/, ''), `${baseUrl.replace(/\/+$/, '')}/`);
     const payload = method === 'POST' ? JSON.stringify(body ?? {}) : null;
     const lib = urlObj.protocol === 'https:' ? https : http;
     const headers = {};
