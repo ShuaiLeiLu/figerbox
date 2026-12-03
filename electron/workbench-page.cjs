@@ -502,6 +502,10 @@ function buildWorkbenchHtml(data) {
               <strong id="totp-code">------</strong>
               <span id="totp-rem" class="totp-timer">(--)</span>
             </span>
+            <span id="totp-empty" style="display:none;background:#f8fafc;border:1px dashed #cbd5e1;color:#64748b;cursor:default" class="totp-pill" title="云登 OpenAPI 出于安全限制不会导出明文密码与 2FA 秘钥，可在主界面「编辑窗口 → 基础设置 → 2FA秘钥」中补充">
+              <span>2FA验证码:</span>
+              <span>未配置（可在编辑窗口补充秘钥）</span>
+            </span>
             ${data.localCookieCount > 0 ? `<span class="cookie-pill">本机 Cookie 已注入: ${data.localCookieCount} 条</span>` : ''}
           </div>
         </div>
@@ -652,10 +656,23 @@ function buildWorkbenchHtml(data) {
       });
     }
 
-    // 4. Pure-JS WebCrypto RFC 6238 TOTP Live 2FA Countdown
+    // 4. Pure-JS RFC 6238 TOTP (SHA-1 + HMAC-SHA1 without crypto.subtle so file:// works in every Chromium)
+    function extractBase32Secret(input) {
+      let raw = String(input || '').trim();
+      if (!raw) return '';
+      if (/^otpauth:\\/\\//i.test(raw)) {
+        try {
+          const u = new URL(raw);
+          const s = u.searchParams.get('secret');
+          if (s) raw = s;
+        } catch {}
+      }
+      return raw.toUpperCase().replace(/[^A-Z2-7]/g, '');
+    }
+
     function base32ToBytes(input) {
       const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-      const cleaned = String(input || '').toUpperCase().replace(/[^A-Z2-7]/g, '');
+      const cleaned = extractBase32Secret(input);
       let bits = 0, value = 0;
       const out = [];
       for (const ch of cleaned) {
@@ -671,31 +688,82 @@ function buildWorkbenchHtml(data) {
       return new Uint8Array(out);
     }
 
-    async function computeTotp(secret) {
+    function sha1(bytes) {
+      const len = bytes.length;
+      const bitLen = len * 8;
+      const paddedLen = Math.ceil((len + 9) / 64) * 64;
+      const buf = new Uint8Array(paddedLen);
+      buf.set(bytes);
+      buf[len] = 0x80;
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+      dv.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+      let h0 = 0x67452301, h1 = 0xefcdab89, h2 = 0x98badcfe, h3 = 0x10325476, h4 = 0xc3d2e1f0;
+      const w = new Int32Array(80);
+      const rol = (v, n) => ((v << n) | (v >>> (32 - n))) | 0;
+
+      for (let i = 0; i < paddedLen; i += 64) {
+        for (let t = 0; t < 16; t++) w[t] = dv.getInt32(i + t * 4, false);
+        for (let t = 16; t < 80; t++) w[t] = rol(w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16], 1);
+        let a = h0, b = h1, c = h2, d = h3, e = h4;
+        for (let t = 0; t < 80; t++) {
+          let f, k;
+          if (t < 20) { f = (b & c) | ((~b) & d); k = 0x5a827999; }
+          else if (t < 40) { f = b ^ c ^ d; k = 0x6ed9eba1; }
+          else if (t < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdc; }
+          else { f = b ^ c ^ d; k = 0xca62c1d6; }
+          const temp = (rol(a, 5) + f + e + k + w[t]) | 0;
+          e = d; d = c; c = rol(b, 30); b = a; a = temp;
+        }
+        h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0; h4 = (h4 + e) | 0;
+      }
+      const out = new Uint8Array(20);
+      const odv = new DataView(out.buffer);
+      odv.setInt32(0, h0, false); odv.setInt32(4, h1, false); odv.setInt32(8, h2, false);
+      odv.setInt32(12, h3, false); odv.setInt32(16, h4, false);
+      return out;
+    }
+
+    function hmacSha1(keyBytes, msgBytes) {
+      let k = keyBytes;
+      if (k.length > 64) k = sha1(k);
+      const ipad = new Uint8Array(64 + msgBytes.length);
+      const opad = new Uint8Array(64 + 20);
+      for (let i = 0; i < 64; i++) {
+        const kb = i < k.length ? k[i] : 0;
+        ipad[i] = kb ^ 0x36;
+        opad[i] = kb ^ 0x5c;
+      }
+      ipad.set(msgBytes, 64);
+      opad.set(sha1(ipad), 64);
+      return sha1(opad);
+    }
+
+    function computeTotp(secret) {
       const keyBytes = base32ToBytes(secret);
       if (!keyBytes.length) return null;
       const epoch = Math.floor(Date.now() / 1000);
       const counter = Math.floor(epoch / 30);
       const rem = 30 - (epoch % 30);
-      const buf = new ArrayBuffer(8);
-      const view = new DataView(buf);
-      view.setUint32(0, Math.floor(counter / 0x100000000));
-      view.setUint32(4, counter >>> 0);
-      const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
-      const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, buf));
+      const msg = new Uint8Array(8);
+      const view = new DataView(msg.buffer);
+      view.setUint32(0, Math.floor(counter / 0x100000000), false);
+      view.setUint32(4, counter >>> 0, false);
+      const sig = hmacSha1(keyBytes, msg);
       const offset = sig[sig.length - 1] & 0x0f;
       const code = (((sig[offset] & 0x7f) << 24) | ((sig[offset + 1] & 0xff) << 16) | ((sig[offset + 2] & 0xff) << 8) | (sig[offset + 3] & 0xff)) % 1000000;
       return { code: String(code).padStart(6, '0'), rem };
     }
 
-    if (DATA.faSecretKey) {
+    if (DATA.faSecretKey && extractBase32Secret(DATA.faSecretKey)) {
       const wrap = document.getElementById('totp-wrap');
       const codeEl = document.getElementById('totp-code');
       const remEl = document.getElementById('totp-rem');
       wrap.style.display = 'inline-flex';
-      const tick = async () => {
+      const tick = () => {
         try {
-          const r = await computeTotp(DATA.faSecretKey);
+          const r = computeTotp(DATA.faSecretKey);
           if (r) {
             codeEl.textContent = r.code;
             remEl.textContent = '(' + r.rem + 's)';
@@ -705,6 +773,9 @@ function buildWorkbenchHtml(data) {
       tick();
       setInterval(tick, 1000);
       wrap.addEventListener('click', () => copyText(codeEl.textContent, '2FA 验证码 '));
+    } else {
+      const emptyEl = document.getElementById('totp-empty');
+      if (emptyEl) emptyEl.style.display = 'inline-flex';
     }
   </script>
 </body>
