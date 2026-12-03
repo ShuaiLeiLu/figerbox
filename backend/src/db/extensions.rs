@@ -1,5 +1,5 @@
 use super::{now_str, Database};
-use crate::db::sqlite_ffi::{SqlRow, SqlVal};
+use crate::db::postgres_db::{SqlRow, SqlVal};
 use crate::models::{ExtensionItem, UserAccount};
 use anyhow::{anyhow, Result};
 use uuid::Uuid;
@@ -20,9 +20,9 @@ impl Database {
                 chrome_ext_id TEXT NOT NULL DEFAULT '',
                 local_path TEXT NOT NULL DEFAULT '',
                 package_b64 TEXT NOT NULL DEFAULT '',
-                enabled INTEGER NOT NULL DEFAULT 1,
+                enabled BIGINT NOT NULL DEFAULT 1,
                 scope TEXT NOT NULL DEFAULT 'all',
-                pin_mode INTEGER NOT NULL DEFAULT 0,
+                pin_mode BIGINT NOT NULL DEFAULT 0,
                 target_browser_ids_json TEXT NOT NULL DEFAULT '[]',
                 target_group_ids_json TEXT NOT NULL DEFAULT '[]',
                 uploader_id TEXT NOT NULL DEFAULT '',
@@ -71,7 +71,7 @@ impl Database {
         let mut where_parts = vec!["team_id = ?".to_string()];
         let mut params: Vec<SqlVal> = vec![team_id.into()];
         if !keyword.trim().is_empty() {
-            where_parts.push("(name LIKE ? OR description LIKE ?)".to_string());
+            where_parts.push("(name ILIKE ? OR description ILIKE ?)".to_string());
             let kw = format!("%{}%", keyword.trim());
             params.push(kw.clone().into());
             params.push(kw.into());

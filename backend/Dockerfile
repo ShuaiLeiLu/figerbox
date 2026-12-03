@@ -21,12 +21,12 @@ COPY src ./src
 RUN touch src/main.rs && cargo build --locked --release
 
 # ------------------------------------------------------------------------------
-# Runtime Stage (minimal Debian slim with libsqlite3 + libssl3 + curl)
+# Runtime Stage
 # ------------------------------------------------------------------------------
 FROM debian:bookworm-slim AS runtime
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libsqlite3-0 libssl3 ca-certificates curl tzdata \
+    && apt-get install -y --no-install-recommends libssl3 ca-certificates curl tzdata \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

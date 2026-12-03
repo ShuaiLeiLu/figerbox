@@ -1,5 +1,5 @@
 use super::{now_str, Database};
-use crate::db::sqlite_ffi::SqlVal;
+use crate::db::postgres_db::SqlVal;
 use crate::models::{RecycledProfile, UserAccount};
 use anyhow::{anyhow, Result};
 use serde_json::Value;
@@ -99,11 +99,11 @@ impl Database {
             }
         }
         if !name.trim().is_empty() {
-            where_parts.push("p.name LIKE ?".to_string());
+            where_parts.push("p.name ILIKE ?".to_string());
             params.push(format!("%{}%", name.trim()).into());
         }
         if !remark.trim().is_empty() {
-            where_parts.push("p.remark LIKE ?".to_string());
+            where_parts.push("p.remark ILIKE ?".to_string());
             params.push(format!("%{}%", remark.trim()).into());
         }
         if !seq_expr.trim().is_empty() {

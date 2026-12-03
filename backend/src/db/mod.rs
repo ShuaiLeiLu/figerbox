@@ -1,4 +1,4 @@
-pub mod sqlite_ffi;
+pub mod postgres_db;
 mod batch;
 mod extensions;
 mod logs;
@@ -10,13 +10,12 @@ mod v2;
 use crate::models::*;
 use anyhow::Result;
 use chrono::Local;
-use sqlite_ffi::{SqlRow, SqlVal, SqliteConn};
+use postgres_db::{SqlRow, SqlVal, PgConnection};
 use std::collections::HashMap;
-use std::path::Path;
 use uuid::Uuid;
 
 pub struct Database {
-    conn: SqliteConn,
+    conn: PgConnection,
 }
 
 fn now_str() -> String {
@@ -28,14 +27,16 @@ fn today_prefix() -> String {
 }
 
 impl Database {
-    pub fn open(db_path: &Path) -> Result<Self> {
-        if let Some(parent) = db_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let conn = SqliteConn::open(&db_path.to_string_lossy())?;
+    pub fn open(url: &str) -> Result<Self> {
+        let conn = PgConnection::open(url)?;
         let db = Self { conn };
         db.init_schema()?;
         Ok(db)
+    }
+
+    pub fn check_connection(&self) -> Result<()> {
+        self.conn.query_one("SELECT 1", &[])?;
+        Ok(())
     }
 
     fn init_schema(&self) -> Result<()> {
@@ -44,7 +45,7 @@ impl Database {
             CREATE TABLE IF NOT EXISTS groups (
                 id TEXT PRIMARY KEY,
                 group_name TEXT NOT NULL,
-                sort_num INTEGER NOT NULL DEFAULT 0,
+                sort_num BIGINT NOT NULL DEFAULT 0,
                 remark TEXT NOT NULL DEFAULT '',
                 created_time TEXT NOT NULL,
                 updated_time TEXT NOT NULL
@@ -55,20 +56,20 @@ impl Database {
                 name TEXT NOT NULL DEFAULT '',
                 proxy_type TEXT NOT NULL DEFAULT 'socks5',
                 host TEXT NOT NULL,
-                port INTEGER NOT NULL,
+                port BIGINT NOT NULL,
                 proxy_user_name TEXT NOT NULL DEFAULT '',
                 proxy_password TEXT NOT NULL DEFAULT '',
-                enable_socks5_udp INTEGER NOT NULL DEFAULT 0,
+                enable_socks5_udp BIGINT NOT NULL DEFAULT 0,
                 last_ip TEXT NOT NULL DEFAULT '',
                 country_name TEXT NOT NULL DEFAULT '',
                 country_code TEXT NOT NULL DEFAULT '',
                 city TEXT NOT NULL DEFAULT '',
                 time_zone TEXT NOT NULL DEFAULT '',
-                latitude REAL,
-                longitude REAL,
+                latitude DOUBLE PRECISION,
+                longitude DOUBLE PRECISION,
                 languages TEXT NOT NULL DEFAULT '',
-                latency_ms INTEGER,
-                status INTEGER NOT NULL DEFAULT 0,
+                latency_ms BIGINT,
+                status BIGINT NOT NULL DEFAULT 0,
                 remark TEXT NOT NULL DEFAULT '',
                 checked_time TEXT NOT NULL DEFAULT '',
                 created_time TEXT NOT NULL
@@ -76,27 +77,27 @@ impl Database {
 
             CREATE TABLE IF NOT EXISTS profiles (
                 id TEXT PRIMARY KEY,
-                seq INTEGER NOT NULL UNIQUE,
+                seq BIGINT NOT NULL UNIQUE,
                 group_id TEXT NOT NULL DEFAULT '',
                 name TEXT NOT NULL DEFAULT '',
                 remark TEXT NOT NULL DEFAULT '',
                 platform TEXT NOT NULL DEFAULT '',
                 url TEXT NOT NULL DEFAULT '',
-                proxy_method INTEGER NOT NULL DEFAULT 2,
+                proxy_method BIGINT NOT NULL DEFAULT 2,
                 proxy_id TEXT NOT NULL DEFAULT '',
                 proxy_type TEXT NOT NULL DEFAULT 'noproxy',
                 host TEXT NOT NULL DEFAULT '',
-                port INTEGER NOT NULL DEFAULT 0,
+                port BIGINT NOT NULL DEFAULT 0,
                 proxy_user_name TEXT NOT NULL DEFAULT '',
                 proxy_password TEXT NOT NULL DEFAULT '',
-                enable_socks5_udp INTEGER NOT NULL DEFAULT 0,
+                enable_socks5_udp BIGINT NOT NULL DEFAULT 0,
                 last_ip TEXT NOT NULL DEFAULT '',
                 last_country TEXT NOT NULL DEFAULT '',
                 last_country_code TEXT NOT NULL DEFAULT '',
-                stop_while_net_error INTEGER NOT NULL DEFAULT 0,
-                stop_while_ip_change INTEGER NOT NULL DEFAULT 0,
-                stop_while_country_change INTEGER NOT NULL DEFAULT 0,
-                clear_cache_files_before_launch INTEGER NOT NULL DEFAULT 0,
+                stop_while_net_error BIGINT NOT NULL DEFAULT 0,
+                stop_while_ip_change BIGINT NOT NULL DEFAULT 0,
+                stop_while_country_change BIGINT NOT NULL DEFAULT 0,
+                clear_cache_files_before_launch BIGINT NOT NULL DEFAULT 0,
                 fingerprint_json TEXT NOT NULL,
                 created_time TEXT NOT NULL,
                 last_open_time TEXT NOT NULL DEFAULT ''
@@ -104,10 +105,10 @@ impl Database {
 
             CREATE TABLE IF NOT EXISTS window_bounds (
                 profile_id TEXT PRIMARY KEY,
-                left_pos INTEGER NOT NULL,
-                top_pos INTEGER NOT NULL,
-                width INTEGER NOT NULL,
-                height INTEGER NOT NULL,
+                left_pos BIGINT NOT NULL,
+                top_pos BIGINT NOT NULL,
+                width BIGINT NOT NULL,
+                height BIGINT NOT NULL,
                 updated_time TEXT NOT NULL
             );
 
@@ -117,7 +118,7 @@ impl Database {
             );
 
             CREATE TABLE IF NOT EXISTS open_logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
                 profile_id TEXT NOT NULL,
                 opened_time TEXT NOT NULL
             );
@@ -125,16 +126,16 @@ impl Database {
         )?;
         // Safe additive migrations for extra profile fields, recycle bin, favorites, sort, proxy & user quotas
         for stmt in [
-            "ALTER TABLE profiles ADD COLUMN extra_json TEXT NOT NULL DEFAULT '{}';",
-            "ALTER TABLE profiles ADD COLUMN deleted_at TEXT NOT NULL DEFAULT '';",
-            "ALTER TABLE profiles ADD COLUMN deleted_by TEXT NOT NULL DEFAULT '';",
-            "ALTER TABLE profiles ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0;",
-            "ALTER TABLE profiles ADD COLUMN sort_num INTEGER NOT NULL DEFAULT 0;",
-            "ALTER TABLE proxies ADD COLUMN is_public INTEGER NOT NULL DEFAULT 1;",
-            "ALTER TABLE proxies ADD COLUMN allow_member_edit INTEGER NOT NULL DEFAULT 0;",
-            "ALTER TABLE proxies ADD COLUMN tags TEXT NOT NULL DEFAULT '';",
+            "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS extra_json TEXT NOT NULL DEFAULT '{}';",
+            "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS deleted_at TEXT NOT NULL DEFAULT '';",
+            "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS deleted_by TEXT NOT NULL DEFAULT '';",
+            "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS is_favorite BIGINT NOT NULL DEFAULT 0;",
+            "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS sort_num BIGINT NOT NULL DEFAULT 0;",
+            "ALTER TABLE proxies ADD COLUMN IF NOT EXISTS is_public BIGINT NOT NULL DEFAULT 1;",
+            "ALTER TABLE proxies ADD COLUMN IF NOT EXISTS allow_member_edit BIGINT NOT NULL DEFAULT 0;",
+            "ALTER TABLE proxies ADD COLUMN IF NOT EXISTS tags TEXT NOT NULL DEFAULT '';",
         ] {
-            let _ = self.conn.exec_batch(stmt);
+            self.conn.exec_batch(stmt)?;
         }
         self.init_team_schema()?;
         self.init_logs_schema()?;
@@ -240,7 +241,7 @@ impl Database {
         let total = self
             .conn
             .query_one(
-                "SELECT COUNT(*) FROM groups WHERE group_name LIKE ? OR remark LIKE ?",
+                "SELECT COUNT(*) FROM groups WHERE group_name ILIKE ? OR remark ILIKE ?",
                 &[kw.clone().into(), kw.clone().into()],
             )?
             .map(|r| r.get_i64(0))
@@ -251,7 +252,7 @@ impl Database {
             "SELECT g.id, g.group_name, g.sort_num, g.remark, g.created_time, g.updated_time,
                     (SELECT COUNT(*) FROM profiles p WHERE p.group_id = g.id) AS profile_count
              FROM groups g
-             WHERE g.group_name LIKE ? OR g.remark LIKE ?
+             WHERE g.group_name ILIKE ? OR g.remark ILIKE ?
              ORDER BY g.sort_num ASC, g.created_time DESC
              LIMIT ? OFFSET ?",
             &[kw.clone().into(), kw.into(), page_size.max(1).into(), offset.into()],
@@ -373,7 +374,7 @@ impl Database {
         let mut where_parts = vec!["1=1".to_string()];
         let mut params: Vec<SqlVal> = Vec::new();
         if !keyword.trim().is_empty() {
-            where_parts.push("(p.host LIKE ? OR p.name LIKE ? OR p.remark LIKE ? OR p.last_ip LIKE ? OR p.country_name LIKE ?)".to_string());
+            where_parts.push("(p.host ILIKE ? OR p.name ILIKE ? OR p.remark ILIKE ? OR p.last_ip ILIKE ? OR p.country_name ILIKE ?)".to_string());
             let kw = format!("%{}%", keyword.trim());
             for _ in 0..5 {
                 params.push(kw.clone().into());
@@ -617,7 +618,7 @@ impl Database {
         }
         if !keyword.trim().is_empty() {
             where_parts.push(
-                "(p.name LIKE ? OR p.remark LIKE ? OR p.host LIKE ? OR p.last_ip LIKE ? OR CAST(p.seq AS TEXT) = ?)".to_string(),
+                "(p.name ILIKE ? OR p.remark ILIKE ? OR p.host ILIKE ? OR p.last_ip ILIKE ? OR CAST(p.seq AS TEXT) = ?)".to_string(),
             );
             let kw = format!("%{}%", keyword.trim());
             params.push(kw.clone().into());
@@ -963,7 +964,7 @@ impl Database {
         let today = format!("{}%", today_prefix());
         let today_opens = self
             .conn
-            .query_one("SELECT COUNT(*) FROM open_logs WHERE opened_time LIKE ?", &[today.into()])?
+            .query_one("SELECT COUNT(*) FROM open_logs WHERE opened_time ILIKE ?", &[today.into()])?
             .map(|r| r.get_i64(0))
             .unwrap_or(0);
         let total_groups = self.conn.query_one("SELECT COUNT(*) FROM groups", &[])?.map(|r| r.get_i64(0)).unwrap_or(0);

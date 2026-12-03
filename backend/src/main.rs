@@ -9,6 +9,7 @@ mod proxy;
 mod win32;
 
 use api::{build_router, AppState};
+use anyhow::Context;
 use browser::BrowserManager;
 use db::Database;
 use kernel::KernelManager;
@@ -70,14 +71,14 @@ async fn main() -> anyhow::Result<()> {
             .unwrap_or_else(|| app_root.join("data"))
             .join("BitBrowserLite")
     });
-    std::fs::create_dir_all(&data_dir)?;
-
-    let db_path = data_dir.join("db.sqlite");
+    let database_url = if let Some(secret) = std::env::var_os("BIT_DATABASE_URL_FILE") {
+        std::fs::read_to_string(secret).context("Read PostgreSQL connection secret")?
+    } else {
+        std::env::var("BIT_DATABASE_URL").context("Set BIT_DATABASE_URL or BIT_DATABASE_URL_FILE")?
+    };
+    let db = Arc::new(Database::open(database_url.trim()).context("Initialize PostgreSQL database")?);
     let default_cache_dir = data_dir.join("BrowserCache");
     std::fs::create_dir_all(&default_cache_dir)?;
-
-    info!("Opening SQLite database at {:?}", db_path);
-    let db = Arc::new(Database::open(&db_path)?);
 
     let (sse_tx, _) = broadcast::channel::<SseMessage>(256);
     let kernel = KernelManager::new(app_root.clone(), data_dir.clone(), db.clone(), sse_tx.clone());

@@ -15,6 +15,7 @@ services:
       - BIT_DATA_DIR=/data
       - TZ=Asia/Shanghai
       - RUST_LOG=info
+      - BIT_DATABASE_URL=${BIT_DATABASE_URL:?Configure a PostgreSQL connection for local development}
     volumes:
       - bitbrowser_data:/data
     healthcheck:

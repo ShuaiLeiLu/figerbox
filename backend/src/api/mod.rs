@@ -220,12 +220,19 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-async fn health() -> Json<ApiResponse<Value>> {
-    Json(ApiResponse::ok(json!({
-        "status": "ok",
-        "service": "bitbrowser-lite-rust",
-        "msg": "the server is running good"
-    })))
+async fn health(State(st): State<AppState>) -> (StatusCode, Json<ApiResponse<Value>>) {
+    if let Err(error) = st.db.check_connection() {
+        tracing::warn!(%error, "PostgreSQL health check failed");
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(ApiResponse::err("Database unavailable")));
+    }
+    (
+        StatusCode::OK,
+        Json(ApiResponse::ok(json!({
+            "status": "ok",
+            "service": "bitbrowser-lite-rust",
+            "msg": "the server is running good"
+        }))),
+    )
 }
 
 async fn sse_handler(

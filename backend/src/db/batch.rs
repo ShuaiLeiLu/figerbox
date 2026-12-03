@@ -1,5 +1,4 @@
 use super::{now_str, Database};
-use crate::db::sqlite_ffi::SqlVal;
 use crate::fingerprint::generate_random_fingerprint;
 use crate::models::{BrowserProfile, CookieBackupItem, UserAccount, WindowTag};
 use anyhow::{anyhow, Result};

@@ -1,6 +1,6 @@
 use super::{now_str, Database};
 use crate::auth::{self, ALL_PERMISSIONS, LEADER_PERMISSIONS, MEMBER_PERMISSIONS};
-use crate::db::sqlite_ffi::{SqlRow, SqlVal};
+use crate::db::postgres_db::{SqlRow, SqlVal};
 use crate::models::*;
 use anyhow::{anyhow, Result};
 use chrono::{Duration, Local};
@@ -16,7 +16,7 @@ impl Database {
                 team_id TEXT NOT NULL,
                 role_name TEXT NOT NULL,
                 permissions_json TEXT NOT NULL DEFAULT '[]',
-                is_system INTEGER NOT NULL DEFAULT 0,
+                is_system BIGINT NOT NULL DEFAULT 0,
                 created_time TEXT NOT NULL
             );
 
@@ -28,11 +28,11 @@ impl Database {
                 name TEXT NOT NULL DEFAULT '',
                 email TEXT NOT NULL DEFAULT '',
                 tel TEXT NOT NULL DEFAULT '',
-                user_type INTEGER NOT NULL DEFAULT 4,
+                user_type BIGINT NOT NULL DEFAULT 4,
                 role_id TEXT NOT NULL DEFAULT '',
                 manager_id TEXT NOT NULL DEFAULT '',
                 authorized_group_ids_json TEXT NOT NULL DEFAULT '[]',
-                status INTEGER NOT NULL DEFAULT 1,
+                status BIGINT NOT NULL DEFAULT 1,
                 created_time TEXT NOT NULL,
                 last_login_time TEXT NOT NULL DEFAULT ''
             );
@@ -59,15 +59,15 @@ impl Database {
 
         // Additive team_id / owner_id / quota columns on existing tables (idempotent)
         for stmt in [
-            "ALTER TABLE profiles ADD COLUMN team_id TEXT NOT NULL DEFAULT '';",
-            "ALTER TABLE profiles ADD COLUMN owner_id TEXT NOT NULL DEFAULT '';",
-            "ALTER TABLE groups ADD COLUMN team_id TEXT NOT NULL DEFAULT '';",
-            "ALTER TABLE groups ADD COLUMN owner_id TEXT NOT NULL DEFAULT '';",
-            "ALTER TABLE proxies ADD COLUMN team_id TEXT NOT NULL DEFAULT '';",
-            "ALTER TABLE proxies ADD COLUMN owner_id TEXT NOT NULL DEFAULT '';",
-            "ALTER TABLE users ADD COLUMN max_browsers INTEGER NOT NULL DEFAULT 0;",
+            "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS team_id TEXT NOT NULL DEFAULT '';",
+            "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS owner_id TEXT NOT NULL DEFAULT '';",
+            "ALTER TABLE groups ADD COLUMN IF NOT EXISTS team_id TEXT NOT NULL DEFAULT '';",
+            "ALTER TABLE groups ADD COLUMN IF NOT EXISTS owner_id TEXT NOT NULL DEFAULT '';",
+            "ALTER TABLE proxies ADD COLUMN IF NOT EXISTS team_id TEXT NOT NULL DEFAULT '';",
+            "ALTER TABLE proxies ADD COLUMN IF NOT EXISTS owner_id TEXT NOT NULL DEFAULT '';",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS max_browsers BIGINT NOT NULL DEFAULT 0;",
         ] {
-            let _ = self.conn.exec_batch(stmt);
+            self.conn.exec_batch(stmt)?;
         }
 
         // Keep the default owner for local development. Production owners register independently.
@@ -504,7 +504,7 @@ impl Database {
         }
 
         if !keyword.trim().is_empty() {
-            where_parts.push("(u.username LIKE ? OR u.name LIKE ? OR u.tel LIKE ?)".to_string());
+            where_parts.push("(u.username ILIKE ? OR u.name ILIKE ? OR u.tel ILIKE ?)".to_string());
             let kw = format!("%{}%", keyword.trim());
             params.push(kw.clone().into());
             params.push(kw.clone().into());
@@ -828,7 +828,7 @@ impl Database {
         }
         if !keyword.trim().is_empty() {
             where_parts.push(
-                "(p.name LIKE ? OR p.remark LIKE ? OR p.host LIKE ? OR p.last_ip LIKE ? OR CAST(p.seq AS TEXT) = ?)"
+                "(p.name ILIKE ? OR p.remark ILIKE ? OR p.host ILIKE ? OR p.last_ip ILIKE ? OR CAST(p.seq AS TEXT) = ?)"
                     .to_string(),
             );
             let kw = format!("%{}%", keyword.trim());
@@ -969,7 +969,7 @@ impl Database {
             where_parts.push(format!("({})", gclauses.join(" OR ")));
         }
         if !keyword.trim().is_empty() {
-            where_parts.push("(g.group_name LIKE ? OR g.remark LIKE ?)".to_string());
+            where_parts.push("(g.group_name ILIKE ? OR g.remark ILIKE ?)".to_string());
             let kw = format!("%{}%", keyword.trim());
             params.push(kw.clone().into());
             params.push(kw.into());
@@ -1025,7 +1025,7 @@ impl Database {
         }
         if !keyword.trim().is_empty() {
             where_parts.push(
-                "(px.name LIKE ? OR px.host LIKE ? OR px.last_ip LIKE ? OR px.country_name LIKE ? OR px.remark LIKE ?)"
+                "(px.name ILIKE ? OR px.host ILIKE ? OR px.last_ip ILIKE ? OR px.country_name ILIKE ? OR px.remark ILIKE ?)"
                     .to_string(),
             );
             let kw = format!("%{}%", keyword.trim());
@@ -1262,7 +1262,7 @@ impl Database {
         let today = format!("{}%", super::today_prefix());
         let today_opens = self
             .conn
-            .query_one("SELECT COUNT(*) FROM open_logs WHERE opened_time LIKE ?", &[today.into()])?
+            .query_one("SELECT COUNT(*) FROM open_logs WHERE opened_time ILIKE ?", &[today.into()])?
             .map(|r| r.get_i64(0))
             .unwrap_or(0);
 
