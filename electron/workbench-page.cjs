@@ -502,11 +502,6 @@ function buildWorkbenchHtml(data) {
               <strong id="totp-code">------</strong>
               <span id="totp-rem" class="totp-timer">(--)</span>
             </span>
-            <span id="totp-empty" style="display:none;background:#f8fafc;border:1px dashed #cbd5e1;color:#64748b;cursor:default" class="totp-pill" title="云登 OpenAPI 出于安全限制不会导出明文密码与 2FA 秘钥，可在主界面「编辑窗口 → 基础设置 → 2FA秘钥」中补充">
-              <span>2FA验证码:</span>
-              <span>未配置（可在编辑窗口补充秘钥）</span>
-            </span>
-            ${data.localCookieCount > 0 ? `<span class="cookie-pill">本机 Cookie 已注入: ${data.localCookieCount} 条</span>` : ''}
           </div>
         </div>
 
@@ -773,9 +768,6 @@ function buildWorkbenchHtml(data) {
       tick();
       setInterval(tick, 1000);
       wrap.addEventListener('click', () => copyText(codeEl.textContent, '2FA 验证码 '));
-    } else {
-      const emptyEl = document.getElementById('totp-empty');
-      if (emptyEl) emptyEl.style.display = 'inline-flex';
     }
   </script>
 </body>
