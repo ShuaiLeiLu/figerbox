@@ -185,6 +185,14 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
             </span>
           </div>
         )}
+        {fp.osName && fp.osName !== 'Windows' && (
+          <div className="flex items-center gap-1.5 text-micro text-warning-dark">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              当前宿主机为 Windows，建议保持操作系统为 Windows 以获得与系统字体/图形栈完全一致的防检测效果。
+            </span>
+          </div>
+        )}
         <div>
           <div className="flex items-center justify-between mb-1">
             <label className="text-fine text-ink-60">User-Agent</label>
@@ -241,9 +249,9 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
               onChange={(e) => updateFp({ webRTC: e.target.value })}
               className="field w-full"
             >
-              <option value="3">替换（禁用非代理 UDP，推荐）</option>
-              <option value="2">禁用 WebRTC</option>
-              <option value="0">真实（使用本地真实 IP）</option>
+              <option value="3">禁用非代理 UDP（推荐，零泄露）</option>
+              <option value="0">替换公网 IP（伪装为代理出口 IP）</option>
+              <option value="2">完全禁用 WebRTC</option>
             </select>
           </Field>
         </div>

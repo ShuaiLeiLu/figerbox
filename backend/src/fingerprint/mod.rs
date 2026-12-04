@@ -273,6 +273,26 @@ pub fn build_chromium_args_str(
         }
     }
 
+    // Native C++ screen dimensions & DPR in fingerprint-chromium (zero JS hook!)
+    let res_parts: Vec<&str> = fp.resolution.split(['x', 'X', '×', '*']).collect();
+    if res_parts.len() == 2 {
+        if let (Ok(sw), Ok(sh)) = (
+            res_parts[0].trim().parse::<u32>(),
+            res_parts[1].trim().parse::<u32>(),
+        ) {
+            if sw >= 320 && sh >= 240 {
+                args.push(format!("--fingerprint-screen-width={}", sw));
+                args.push(format!("--fingerprint-screen-height={}", sh));
+            }
+        }
+    }
+    if fp.device_pixel_ratio > 0.0 && fp.device_pixel_ratio.is_finite() {
+        args.push(format!(
+            "--fingerprint-device-scale-factor={}",
+            fp.device_pixel_ratio
+        ));
+    }
+
     // Selective spoofing disable list matching fingerprint-chromium flags
     let mut disabled_spoofs = Vec::new();
     if fp.font_type == "1" {
