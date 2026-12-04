@@ -675,7 +675,11 @@ async fn browser_build_args(
                         .collect::<Vec<_>>()
                         .join(";");
                     if !rules.is_empty() {
-                        args.push(format!("--proxy-bypass-list=<-loopback>;{}", rules));
+                        args.retain(|a| !a.starts_with("--proxy-bypass-list="));
+                        args.push(format!(
+                            "--proxy-bypass-list=localhost;127.0.0.1;[::1];*.localhost;{}",
+                            rules
+                        ));
                     }
                 }
             }

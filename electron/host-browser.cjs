@@ -1677,12 +1677,31 @@ class HostBrowserManager {
       // Align CLI flags with profile's exact Chrome version, native C++ screen/DPR, TLS & UA
       // Strip --disable-blink-features=AutomationControlled & --disable-infobars so Chrome never shows
       // the unsupported-flag warning bar (we don't pass --enable-automation, so navigator.webdriver is already false!)
+      // Also strip legacy <-loopback> from --proxy-bypass-list (which forced localhost OAuth callbacks into remote proxies!)
+      // while preserving any custom bypass domains configured in System Settings.
+      const customBypassRules = [];
       let flagArgs = (buildRes.args || []).filter((a) => {
         const s = String(a).trim();
         if (!s.startsWith('--')) return false;
         if (s === '--disable-blink-features=AutomationControlled' || s === '--disable-infobars') return false;
+        if (s.startsWith('--proxy-bypass-list=')) {
+          const rawRules = s.slice('--proxy-bypass-list='.length).split(/[;,\s]+/);
+          for (const rule of rawRules) {
+            const trimmed = rule.trim();
+            if (!trimmed || trimmed.toLowerCase() === '<-loopback>') continue;
+            if (!customBypassRules.includes(trimmed)) customBypassRules.push(trimmed);
+          }
+          return false;
+        }
         return true;
       });
+      if (flagArgs.some((a) => String(a).startsWith('--proxy-server='))) {
+        const mergedBypass = ['localhost', '127.0.0.1', '[::1]', '*.localhost'];
+        for (const r of customBypassRules) {
+          if (!mergedBypass.includes(r)) mergedBypass.push(r);
+        }
+        flagArgs.push(`--proxy-bypass-list=${mergedBypass.join(';')}`);
+      }
       if (effectiveVer.full) {
         flagArgs = flagArgs.filter((a) => !String(a).startsWith('--fingerprint-brand-version='));
         flagArgs.push(`--fingerprint-brand-version=${effectiveVer.full}`);
@@ -2757,6 +2776,8 @@ class HostBrowserManager {
       else if (/gtx\s*10\d\d/i.test(combined)) architecture = 'pascal';
       return {
         webgpu: { vendor: 'nvidia', architecture, device: '', description },
+        blockedExts: ['WEBGL_compressed_texture_pvrtc', 'WEBGL_compressed_texture_etc', 'WEBGL_compressed_texture_etc1'],
+        blockedExtPrefixes: ['AMD_', 'INTEL_', 'APPLE_'],
         params: {
           3379: 16384,   // MAX_TEXTURE_SIZE (ANGLE D3D11)
           34024: 16384,  // MAX_RENDERBUFFER_SIZE
@@ -2787,6 +2808,8 @@ class HostBrowserManager {
       else if (/rx\s*5\d\d\d/i.test(combined)) architecture = 'rdna-1';
       return {
         webgpu: { vendor: 'amd', architecture, device: '', description },
+        blockedExts: ['WEBGL_compressed_texture_pvrtc', 'WEBGL_compressed_texture_etc', 'WEBGL_compressed_texture_etc1'],
+        blockedExtPrefixes: ['NV_', 'INTEL_', 'APPLE_'],
         params: {
           3379: 16384,
           34024: 16384,
@@ -2813,6 +2836,8 @@ class HostBrowserManager {
     if (combined.includes('apple') || combined.includes('metal')) {
       return {
         webgpu: { vendor: 'apple', architecture: 'metal-3', device: '', description },
+        blockedExts: ['EXT_disjoint_timer_query', 'EXT_disjoint_timer_query_webgl2', 'WEBGL_compressed_texture_s3tc_srgb'],
+        blockedExtPrefixes: ['NV_', 'AMD_', 'INTEL_'],
         params: {
           3379: 16384,
           34024: 16384,
@@ -2842,6 +2867,8 @@ class HostBrowserManager {
     else if (/uhd\s*6\d\d|hd\s*6\d\d|hd\s*5\d\d/i.test(combined)) architecture = 'gen-9';
     return {
       webgpu: { vendor: 'intel', architecture, device: '', description },
+      blockedExts: ['WEBGL_compressed_texture_pvrtc', 'WEBGL_compressed_texture_etc', 'WEBGL_compressed_texture_etc1'],
+      blockedExtPrefixes: ['NV_', 'AMD_', 'APPLE_'],
       params: {
         3379: 16384,
         34024: 16384,
@@ -2971,27 +2998,60 @@ class HostBrowserManager {
           } catch {}
         };
 
-        // 1. Worker WebGL Vendor, Renderer & Hardware Parameter Table (OffscreenCanvas WebGL1/WebGL2)
+        // 1. Worker WebGL Vendor, Renderer, Parameter Table & Extension Alignment (OffscreenCanvas WebGL1/WebGL2)
         if (CFG.webglVendor || CFG.webglRenderer || CFG.gpuProfile) {
           const gpParams = (CFG.gpuProfile && CFG.gpuProfile.params) || {};
+          const blockedExts = new Set((CFG.gpuProfile && CFG.gpuProfile.blockedExts) || []);
+          const blockedPrefixes = (CFG.gpuProfile && CFG.gpuProfile.blockedExtPrefixes) || [];
+          const isExtBlocked = (name) => {
+            const s = String(name || '');
+            if (!s) return false;
+            if (blockedExts.has(s)) return true;
+            for (let i = 0; i < blockedPrefixes.length; i++) {
+              if (s.startsWith(blockedPrefixes[i])) return true;
+            }
+            return false;
+          };
           const patchWebGL = (Ctor) => {
-            if (!Ctor || !Ctor.prototype || !Ctor.prototype.getParameter) return;
-            const origGetParam = Ctor.prototype.getParameter;
-            const wrapped = markNative(function getParameter(pname) {
-              if (pname === 37445 && CFG.webglVendor) return CFG.webglVendor;
-              if (pname === 37446 && CFG.webglRenderer) return CFG.webglRenderer;
-              if (pname in gpParams) {
-                const v = gpParams[pname];
-                if (Array.isArray(v)) {
-                  return pname === 3386 ? new Int32Array(v) : new Float32Array(v);
+            if (!Ctor || !Ctor.prototype) return;
+            if (Ctor.prototype.getParameter) {
+              const origGetParam = Ctor.prototype.getParameter;
+              const wrapped = markNative(function getParameter(pname) {
+                if (pname === 37445 && CFG.webglVendor) return CFG.webglVendor;
+                if (pname === 37446 && CFG.webglRenderer) return CFG.webglRenderer;
+                if (pname in gpParams) {
+                  const v = gpParams[pname];
+                  if (Array.isArray(v)) {
+                    return pname === 3386 ? new Int32Array(v) : new Float32Array(v);
+                  }
+                  return v;
                 }
-                return v;
-              }
-              return origGetParam.apply(this, arguments);
-            }, 'getParameter');
-            try {
-              Object.defineProperty(Ctor.prototype, 'getParameter', { value: wrapped, writable: true, configurable: true });
-            } catch {}
+                return origGetParam.apply(this, arguments);
+              }, 'getParameter');
+              try {
+                Object.defineProperty(Ctor.prototype, 'getParameter', { value: wrapped, writable: true, configurable: true });
+              } catch {}
+            }
+            if (Ctor.prototype.getSupportedExtensions && (blockedExts.size > 0 || blockedPrefixes.length > 0)) {
+              const origGetExts = Ctor.prototype.getSupportedExtensions;
+              const wrappedExts = markNative(function getSupportedExtensions() {
+                const list = origGetExts.apply(this, arguments);
+                return Array.isArray(list) ? list.filter((e) => !isExtBlocked(e)) : list;
+              }, 'getSupportedExtensions');
+              try {
+                Object.defineProperty(Ctor.prototype, 'getSupportedExtensions', { value: wrappedExts, writable: true, configurable: true });
+              } catch {}
+            }
+            if (Ctor.prototype.getExtension && (blockedExts.size > 0 || blockedPrefixes.length > 0)) {
+              const origGetExt = Ctor.prototype.getExtension;
+              const wrappedExt = markNative(function getExtension(name) {
+                if (isExtBlocked(name)) return null;
+                return origGetExt.apply(this, arguments);
+              }, 'getExtension');
+              try {
+                Object.defineProperty(Ctor.prototype, 'getExtension', { value: wrappedExt, writable: true, configurable: true });
+              } catch {}
+            }
           };
           patchWebGL(self.WebGLRenderingContext);
           patchWebGL(self.WebGL2RenderingContext);
@@ -3237,403 +3297,485 @@ class HostBrowserManager {
           return s;
         };
 
-        // Preserve native Function.prototype.toString appearance for all overridden getters/methods
+        const patchedRealms = new WeakSet();
         const nativeStrings = new WeakMap();
-        const origToString = Function.prototype.toString;
         const markNative = (fn, name) => {
           nativeStrings.set(fn, 'function ' + name + '() { [native code] }');
           return fn;
         };
-        const patchedToString = function toString() {
-          if (typeof this !== 'function') {
-            throw new TypeError("Function.prototype.toString requires that 'this' be a Function");
-          }
-          if (nativeStrings.has(this)) return nativeStrings.get(this);
-          return origToString.call(this);
-        };
-        nativeStrings.set(patchedToString, 'function toString() { [native code] }');
-        try {
-          Object.defineProperty(Function.prototype, 'toString', { value: patchedToString, writable: true, configurable: true });
-        } catch {}
 
-        const defineGetter = (obj, prop, val) => {
-          try {
-            const getter = markNative(function() { return val; }, 'get ' + prop);
-            Object.defineProperty(obj, prop, { get: getter, configurable: true, enumerable: true });
-          } catch {}
+        const isLoopbackHost = (h) => {
+          const s = String(h || '').toLowerCase().replace(/^\\[|\\]$/g, '');
+          if (!s) return false;
+          return (
+            s === 'localhost' ||
+            s.endsWith('.localhost') ||
+            s === '0.0.0.0' ||
+            s === '::1' ||
+            s === '::' ||
+            s === '0:0:0:0:0:0:0:1' ||
+            /^127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$/.test(s)
+          );
         };
 
-        // 1. WebGL Vendor, Renderer & Complete Hardware Parameter Table (WebGL1 + WebGL2, BitBrowser setWebglParameters parity)
-        if (CFG.webglVendor || CFG.webglRenderer || CFG.gpuProfile) {
-          const gpParams = (CFG.gpuProfile && CFG.gpuProfile.params) || {};
-          const patchWebGL = (Ctor) => {
-            if (!Ctor || !Ctor.prototype || !Ctor.prototype.getParameter) return;
-            const origGetParam = Ctor.prototype.getParameter;
-            const wrapped = markNative(function getParameter(pname) {
-              if (pname === 37445 && CFG.webglVendor) return CFG.webglVendor;
-              if (pname === 37446 && CFG.webglRenderer) return CFG.webglRenderer;
-              if (pname in gpParams) {
-                const v = gpParams[pname];
-                if (Array.isArray(v)) {
-                  return pname === 3386 ? new Int32Array(v) : new Float32Array(v);
-                }
-                return v;
-              }
-              return origGetParam.apply(this, arguments);
-            }, 'getParameter');
-            try {
-              Object.defineProperty(Ctor.prototype, 'getParameter', { value: wrapped, writable: true, configurable: true });
-            } catch {}
-          };
-          patchWebGL(window.WebGLRenderingContext);
-          patchWebGL(window.WebGL2RenderingContext);
-        }
+        const blockedExts = new Set((CFG.gpuProfile && CFG.gpuProfile.blockedExts) || []);
+        const blockedExtPrefixes = (CFG.gpuProfile && CFG.gpuProfile.blockedExtPrefixes) || [];
+        const isExtBlocked = (name) => {
+          const s = String(name || '');
+          if (!s) return false;
+          if (blockedExts.has(s)) return true;
+          for (let i = 0; i < blockedExtPrefixes.length; i++) {
+            if (s.startsWith(blockedExtPrefixes[i])) return true;
+          }
+          return false;
+        };
 
-        // 2. WebGPU Adapter Alignment (eliminates WebGPU vs WebGL hardware cross-check mismatch!)
-        if (CFG.gpuProfile && CFG.gpuProfile.webgpu && window.GPU && GPU.prototype && GPU.prototype.requestAdapter) {
-          const wg = CFG.gpuProfile.webgpu;
-          const origReq = GPU.prototype.requestAdapter;
-          const wrappedReq = markNative(async function requestAdapter(options) {
-            const adapter = await origReq.apply(this, arguments);
-            if (!adapter) return adapter;
-            const fakeInfo = Object.create(window.GPUAdapterInfo ? GPUAdapterInfo.prototype : Object.prototype);
-            defineGetter(fakeInfo, 'vendor', wg.vendor || '');
-            defineGetter(fakeInfo, 'architecture', wg.architecture || '');
-            defineGetter(fakeInfo, 'device', wg.device || '');
-            defineGetter(fakeInfo, 'description', wg.description || '');
-            defineGetter(fakeInfo, 'subgroupMinSize', 32);
-            defineGetter(fakeInfo, 'subgroupMaxSize', 32);
-            defineGetter(fakeInfo, 'isFallbackAdapter', false);
-            try {
-              defineGetter(adapter, 'info', fakeInfo);
-              if (typeof adapter.requestAdapterInfo === 'function') {
-                Object.defineProperty(adapter, 'requestAdapterInfo', {
-                  value: markNative(async function requestAdapterInfo() { return fakeInfo; }, 'requestAdapterInfo'),
-                  configurable: true,
-                });
-              }
-            } catch {}
-            return adapter;
-          }, 'requestAdapter');
+        // Determine top-level origin once so about:blank / srcdoc child iframes inherit remote port-scan protection
+        const rootOriginHost = (() => {
           try {
-            Object.defineProperty(GPU.prototype, 'requestAdapter', { value: wrappedReq, writable: true, configurable: true });
+            if (location.protocol === 'http:' || location.protocol === 'https:') return location.hostname;
           } catch {}
-        }
+          return '';
+        })();
+        const rootBaseHref = (() => {
+          try { return location.href; } catch { return ''; }
+        })();
 
-        // 3. Screen Fallback (ONLY when native C++ --fingerprint-screen-width/height not active, plus non-default DPR/colorDepth)
-        if (!CFG.hasNativeScreen && CFG.screenW > 0 && CFG.screenH > 0 && window.Screen && Screen.prototype) {
-          defineGetter(Screen.prototype, 'width', CFG.screenW);
-          defineGetter(Screen.prototype, 'height', CFG.screenH);
-          defineGetter(Screen.prototype, 'availWidth', CFG.screenW);
-          defineGetter(Screen.prototype, 'availHeight', Math.max(200, CFG.screenH - 40));
-        }
-        if (CFG.colorDepth > 0 && window.Screen && Screen.prototype) {
-          defineGetter(Screen.prototype, 'colorDepth', CFG.colorDepth);
-          defineGetter(Screen.prototype, 'pixelDepth', CFG.colorDepth);
-        }
-        if (CFG.dpr > 0) {
-          defineGetter(window, 'devicePixelRatio', CFG.dpr);
-        }
+        // Apply all patches to a Window realm (main window + any synchronously created about:blank/srcdoc iframe or popup)
+        const applyToRealm = (win) => {
+          if (!win) return;
+          try {
+            if (patchedRealms.has(win)) return;
+            // Verify same-origin access before marking
+            void win.Object;
+            patchedRealms.add(win);
+          } catch {
+            return;
+          }
 
-        // 4. Navigator: deviceMemory, maxTouchPoints, doNotTrack, Battery & legacy userAgentData
-        if (window.Navigator && Navigator.prototype) {
-          if (CFG.deviceMemory > 0) {
-            defineGetter(Navigator.prototype, 'deviceMemory', CFG.deviceMemory);
-          }
-          if (CFG.isMobile) {
-            defineGetter(Navigator.prototype, 'maxTouchPoints', CFG.maxTouchPoints || 5);
-          }
-          if (CFG.doNotTrack === '1') {
-            defineGetter(Navigator.prototype, 'doNotTrack', '1');
-          } else if (CFG.doNotTrack === '2') {
-            defineGetter(Navigator.prototype, 'doNotTrack', '0');
-          }
-          if (CFG.uaMeta && navigator.userAgentData) {
-            const m = CFG.uaMeta;
-            const fullVer = (m.fullVersionList && m.fullVersionList[0] && m.fullVersionList[0].version) || '';
-            const fakeUad = {
-              brands: m.brands || [],
-              mobile: Boolean(m.mobile),
-              platform: m.platform || 'Windows',
-              toJSON: markNative(function toJSON() {
-                return { brands: m.brands || [], mobile: Boolean(m.mobile), platform: m.platform || 'Windows' };
-              }, 'toJSON'),
-              getHighEntropyValues: markNative(async function getHighEntropyValues(hints) {
-                const base = {
-                  brands: m.brands || [],
-                  mobile: Boolean(m.mobile),
-                  platform: m.platform || 'Windows',
-                };
-                const map = {
-                  architecture: m.architecture || 'x86',
-                  bitness: m.bitness || '64',
-                  fullVersionList: m.fullVersionList || [],
-                  model: m.model || '',
-                  platformVersion: m.platformVersion || '14.0.0',
-                  uaFullVersion: fullVer,
-                  wow64: Boolean(m.wow64),
-                };
-                for (const h of Array.isArray(hints) ? hints : []) {
-                  if (h in map) base[h] = map[h];
-                }
-                return base;
-              }, 'getHighEntropyValues'),
+          const WObj = win.Object;
+          const WFn = win.Function;
+          const WTypeError = win.TypeError;
+          const WDOMException = win.DOMException;
+
+          // Preserve native Function.prototype.toString appearance on this realm
+          if (WFn && WFn.prototype && WFn.prototype.toString) {
+            const origToString = WFn.prototype.toString;
+            const patchedToString = function toString() {
+              if (typeof this !== 'function') {
+                throw new WTypeError("Function.prototype.toString requires that 'this' be a Function");
+              }
+              if (nativeStrings.has(this)) return nativeStrings.get(this);
+              return origToString.call(this);
             };
-            defineGetter(Navigator.prototype, 'userAgentData', fakeUad);
-          }
-
-          // Battery isolation (matches BitBrowser: 100% plugged-in desktop on PC, seeded realistic level on Mobile)
-          if (typeof Navigator.prototype.getBattery === 'function') {
-            const bRng = makeRng(CFG.seed ^ 0x2f6e2b1);
-            const charging = CFG.isMobile ? bRng() > 0.65 : true;
-            const level = CFG.isMobile ? Math.round((0.28 + bRng() * 0.68) * 100) / 100 : 1.0;
-            const chargingTime = charging ? (level >= 1 ? 0 : Math.floor(600 + bRng() * 3600)) : Infinity;
-            const dischargingTime = charging ? Infinity : Math.floor(3600 + bRng() * 18000);
-            const fakeBattery = Object.create(window.BatteryManager ? BatteryManager.prototype : EventTarget.prototype);
-            defineGetter(fakeBattery, 'charging', charging);
-            defineGetter(fakeBattery, 'chargingTime', chargingTime);
-            defineGetter(fakeBattery, 'dischargingTime', dischargingTime);
-            defineGetter(fakeBattery, 'level', level);
-            defineGetter(fakeBattery, 'onchargingchange', null);
-            defineGetter(fakeBattery, 'onchargingtimechange', null);
-            defineGetter(fakeBattery, 'ondischargingtimechange', null);
-            defineGetter(fakeBattery, 'onlevelchange', null);
-            const wrappedGetBattery = markNative(async function getBattery() {
-              return fakeBattery;
-            }, 'getBattery');
+            nativeStrings.set(patchedToString, 'function toString() { [native code] }');
             try {
-              Object.defineProperty(Navigator.prototype, 'getBattery', { value: wrappedGetBattery, writable: true, configurable: true });
+              WObj.defineProperty(WFn.prototype, 'toString', { value: patchedToString, writable: true, configurable: true });
             } catch {}
           }
-        }
 
-        // 5. StorageQuota Isolation (prevents exact host SSD capacity cross-window correlation, BitBrowser StorageQuota parity)
-        if (window.StorageManager && StorageManager.prototype && StorageManager.prototype.estimate) {
-          const rng = makeRng(CFG.seed ^ 0x6c8e9cf5);
-          const tiersGb = [128, 256, 256, 512, 512, 1024, 2048];
-          const chosenGb = tiersGb[Math.floor(rng() * tiersGb.length)];
-          const jitterMb = Math.floor(rng() * 4096) - 2048;
-          const seededQuota = Math.max(10737418240, Math.round((chosenGb * 0.6 * 1024 + jitterMb) * 1048576));
-          const origEst = StorageManager.prototype.estimate;
-          const wrappedEst = markNative(async function estimate() {
-            const real = await origEst.apply(this, arguments);
-            const usage = (real && Number(real.usage)) || 0;
-            const quota = Math.max(seededQuota, usage + 1073741824);
-            return Object.assign({}, real, { quota, usage });
-          }, 'estimate');
-          try {
-            Object.defineProperty(StorageManager.prototype, 'estimate', { value: wrappedEst, writable: true, configurable: true });
-          } catch {}
-        }
-
-        // 6. Permissions.query Alignment (prevents geolocation/notifications state contradiction)
-        if (window.Permissions && Permissions.prototype && Permissions.prototype.query) {
-          const origQuery = Permissions.prototype.query;
-          const wrappedQuery = markNative(async function query(desc) {
-            const res = await origQuery.apply(this, arguments);
-            const name = desc && desc.name;
-            let overrideState = '';
-            if (name === 'geolocation') {
-              if (CFG.positionMode === '1') overrideState = 'granted';
-              else if (CFG.positionMode === '2') overrideState = 'denied';
-            } else if (name === 'notifications' && CFG.disableNotifications) {
-              overrideState = 'denied';
-            }
-            if (overrideState && res) {
-              try { defineGetter(res, 'state', overrideState); } catch {}
-            }
-            return res;
-          }, 'query');
-          try {
-            Object.defineProperty(Permissions.prototype, 'query', { value: wrappedQuery, writable: true, configurable: true });
-          } catch {}
-        }
-
-        // 7. Local Font Access API Guard (prevents host OS font enumeration via window.queryLocalFonts)
-        if (CFG.fontType !== '1' && typeof window.queryLocalFonts === 'function') {
-          const wrappedFonts = markNative(async function queryLocalFonts() {
-            throw new DOMException('Permission denied.', 'NotAllowedError');
-          }, 'queryLocalFonts');
-          try {
-            Object.defineProperty(window, 'queryLocalFonts', { value: wrappedFonts, writable: true, configurable: true });
-          } catch {}
-        }
-
-        // 8. WebRTC Full 3-Mode Guard (mode 2 = full disable; mode 0 = BitBrowser-style proxy Public IP + seeded LAN IP replacement)
-        if (CFG.webRTCMode === '2') {
-          try {
-            Object.defineProperty(window, 'RTCPeerConnection', { value: undefined, configurable: true });
-            Object.defineProperty(window, 'webkitRTCPeerConnection', { value: undefined, configurable: true });
-            Object.defineProperty(window, 'mozRTCPeerConnection', { value: undefined, configurable: true });
-          } catch {}
-        } else if (CFG.webRTCMode === '0' && CFG.exitIp && typeof window.RTCPeerConnection === 'function') {
-          const ipRng = makeRng(CFG.seed ^ 0x4a7b2c1d);
-          const fakeLanIp = '192.168.' + (1 + Math.floor(ipRng() * 250)) + '.' + (10 + Math.floor(ipRng() * 235));
-          const publicIp = CFG.exitIp;
-          const isPrivateIp = (ip) => /^(10\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.|127\\.|169\\.254\\.)/.test(ip);
-          const rewriteSdp = (sdp) => {
-            if (!sdp || typeof sdp !== 'string') return sdp;
-            return sdp.replace(/\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b/g, (ip) => {
-              if (ip === '0.0.0.0') return ip;
-              return isPrivateIp(ip) ? fakeLanIp : publicIp;
-            });
+          const defineGetter = (obj, prop, val) => {
+            try {
+              const getter = markNative(function() { return val; }, 'get ' + prop);
+              WObj.defineProperty(obj, prop, { get: getter, configurable: true, enumerable: true });
+            } catch {}
           };
-          const patchDesc = (desc) => {
-            if (!desc || !desc.sdp) return desc;
-            return { type: desc.type, sdp: rewriteSdp(desc.sdp) };
-          };
-          const OrigRTC = window.RTCPeerConnection;
-          const patchCandidateEvent = (ev) => {
-            if (!ev || !ev.candidate || !ev.candidate.candidate) return ev;
-            const rewritten = rewriteSdp(ev.candidate.candidate);
-            if (rewritten === ev.candidate.candidate) return ev;
-            const newCand = new RTCIceCandidate({
-              candidate: rewritten,
-              sdpMid: ev.candidate.sdpMid,
-              sdpMLineIndex: ev.candidate.sdpMLineIndex,
-              usernameFragment: ev.candidate.usernameFragment,
-            });
-            return new Proxy(ev, {
-              get(target, prop) {
-                if (prop === 'candidate') return newCand;
-                const val = Reflect.get(target, prop, target);
-                return typeof val === 'function' ? val.bind(target) : val;
-              },
-            });
-          };
-          const WrappedRTC = markNative(function RTCPeerConnection(config, constraints) {
-            const pc = new OrigRTC(config, constraints);
-            const origAdd = pc.addEventListener.bind(pc);
-            Object.defineProperty(pc, 'addEventListener', {
-              value: markNative(function addEventListener(type, listener, opts) {
-                if (type === 'icecandidate' && typeof listener === 'function') {
-                  return origAdd(type, function(ev) { return listener.call(this, patchCandidateEvent(ev)); }, opts);
-                }
-                return origAdd(type, listener, opts);
-              }, 'addEventListener'),
-              configurable: true,
-            });
-            let userOnIce = null;
-            Object.defineProperty(pc, 'onicecandidate', {
-              get: markNative(function() { return userOnIce; }, 'get onicecandidate'),
-              set: markNative(function(fn) {
-                userOnIce = fn;
-                OrigRTC.prototype.__lookupSetter__ && OrigRTC.prototype.__lookupSetter__('onicecandidate');
-                const desc = Object.getOwnPropertyDescriptor(OrigRTC.prototype, 'onicecandidate');
-                if (desc && desc.set) {
-                  desc.set.call(pc, typeof fn === 'function' ? function(ev) { return fn.call(this, patchCandidateEvent(ev)); } : null);
-                }
-              }, 'set onicecandidate'),
-              configurable: true,
-            });
-            for (const prop of ['localDescription', 'currentLocalDescription', 'pendingLocalDescription']) {
-              const desc = Object.getOwnPropertyDescriptor(OrigRTC.prototype, prop);
-              if (desc && desc.get) {
-                Object.defineProperty(pc, prop, {
-                  get: markNative(function() { return patchDesc(desc.get.call(pc)); }, 'get ' + prop),
-                  configurable: true,
-                });
+
+          // 1. WebGL Vendor, Renderer, Parameter Table & Extension Alignment (WebGL1 + WebGL2)
+          if (CFG.webglVendor || CFG.webglRenderer || CFG.gpuProfile) {
+            const gpParams = (CFG.gpuProfile && CFG.gpuProfile.params) || {};
+            const patchWebGL = (Ctor) => {
+              if (!Ctor || !Ctor.prototype) return;
+              if (Ctor.prototype.getParameter) {
+                const origGetParam = Ctor.prototype.getParameter;
+                const wrapped = markNative(function getParameter(pname) {
+                  if (pname === 37445 && CFG.webglVendor) return CFG.webglVendor;
+                  if (pname === 37446 && CFG.webglRenderer) return CFG.webglRenderer;
+                  if (pname in gpParams) {
+                    const v = gpParams[pname];
+                    if (Array.isArray(v)) {
+                      return pname === 3386 ? new win.Int32Array(v) : new win.Float32Array(v);
+                    }
+                    return v;
+                  }
+                  return origGetParam.apply(this, arguments);
+                }, 'getParameter');
+                try {
+                  WObj.defineProperty(Ctor.prototype, 'getParameter', { value: wrapped, writable: true, configurable: true });
+                } catch {}
               }
-            }
-            return pc;
-          }, 'RTCPeerConnection');
-          WrappedRTC.prototype = OrigRTC.prototype;
-          try {
-            Object.defineProperty(window, 'RTCPeerConnection', { value: WrappedRTC, writable: true, configurable: true });
-            if (window.webkitRTCPeerConnection) {
-              Object.defineProperty(window, 'webkitRTCPeerConnection', { value: WrappedRTC, writable: true, configurable: true });
-            }
-          } catch {}
-        }
-
-        // 9. Deterministic Seed-Based MediaDevices Isolation (audioinput / audiooutput / videoinput)
-        if (CFG.mediaDeviceMode !== '1' && window.MediaDevices && MediaDevices.prototype && MediaDevices.prototype.enumerateDevices) {
-          const rng = makeRng(CFG.seed ^ 0x51a7b3c9);
-          const audioInCount = 1 + (Math.floor(rng() * 2));
-          const audioOutCount = 1 + (Math.floor(rng() * 2));
-          const videoInCount = rng() > 0.25 ? 1 : 0;
-          const makeDevice = (kind, deviceId, groupId) => {
-            const obj = Object.create(window.MediaDeviceInfo ? MediaDeviceInfo.prototype : Object.prototype);
-            defineGetter(obj, 'deviceId', deviceId);
-            defineGetter(obj, 'kind', kind);
-            defineGetter(obj, 'label', '');
-            defineGetter(obj, 'groupId', groupId);
-            Object.defineProperty(obj, 'toJSON', {
-              value: markNative(function toJSON() {
-                return { deviceId, kind, label: '', groupId };
-              }, 'toJSON'),
-              configurable: true,
-            });
-            return obj;
-          };
-          const seededDevices = [];
-          const sharedAudioGrp = hex64(rng);
-          seededDevices.push(makeDevice('audioinput', 'default', sharedAudioGrp));
-          for (let i = 0; i < audioInCount; i++) {
-            seededDevices.push(makeDevice('audioinput', hex64(rng), i === 0 ? sharedAudioGrp : hex64(rng)));
+              if (Ctor.prototype.getSupportedExtensions && (blockedExts.size > 0 || blockedExtPrefixes.length > 0)) {
+                const origGetExts = Ctor.prototype.getSupportedExtensions;
+                const wrappedExts = markNative(function getSupportedExtensions() {
+                  const list = origGetExts.apply(this, arguments);
+                  return Array.isArray(list) ? list.filter((e) => !isExtBlocked(e)) : list;
+                }, 'getSupportedExtensions');
+                try {
+                  WObj.defineProperty(Ctor.prototype, 'getSupportedExtensions', { value: wrappedExts, writable: true, configurable: true });
+                } catch {}
+              }
+              if (Ctor.prototype.getExtension && (blockedExts.size > 0 || blockedExtPrefixes.length > 0)) {
+                const origGetExt = Ctor.prototype.getExtension;
+                const wrappedExt = markNative(function getExtension(name) {
+                  if (isExtBlocked(name)) return null;
+                  return origGetExt.apply(this, arguments);
+                }, 'getExtension');
+                try {
+                  WObj.defineProperty(Ctor.prototype, 'getExtension', { value: wrappedExt, writable: true, configurable: true });
+                } catch {}
+              }
+            };
+            patchWebGL(win.WebGLRenderingContext);
+            patchWebGL(win.WebGL2RenderingContext);
           }
-          for (let i = 0; i < videoInCount; i++) {
-            seededDevices.push(makeDevice('videoinput', hex64(rng), hex64(rng)));
-          }
-          seededDevices.push(makeDevice('audiooutput', 'default', sharedAudioGrp));
-          for (let i = 0; i < audioOutCount; i++) {
-            seededDevices.push(makeDevice('audiooutput', hex64(rng), i === 0 ? sharedAudioGrp : hex64(rng)));
-          }
-          const wrappedEnum = markNative(async function enumerateDevices() {
-            return seededDevices.slice();
-          }, 'enumerateDevices');
-          try {
-            Object.defineProperty(MediaDevices.prototype, 'enumerateDevices', { value: wrappedEnum, writable: true, configurable: true });
-          } catch {}
-        }
 
-        // 10. Deterministic Seed-Based SpeechSynthesis Voices Isolation (preserves real SpeechSynthesisVoice instances)
-        if (CFG.speechVoicesMode !== '1' && window.SpeechSynthesis && SpeechSynthesis.prototype && SpeechSynthesis.prototype.getVoices) {
-          const origGetVoices = SpeechSynthesis.prototype.getVoices;
-          const wrappedGetVoices = markNative(function getVoices() {
-            const real = origGetVoices.call(this);
-            if (!Array.isArray(real) || real.length <= 2) return real;
-            const rng = makeRng(CFG.seed ^ 0x3b9aca07);
-            const primaryLang = String(navigator.language || 'en-US').toLowerCase().split('-')[0];
-            const mustKeep = [];
-            const pool = [];
-            for (const v of real) {
-              const vl = String(v.lang || '').toLowerCase();
-              if (v.default || vl.startsWith(primaryLang)) mustKeep.push(v);
-              else pool.push(v);
-            }
-            const selected = mustKeep.slice(0, Math.max(1, Math.min(mustKeep.length, 2 + Math.floor(rng() * 3))));
-            for (const v of pool) {
-              if (rng() < 0.45) selected.push(v);
-            }
-            return selected.length ? selected : real.slice(0, 2);
-          }, 'getVoices');
-          try {
-            Object.defineProperty(SpeechSynthesis.prototype, 'getVoices', { value: wrappedGetVoices, writable: true, configurable: true });
-          } catch {}
-        }
+          // 2. WebGPU Adapter Alignment (eliminates WebGPU vs WebGL hardware cross-check mismatch!)
+          if (CFG.gpuProfile && CFG.gpuProfile.webgpu && win.GPU && win.GPU.prototype && win.GPU.prototype.requestAdapter) {
+            const wg = CFG.gpuProfile.webgpu;
+            const origReq = win.GPU.prototype.requestAdapter;
+            const wrappedReq = markNative(async function requestAdapter(options) {
+              const adapter = await origReq.apply(this, arguments);
+              if (!adapter) return adapter;
+              const fakeInfo = WObj.create(win.GPUAdapterInfo ? win.GPUAdapterInfo.prototype : WObj.prototype);
+              defineGetter(fakeInfo, 'vendor', wg.vendor || '');
+              defineGetter(fakeInfo, 'architecture', wg.architecture || '');
+              defineGetter(fakeInfo, 'device', wg.device || '');
+              defineGetter(fakeInfo, 'description', wg.description || '');
+              defineGetter(fakeInfo, 'subgroupMinSize', 32);
+              defineGetter(fakeInfo, 'subgroupMaxSize', 32);
+              defineGetter(fakeInfo, 'isFallbackAdapter', false);
+              try {
+                defineGetter(adapter, 'info', fakeInfo);
+                if (typeof adapter.requestAdapterInfo === 'function') {
+                  WObj.defineProperty(adapter, 'requestAdapterInfo', {
+                    value: markNative(async function requestAdapterInfo() { return fakeInfo; }, 'requestAdapterInfo'),
+                    configurable: true,
+                  });
+                }
+              } catch {}
+              return adapter;
+            }, 'requestAdapter');
+            try {
+              WObj.defineProperty(win.GPU.prototype, 'requestAdapter', { value: wrappedReq, writable: true, configurable: true });
+            } catch {}
+          }
 
-        // 11. Origin-Aware Port Scan Protection (blocks remote sites from probing 127.0.0.1 / localhost / [::1])
-        if (CFG.portScanProtect && (location.protocol === 'http:' || location.protocol === 'https:')) {
-          const isLoopbackHost = (h) => {
-            const s = String(h || '').toLowerCase().replace(/^\\[|\\]$/g, '');
-            if (!s) return false;
-            return (
-              s === 'localhost' ||
-              s.endsWith('.localhost') ||
-              s === '0.0.0.0' ||
-              s === '::1' ||
-              s === '::' ||
-              s === '0:0:0:0:0:0:0:1' ||
-              /^127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$/.test(s)
-            );
-          };
-          if (!isLoopbackHost(location.hostname)) {
+          // 3. Screen Fallback (ONLY when native C++ --fingerprint-screen-width/height not active, plus non-default DPR/colorDepth)
+          if (!CFG.hasNativeScreen && CFG.screenW > 0 && CFG.screenH > 0 && win.Screen && win.Screen.prototype) {
+            defineGetter(win.Screen.prototype, 'width', CFG.screenW);
+            defineGetter(win.Screen.prototype, 'height', CFG.screenH);
+            defineGetter(win.Screen.prototype, 'availWidth', CFG.screenW);
+            defineGetter(win.Screen.prototype, 'availHeight', Math.max(200, CFG.screenH - 40));
+          }
+          if (CFG.colorDepth > 0 && win.Screen && win.Screen.prototype) {
+            defineGetter(win.Screen.prototype, 'colorDepth', CFG.colorDepth);
+            defineGetter(win.Screen.prototype, 'pixelDepth', CFG.colorDepth);
+          }
+          if (CFG.dpr > 0) {
+            defineGetter(win, 'devicePixelRatio', CFG.dpr);
+          }
+
+          // 4. Navigator: deviceMemory, maxTouchPoints, doNotTrack, Battery & legacy userAgentData
+          if (win.Navigator && win.Navigator.prototype) {
+            const NavP = win.Navigator.prototype;
+            if (CFG.deviceMemory > 0) {
+              defineGetter(NavP, 'deviceMemory', CFG.deviceMemory);
+            }
+            if (CFG.isMobile) {
+              defineGetter(NavP, 'maxTouchPoints', CFG.maxTouchPoints || 5);
+            }
+            if (CFG.doNotTrack === '1') {
+              defineGetter(NavP, 'doNotTrack', '1');
+            } else if (CFG.doNotTrack === '2') {
+              defineGetter(NavP, 'doNotTrack', '0');
+            }
+            if (CFG.uaMeta && win.navigator && win.navigator.userAgentData) {
+              const m = CFG.uaMeta;
+              const fullVer = (m.fullVersionList && m.fullVersionList[0] && m.fullVersionList[0].version) || '';
+              const fakeUad = {
+                brands: m.brands || [],
+                mobile: Boolean(m.mobile),
+                platform: m.platform || 'Windows',
+                toJSON: markNative(function toJSON() {
+                  return { brands: m.brands || [], mobile: Boolean(m.mobile), platform: m.platform || 'Windows' };
+                }, 'toJSON'),
+                getHighEntropyValues: markNative(async function getHighEntropyValues(hints) {
+                  const base = {
+                    brands: m.brands || [],
+                    mobile: Boolean(m.mobile),
+                    platform: m.platform || 'Windows',
+                  };
+                  const map = {
+                    architecture: m.architecture || 'x86',
+                    bitness: m.bitness || '64',
+                    fullVersionList: m.fullVersionList || [],
+                    model: m.model || '',
+                    platformVersion: m.platformVersion || '14.0.0',
+                    uaFullVersion: fullVer,
+                    wow64: Boolean(m.wow64),
+                  };
+                  for (const h of Array.isArray(hints) ? hints : []) {
+                    if (h in map) base[h] = map[h];
+                  }
+                  return base;
+                }, 'getHighEntropyValues'),
+              };
+              defineGetter(NavP, 'userAgentData', fakeUad);
+            }
+
+            // Battery isolation (matches BitBrowser: 100% plugged-in desktop on PC, seeded realistic level on Mobile)
+            if (typeof NavP.getBattery === 'function') {
+              const bRng = makeRng(CFG.seed ^ 0x2f6e2b1);
+              const charging = CFG.isMobile ? bRng() > 0.65 : true;
+              const level = CFG.isMobile ? Math.round((0.28 + bRng() * 0.68) * 100) / 100 : 1.0;
+              const chargingTime = charging ? (level >= 1 ? 0 : Math.floor(600 + bRng() * 3600)) : Infinity;
+              const dischargingTime = charging ? Infinity : Math.floor(3600 + bRng() * 18000);
+              const fakeBattery = WObj.create(win.BatteryManager ? win.BatteryManager.prototype : win.EventTarget.prototype);
+              defineGetter(fakeBattery, 'charging', charging);
+              defineGetter(fakeBattery, 'chargingTime', chargingTime);
+              defineGetter(fakeBattery, 'dischargingTime', dischargingTime);
+              defineGetter(fakeBattery, 'level', level);
+              defineGetter(fakeBattery, 'onchargingchange', null);
+              defineGetter(fakeBattery, 'onchargingtimechange', null);
+              defineGetter(fakeBattery, 'ondischargingtimechange', null);
+              defineGetter(fakeBattery, 'onlevelchange', null);
+              const wrappedGetBattery = markNative(async function getBattery() {
+                return fakeBattery;
+              }, 'getBattery');
+              try {
+                WObj.defineProperty(NavP, 'getBattery', { value: wrappedGetBattery, writable: true, configurable: true });
+              } catch {}
+            }
+          }
+
+          // 5. StorageQuota Isolation (prevents exact host SSD capacity cross-window correlation)
+          if (win.StorageManager && win.StorageManager.prototype && win.StorageManager.prototype.estimate) {
+            const rng = makeRng(CFG.seed ^ 0x6c8e9cf5);
+            const tiersGb = [128, 256, 256, 512, 512, 1024, 2048];
+            const chosenGb = tiersGb[Math.floor(rng() * tiersGb.length)];
+            const jitterMb = Math.floor(rng() * 4096) - 2048;
+            const seededQuota = Math.max(10737418240, Math.round((chosenGb * 0.6 * 1024 + jitterMb) * 1048576));
+            const origEst = win.StorageManager.prototype.estimate;
+            const wrappedEst = markNative(async function estimate() {
+              const real = await origEst.apply(this, arguments);
+              const usage = (real && Number(real.usage)) || 0;
+              const quota = Math.max(seededQuota, usage + 1073741824);
+              return WObj.assign({}, real, { quota, usage });
+            }, 'estimate');
+            try {
+              WObj.defineProperty(win.StorageManager.prototype, 'estimate', { value: wrappedEst, writable: true, configurable: true });
+            } catch {}
+          }
+
+          // 6. Permissions.query Alignment
+          if (win.Permissions && win.Permissions.prototype && win.Permissions.prototype.query) {
+            const origQuery = win.Permissions.prototype.query;
+            const wrappedQuery = markNative(async function query(desc) {
+              const res = await origQuery.apply(this, arguments);
+              const name = desc && desc.name;
+              let overrideState = '';
+              if (name === 'geolocation') {
+                if (CFG.positionMode === '1') overrideState = 'granted';
+                else if (CFG.positionMode === '2') overrideState = 'denied';
+              } else if (name === 'notifications' && CFG.disableNotifications) {
+                overrideState = 'denied';
+              }
+              if (overrideState && res) {
+                try { defineGetter(res, 'state', overrideState); } catch {}
+              }
+              return res;
+            }, 'query');
+            try {
+              WObj.defineProperty(win.Permissions.prototype, 'query', { value: wrappedQuery, writable: true, configurable: true });
+            } catch {}
+          }
+
+          // 7. Local Font Access API Guard
+          if (CFG.fontType !== '1' && typeof win.queryLocalFonts === 'function') {
+            const wrappedFonts = markNative(async function queryLocalFonts() {
+              throw new WDOMException('Permission denied.', 'NotAllowedError');
+            }, 'queryLocalFonts');
+            try {
+              WObj.defineProperty(win, 'queryLocalFonts', { value: wrappedFonts, writable: true, configurable: true });
+            } catch {}
+          }
+
+          // 8. WebRTC Full 3-Mode Guard
+          if (CFG.webRTCMode === '2') {
+            try {
+              WObj.defineProperty(win, 'RTCPeerConnection', { value: undefined, configurable: true });
+              WObj.defineProperty(win, 'webkitRTCPeerConnection', { value: undefined, configurable: true });
+              WObj.defineProperty(win, 'mozRTCPeerConnection', { value: undefined, configurable: true });
+            } catch {}
+          } else if (CFG.webRTCMode === '0' && CFG.exitIp && typeof win.RTCPeerConnection === 'function') {
+            const ipRng = makeRng(CFG.seed ^ 0x4a7b2c1d);
+            const fakeLanIp = '192.168.' + (1 + Math.floor(ipRng() * 250)) + '.' + (10 + Math.floor(ipRng() * 235));
+            const publicIp = CFG.exitIp;
+            const isPrivateIp = (ip) => /^(10\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.|127\\.|169\\.254\\.)/.test(ip);
+            const rewriteSdp = (sdp) => {
+              if (!sdp || typeof sdp !== 'string') return sdp;
+              return sdp.replace(/\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b/g, (ip) => {
+                if (ip === '0.0.0.0') return ip;
+                return isPrivateIp(ip) ? fakeLanIp : publicIp;
+              });
+            };
+            const patchDesc = (desc) => {
+              if (!desc || !desc.sdp) return desc;
+              return { type: desc.type, sdp: rewriteSdp(desc.sdp) };
+            };
+            const OrigRTC = win.RTCPeerConnection;
+            const WRTCICECand = win.RTCIceCandidate;
+            const patchCandidateEvent = (ev) => {
+              if (!ev || !ev.candidate || !ev.candidate.candidate) return ev;
+              const rewritten = rewriteSdp(ev.candidate.candidate);
+              if (rewritten === ev.candidate.candidate) return ev;
+              const newCand = new WRTCICECand({
+                candidate: rewritten,
+                sdpMid: ev.candidate.sdpMid,
+                sdpMLineIndex: ev.candidate.sdpMLineIndex,
+                usernameFragment: ev.candidate.usernameFragment,
+              });
+              return new Proxy(ev, {
+                get(target, prop) {
+                  if (prop === 'candidate') return newCand;
+                  const val = Reflect.get(target, prop, target);
+                  return typeof val === 'function' ? val.bind(target) : val;
+                },
+              });
+            };
+            const WrappedRTC = markNative(function RTCPeerConnection(config, constraints) {
+              const pc = new OrigRTC(config, constraints);
+              const origAdd = pc.addEventListener.bind(pc);
+              WObj.defineProperty(pc, 'addEventListener', {
+                value: markNative(function addEventListener(type, listener, opts) {
+                  if (type === 'icecandidate' && typeof listener === 'function') {
+                    return origAdd(type, function(ev) { return listener.call(this, patchCandidateEvent(ev)); }, opts);
+                  }
+                  return origAdd(type, listener, opts);
+                }, 'addEventListener'),
+                configurable: true,
+              });
+              let userOnIce = null;
+              WObj.defineProperty(pc, 'onicecandidate', {
+                get: markNative(function() { return userOnIce; }, 'get onicecandidate'),
+                set: markNative(function(fn) {
+                  userOnIce = fn;
+                  const desc = WObj.getOwnPropertyDescriptor(OrigRTC.prototype, 'onicecandidate');
+                  if (desc && desc.set) {
+                    desc.set.call(pc, typeof fn === 'function' ? function(ev) { return fn.call(this, patchCandidateEvent(ev)); } : null);
+                  }
+                }, 'set onicecandidate'),
+                configurable: true,
+              });
+              for (const prop of ['localDescription', 'currentLocalDescription', 'pendingLocalDescription']) {
+                const desc = WObj.getOwnPropertyDescriptor(OrigRTC.prototype, prop);
+                if (desc && desc.get) {
+                  WObj.defineProperty(pc, prop, {
+                    get: markNative(function() { return patchDesc(desc.get.call(pc)); }, 'get ' + prop),
+                    configurable: true,
+                  });
+                }
+              }
+              return pc;
+            }, 'RTCPeerConnection');
+            WrappedRTC.prototype = OrigRTC.prototype;
+            try {
+              WObj.defineProperty(win, 'RTCPeerConnection', { value: WrappedRTC, writable: true, configurable: true });
+              if (win.webkitRTCPeerConnection) {
+                WObj.defineProperty(win, 'webkitRTCPeerConnection', { value: WrappedRTC, writable: true, configurable: true });
+              }
+            } catch {}
+          }
+
+          // 9. Deterministic Seed-Based MediaDevices Isolation
+          if (CFG.mediaDeviceMode !== '1' && win.MediaDevices && win.MediaDevices.prototype && win.MediaDevices.prototype.enumerateDevices) {
+            const rng = makeRng(CFG.seed ^ 0x51a7b3c9);
+            const audioInCount = 1 + (Math.floor(rng() * 2));
+            const audioOutCount = 1 + (Math.floor(rng() * 2));
+            const videoInCount = rng() > 0.25 ? 1 : 0;
+            const makeDevice = (kind, deviceId, groupId) => {
+              const obj = WObj.create(win.MediaDeviceInfo ? win.MediaDeviceInfo.prototype : WObj.prototype);
+              defineGetter(obj, 'deviceId', deviceId);
+              defineGetter(obj, 'kind', kind);
+              defineGetter(obj, 'label', '');
+              defineGetter(obj, 'groupId', groupId);
+              WObj.defineProperty(obj, 'toJSON', {
+                value: markNative(function toJSON() {
+                  return { deviceId, kind, label: '', groupId };
+                }, 'toJSON'),
+                configurable: true,
+              });
+              return obj;
+            };
+            const seededDevices = [];
+            const sharedAudioGrp = hex64(rng);
+            seededDevices.push(makeDevice('audioinput', 'default', sharedAudioGrp));
+            for (let i = 0; i < audioInCount; i++) {
+              seededDevices.push(makeDevice('audioinput', hex64(rng), i === 0 ? sharedAudioGrp : hex64(rng)));
+            }
+            for (let i = 0; i < videoInCount; i++) {
+              seededDevices.push(makeDevice('videoinput', hex64(rng), hex64(rng)));
+            }
+            seededDevices.push(makeDevice('audiooutput', 'default', sharedAudioGrp));
+            for (let i = 0; i < audioOutCount; i++) {
+              seededDevices.push(makeDevice('audiooutput', hex64(rng), i === 0 ? sharedAudioGrp : hex64(rng)));
+            }
+            const wrappedEnum = markNative(async function enumerateDevices() {
+              return seededDevices.slice();
+            }, 'enumerateDevices');
+            try {
+              WObj.defineProperty(win.MediaDevices.prototype, 'enumerateDevices', { value: wrappedEnum, writable: true, configurable: true });
+            } catch {}
+          }
+
+          // 10. Deterministic Seed-Based SpeechSynthesis Voices Isolation
+          if (CFG.speechVoicesMode !== '1' && win.SpeechSynthesis && win.SpeechSynthesis.prototype && win.SpeechSynthesis.prototype.getVoices) {
+            const origGetVoices = win.SpeechSynthesis.prototype.getVoices;
+            const wrappedGetVoices = markNative(function getVoices() {
+              const real = origGetVoices.call(this);
+              if (!Array.isArray(real) || real.length <= 2) return real;
+              const rng = makeRng(CFG.seed ^ 0x3b9aca07);
+              const primaryLang = String((win.navigator && win.navigator.language) || 'en-US').toLowerCase().split('-')[0];
+              const mustKeep = [];
+              const pool = [];
+              for (const v of real) {
+                const vl = String(v.lang || '').toLowerCase();
+                if (v.default || vl.startsWith(primaryLang)) mustKeep.push(v);
+                else pool.push(v);
+              }
+              const selected = mustKeep.slice(0, Math.max(1, Math.min(mustKeep.length, 2 + Math.floor(rng() * 3))));
+              for (const v of pool) {
+                if (rng() < 0.45) selected.push(v);
+              }
+              return selected.length ? selected : real.slice(0, 2);
+            }, 'getVoices');
+            try {
+              WObj.defineProperty(win.SpeechSynthesis.prototype, 'getVoices', { value: wrappedGetVoices, writable: true, configurable: true });
+            } catch {}
+          }
+
+          // 11. Origin-Aware Port Scan Protection (HTTP/WS/DOM + CSS url() probes)
+          const effHost = (() => {
+            try {
+              const p = win.location && win.location.protocol;
+              if (p === 'http:' || p === 'https:') return win.location.hostname;
+            } catch {}
+            return rootOriginHost;
+          })();
+          if (CFG.portScanProtect && effHost && !isLoopbackHost(effHost)) {
             const allowPorts = new Set(Array.isArray(CFG.portWhitelist) ? CFG.portWhitelist : []);
+            const baseHref = (() => {
+              try {
+                const h = win.location && win.location.href;
+                return h && /^https?:/i.test(h) ? h : rootBaseHref;
+              } catch {
+                return rootBaseHref;
+              }
+            })();
             const isBlockedTarget = (rawUrl) => {
               if (!rawUrl) return false;
               try {
-                const u = new URL(String(rawUrl), location.href);
+                const u = new URL(String(rawUrl), baseHref || 'https://invalid.local/');
                 if (!/^(https?|wss?):$/i.test(u.protocol)) return false;
                 if (!isLoopbackHost(u.hostname)) return false;
                 const port = u.port ? Number(u.port) : (u.protocol === 'https:' || u.protocol === 'wss:' ? 443 : 80);
@@ -3642,35 +3784,45 @@ class HostBrowserManager {
                 return false;
               }
             };
+            const hasBlockedCssUrl = (cssVal) => {
+              if (!cssVal || typeof cssVal !== 'string') return false;
+              if (!/url\\s*\\(/i.test(cssVal)) return false;
+              const re = /url\\s*\\(\\s*['"]?([^'"\\)]+)['"]?\\s*\\)/gi;
+              let m;
+              while ((m = re.exec(cssVal)) !== null) {
+                if (isBlockedTarget(m[1].trim())) return true;
+              }
+              return false;
+            };
 
-            if (typeof window.fetch === 'function') {
-              const origFetch = window.fetch.bind(window);
+            if (typeof win.fetch === 'function') {
+              const origFetch = win.fetch.bind(win);
               const wrappedFetch = markNative(function fetch(input, init) {
                 const url = typeof input === 'string' ? input : (input && input.url);
                 if (isBlockedTarget(url)) {
-                  return Promise.reject(new TypeError('Failed to fetch'));
+                  return Promise.reject(new WTypeError('Failed to fetch'));
                 }
                 return origFetch(input, init);
               }, 'fetch');
-              try { Object.defineProperty(window, 'fetch', { value: wrappedFetch, writable: true, configurable: true }); } catch {}
+              try { WObj.defineProperty(win, 'fetch', { value: wrappedFetch, writable: true, configurable: true }); } catch {}
             }
 
-            if (window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
-              const origOpen = XMLHttpRequest.prototype.open;
+            if (win.XMLHttpRequest && win.XMLHttpRequest.prototype && win.XMLHttpRequest.prototype.open) {
+              const origOpen = win.XMLHttpRequest.prototype.open;
               const wrappedOpen = markNative(function open(method, url) {
                 if (isBlockedTarget(url)) {
-                  throw new DOMException('Access to local network resource is blocked.', 'SecurityError');
+                  throw new WDOMException('Access to local network resource is blocked.', 'SecurityError');
                 }
                 return origOpen.apply(this, arguments);
               }, 'open');
-              try { Object.defineProperty(XMLHttpRequest.prototype, 'open', { value: wrappedOpen, writable: true, configurable: true }); } catch {}
+              try { WObj.defineProperty(win.XMLHttpRequest.prototype, 'open', { value: wrappedOpen, writable: true, configurable: true }); } catch {}
             }
 
-            if (typeof window.WebSocket === 'function') {
-              const OrigWS = window.WebSocket;
+            if (typeof win.WebSocket === 'function') {
+              const OrigWS = win.WebSocket;
               const WrappedWS = markNative(function WebSocket(url, protocols) {
                 if (isBlockedTarget(url)) {
-                  throw new DOMException("Failed to construct 'WebSocket': The URL is blocked.", 'SecurityError');
+                  throw new WDOMException("Failed to construct 'WebSocket': The URL is blocked.", 'SecurityError');
                 }
                 return protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
               }, 'WebSocket');
@@ -3679,14 +3831,14 @@ class HostBrowserManager {
               WrappedWS.OPEN = OrigWS.OPEN;
               WrappedWS.CLOSING = OrigWS.CLOSING;
               WrappedWS.CLOSED = OrigWS.CLOSED;
-              try { Object.defineProperty(window, 'WebSocket', { value: WrappedWS, writable: true, configurable: true }); } catch {}
+              try { WObj.defineProperty(win, 'WebSocket', { value: WrappedWS, writable: true, configurable: true }); } catch {}
             }
 
-            if (typeof window.EventSource === 'function') {
-              const OrigES = window.EventSource;
+            if (typeof win.EventSource === 'function') {
+              const OrigES = win.EventSource;
               const WrappedES = markNative(function EventSource(url, init) {
                 if (isBlockedTarget(url)) {
-                  throw new DOMException("Failed to construct 'EventSource': The URL is blocked.", 'SecurityError');
+                  throw new WDOMException("Failed to construct 'EventSource': The URL is blocked.", 'SecurityError');
                 }
                 return init !== undefined ? new OrigES(url, init) : new OrigES(url);
               }, 'EventSource');
@@ -3694,53 +3846,184 @@ class HostBrowserManager {
               WrappedES.CONNECTING = OrigES.CONNECTING;
               WrappedES.OPEN = OrigES.OPEN;
               WrappedES.CLOSED = OrigES.CLOSED;
-              try { Object.defineProperty(window, 'EventSource', { value: WrappedES, writable: true, configurable: true }); } catch {}
+              try { WObj.defineProperty(win, 'EventSource', { value: WrappedES, writable: true, configurable: true }); } catch {}
             }
 
-            if (navigator && typeof navigator.sendBeacon === 'function') {
-              const origBeacon = navigator.sendBeacon.bind(navigator);
+            if (win.Navigator && win.Navigator.prototype && typeof win.Navigator.prototype.sendBeacon === 'function') {
+              const origBeacon = win.Navigator.prototype.sendBeacon;
               const wrappedBeacon = markNative(function sendBeacon(url, data) {
                 if (isBlockedTarget(url)) return false;
-                return origBeacon(url, data);
+                return origBeacon.apply(this, arguments);
               }, 'sendBeacon');
-              try { Object.defineProperty(Navigator.prototype, 'sendBeacon', { value: wrappedBeacon, writable: true, configurable: true }); } catch {}
+              try { WObj.defineProperty(win.Navigator.prototype, 'sendBeacon', { value: wrappedBeacon, writable: true, configurable: true }); } catch {}
             }
 
-            // Guard DOM image/script/link/iframe/object/embed + setAttribute localhost probes
             const guardUrlProp = (Ctor, prop) => {
               if (!Ctor || !Ctor.prototype) return;
-              const desc = Object.getOwnPropertyDescriptor(Ctor.prototype, prop);
+              const desc = WObj.getOwnPropertyDescriptor(Ctor.prototype, prop);
               if (!desc || !desc.set || !desc.get) return;
               const wrappedSet = markNative(function(val) {
                 if (isBlockedTarget(val)) return;
                 return desc.set.call(this, val);
               }, 'set ' + prop);
               try {
-                Object.defineProperty(Ctor.prototype, prop, { get: desc.get, set: wrappedSet, configurable: true, enumerable: true });
+                WObj.defineProperty(Ctor.prototype, prop, { get: desc.get, set: wrappedSet, configurable: true, enumerable: true });
               } catch {}
             };
-            guardUrlProp(window.HTMLImageElement, 'src');
-            guardUrlProp(window.HTMLScriptElement, 'src');
-            guardUrlProp(window.HTMLLinkElement, 'href');
-            guardUrlProp(window.HTMLIFrameElement, 'src');
-            guardUrlProp(window.HTMLObjectElement, 'data');
-            guardUrlProp(window.HTMLEmbedElement, 'src');
+            guardUrlProp(win.HTMLImageElement, 'src');
+            guardUrlProp(win.HTMLScriptElement, 'src');
+            guardUrlProp(win.HTMLLinkElement, 'href');
+            guardUrlProp(win.HTMLIFrameElement, 'src');
+            guardUrlProp(win.HTMLObjectElement, 'data');
+            guardUrlProp(win.HTMLEmbedElement, 'src');
 
-            if (window.Element && Element.prototype && Element.prototype.setAttribute) {
-              const origSetAttr = Element.prototype.setAttribute;
+            if (win.Element && win.Element.prototype && win.Element.prototype.setAttribute) {
+              const origSetAttr = win.Element.prototype.setAttribute;
               const wrappedSetAttr = markNative(function setAttribute(name, value) {
                 const n = String(name || '').toLowerCase();
                 if ((n === 'src' || n === 'href' || n === 'data') && isBlockedTarget(value)) {
                   return;
                 }
+                if (n === 'style' && hasBlockedCssUrl(value)) {
+                  return;
+                }
                 return origSetAttr.apply(this, arguments);
               }, 'setAttribute');
               try {
-                Object.defineProperty(Element.prototype, 'setAttribute', { value: wrappedSetAttr, writable: true, configurable: true });
+                WObj.defineProperty(win.Element.prototype, 'setAttribute', { value: wrappedSetAttr, writable: true, configurable: true });
+              } catch {}
+            }
+
+            // Guard CSS background-image / cssText / setProperty localhost url() port probes
+            if (win.CSSStyleDeclaration && win.CSSStyleDeclaration.prototype) {
+              const cssProto = win.CSSStyleDeclaration.prototype;
+              if (typeof cssProto.setProperty === 'function') {
+                const origSetProp = cssProto.setProperty;
+                const wrappedSetProp = markNative(function setProperty(prop, value, priority) {
+                  if (hasBlockedCssUrl(value)) return;
+                  return origSetProp.apply(this, arguments);
+                }, 'setProperty');
+                try {
+                  WObj.defineProperty(cssProto, 'setProperty', { value: wrappedSetProp, writable: true, configurable: true });
+                } catch {}
+              }
+              const cssTextDesc = WObj.getOwnPropertyDescriptor(cssProto, 'cssText');
+              if (cssTextDesc && cssTextDesc.set && cssTextDesc.get) {
+                const wrappedCssTextSet = markNative(function(val) {
+                  if (hasBlockedCssUrl(val)) return;
+                  return cssTextDesc.set.call(this, val);
+                }, 'set cssText');
+                try {
+                  WObj.defineProperty(cssProto, 'cssText', { get: cssTextDesc.get, set: wrappedCssTextSet, configurable: true, enumerable: true });
+                } catch {}
+              }
+            }
+            // In Blink (Chromium 148), style.backgroundImage / style.background are own named-property
+            // interceptors on each CSSStyleDeclaration instance. Wrap el.style with a WeakMap-cached Proxy
+            // (preserving instanceof CSSStyleDeclaration & el.style === el.style identity) to block localhost url().
+            const styleProxyCache = new WeakMap();
+            const wrapStyleGetter = (proto) => {
+              if (!proto) return;
+              const stDesc = WObj.getOwnPropertyDescriptor(proto, 'style');
+              if (!stDesc || !stDesc.get) return;
+              const origStyleGet = stDesc.get;
+              const wrappedStyleGet = markNative(function() {
+                const raw = origStyleGet.call(this);
+                if (!raw || typeof raw !== 'object') return raw;
+                let px = styleProxyCache.get(raw);
+                if (!px) {
+                  px = new win.Proxy(raw, {
+                    get(target, prop) {
+                      const v = win.Reflect.get(target, prop, target);
+                      return typeof v === 'function' ? v.bind(target) : v;
+                    },
+                    set(target, prop, val) {
+                      if (typeof val === 'string' && hasBlockedCssUrl(val)) return true;
+                      return win.Reflect.set(target, prop, val, target);
+                    },
+                  });
+                  styleProxyCache.set(raw, px);
+                }
+                return px;
+              }, 'get style');
+              try {
+                WObj.defineProperty(proto, 'style', {
+                  get: wrappedStyleGet,
+                  set: stDesc.set,
+                  configurable: true,
+                  enumerable: true,
+                });
+              } catch {}
+            };
+            wrapStyleGetter(win.HTMLElement && win.HTMLElement.prototype);
+            wrapStyleGetter(win.SVGElement && win.SVGElement.prototype);
+          }
+
+          // 12. Same-Origin about:blank / srcdoc Iframe & Popup Realm Guard
+          // Prevents CreepJS / Cloudflare / DataDome from reading clean unpatched prototypes via iframe.contentWindow!
+          if (win.HTMLIFrameElement && win.HTMLIFrameElement.prototype) {
+            const cwDesc = WObj.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentWindow');
+            if (cwDesc && cwDesc.get) {
+              const origCwGet = cwDesc.get;
+              try {
+                WObj.defineProperty(win.HTMLIFrameElement.prototype, 'contentWindow', {
+                  get: markNative(function() {
+                    const cw = origCwGet.call(this);
+                    if (cw) applyToRealm(cw);
+                    return cw;
+                  }, 'get contentWindow'),
+                  configurable: true,
+                  enumerable: true,
+                });
+              } catch {}
+            }
+            const cdDesc = WObj.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentDocument');
+            if (cdDesc && cdDesc.get) {
+              const origCdGet = cdDesc.get;
+              try {
+                WObj.defineProperty(win.HTMLIFrameElement.prototype, 'contentDocument', {
+                  get: markNative(function() {
+                    const cd = origCdGet.call(this);
+                    if (cd && cd.defaultView) applyToRealm(cd.defaultView);
+                    return cd;
+                  }, 'get contentDocument'),
+                  configurable: true,
+                  enumerable: true,
+                });
               } catch {}
             }
           }
-        }
+          if (win.HTMLObjectElement && win.HTMLObjectElement.prototype) {
+            const ocwDesc = WObj.getOwnPropertyDescriptor(win.HTMLObjectElement.prototype, 'contentWindow');
+            if (ocwDesc && ocwDesc.get) {
+              const origOcwGet = ocwDesc.get;
+              try {
+                WObj.defineProperty(win.HTMLObjectElement.prototype, 'contentWindow', {
+                  get: markNative(function() {
+                    const cw = origOcwGet.call(this);
+                    if (cw) applyToRealm(cw);
+                    return cw;
+                  }, 'get contentWindow'),
+                  configurable: true,
+                  enumerable: true,
+                });
+              } catch {}
+            }
+          }
+          if (typeof win.open === 'function') {
+            const origWinOpen = win.open;
+            const wrappedWinOpen = markNative(function open() {
+              const popup = origWinOpen.apply(this, arguments);
+              if (popup) applyToRealm(popup);
+              return popup;
+            }, 'open');
+            try {
+              WObj.defineProperty(win, 'open', { value: wrappedWinOpen, writable: true, configurable: true });
+            } catch {}
+          }
+        };
+
+        applyToRealm(window);
       })();
     `;
   }

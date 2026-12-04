@@ -358,9 +358,11 @@ pub fn build_chromium_args_str(
     }
 
     // Proxy server (direct for unauth, or local Rust bridge for auth/SSH)
+    // Explicitly bypass loopback so desktop OAuth callbacks (e.g. http://localhost:51944/auth/callback)
+    // always reach the local machine directly instead of failing through remote SOCKS5/HTTP proxies.
     if let Some(ps) = proxy_server {
         args.push(format!("--proxy-server={}", ps));
-        args.push("--proxy-bypass-list=<-loopback>".into());
+        args.push("--proxy-bypass-list=localhost;127.0.0.1;[::1];*.localhost".into());
     }
 
     // Window position & size
