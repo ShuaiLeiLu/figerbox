@@ -1,5 +1,5 @@
-import React from 'react';
-import { AlertCircle, CheckCircle2, Loader2, Wifi } from 'lucide-react';
+import React, { useState } from 'react';
+import { AlertCircle, CheckCircle2, Eye, EyeOff, Loader2, Wifi } from 'lucide-react';
 import type { BrowserProfile, IpGeoResult, ProxyItem } from '../../../types';
 import { Field, Segment } from '../../ui';
 import { SectionHeading } from './parts';
@@ -15,7 +15,10 @@ interface ProxySectionProps {
   checkErr: string;
 }
 
-export const ProxySection: React.FC<ProxySectionProps> = ({ form, setForm, proxies, handleHostBlur, checkingProxy, handleCheckProxy, checkRes, checkErr }) => (
+export const ProxySection: React.FC<ProxySectionProps> = ({ form, setForm, proxies, handleHostBlur, checkingProxy, handleCheckProxy, checkRes, checkErr }) => {
+  const [showProxyPwd, setShowProxyPwd] = useState(false);
+
+  return (
   <>
     <SectionHeading title="代理设置" />
     <div className="space-y-4">
@@ -108,13 +111,24 @@ export const ProxySection: React.FC<ProxySectionProps> = ({ form, setForm, proxi
                   />
                 </Field>
                 <Field label="代理密码">
-                  <input
-                    type="password"
-                    value={form.proxyPassword || ''}
-                    onChange={(e) => setForm({ ...form, proxyPassword: e.target.value })}
-                    placeholder="请输入密码（选填）"
-                    className="field w-full"
-                  />
+                  <div className="relative min-w-0">
+                    <input
+                      type={showProxyPwd ? 'text' : 'password'}
+                      value={form.proxyPassword || ''}
+                      onChange={(e) => setForm({ ...form, proxyPassword: e.target.value })}
+                      placeholder="请输入密码（选填）"
+                      className="field w-full !pr-9"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowProxyPwd((v) => !v)}
+                      title={showProxyPwd ? '隐藏密码' : '显示密码'}
+                      aria-label={showProxyPwd ? '隐藏密码' : '显示密码'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-48 hover:text-ink transition-colors p-0.5"
+                    >
+                      {showProxyPwd ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
                 </Field>
               </div>
             </>
@@ -147,4 +161,5 @@ export const ProxySection: React.FC<ProxySectionProps> = ({ form, setForm, proxi
       </div>
     </div>
   </>
-);
+  );
+};

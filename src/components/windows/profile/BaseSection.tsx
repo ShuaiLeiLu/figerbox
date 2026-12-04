@@ -1,5 +1,5 @@
-import React from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import React, { useState } from 'react';
+import { Eye, EyeOff, Plus, Trash2 } from 'lucide-react';
 import { api } from '../../../api';
 import type { BrowserProfile, Group } from '../../../types';
 import { Field } from '../../ui';
@@ -21,7 +21,10 @@ interface BaseSectionProps {
   setExtraUrls: React.Dispatch<React.SetStateAction<string[]>>;
 }
 
-export const BaseSection: React.FC<BaseSectionProps> = ({ form, setForm, nameLen, groups, checkDupByUser, setCheckDupByUser, onNotify, urlDraft, setUrlDraft, handleAddDraftUrls, extraUrls, setExtraUrls }) => (
+export const BaseSection: React.FC<BaseSectionProps> = ({ form, setForm, nameLen, groups, checkDupByUser, setCheckDupByUser, onNotify, urlDraft, setUrlDraft, handleAddDraftUrls, extraUrls, setExtraUrls }) => {
+  const [showPassword, setShowPassword] = useState(false);
+
+  return (
   <>
     <SectionHeading title="基础设置" />
     <div className="space-y-4">
@@ -97,13 +100,24 @@ export const BaseSection: React.FC<BaseSectionProps> = ({ form, setForm, nameLen
           />
         </Field>
         <Field label="密码">
-          <input
-            type="password"
-            value={form.password || ''}
-            onChange={(e) => setForm({ ...form, password: e.target.value })}
-            placeholder="设置平台登录密码"
-            className="field w-full"
-          />
+          <div className="relative min-w-0">
+            <input
+              type={showPassword ? 'text' : 'password'}
+              value={form.password || ''}
+              onChange={(e) => setForm({ ...form, password: e.target.value })}
+              placeholder="设置平台登录密码"
+              className="field w-full !pr-9"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((v) => !v)}
+              title={showPassword ? '隐藏密码' : '显示密码'}
+              aria-label={showPassword ? '隐藏密码' : '显示密码'}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-48 hover:text-ink transition-colors p-0.5"
+            >
+              {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            </button>
+          </div>
         </Field>
       </div>
 
@@ -222,4 +236,5 @@ export const BaseSection: React.FC<BaseSectionProps> = ({ form, setForm, nameLen
       </Field>
     </div>
   </>
-);
+  );
+};
