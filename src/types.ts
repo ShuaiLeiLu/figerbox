@@ -292,13 +292,30 @@ export interface DashboardStats {
   totalProxies: number;
 }
 
+export interface KernelVersionItem {
+  major: string;
+  version: string;
+  sizeMb: number;
+  downloadable: boolean;
+  installed: boolean;
+  executablePath: string;
+  source: 'bundled' | 'downloaded' | 'custom' | '' | string;
+  downloading: boolean;
+  downloadPercent: number;
+  downloadMessage: string;
+}
+
 export interface KernelStatus {
   ready: boolean;
   version: string;
   executablePath: string;
   downloading: boolean;
+  downloadingMajor?: string;
   downloadPercent: number;
   downloadMessage: string;
+  installedCount?: number;
+  installedVersions?: string[];
+  kernels?: KernelVersionItem[];
 }
 
 export interface AppSettings {
@@ -506,7 +523,8 @@ declare global {
       arrangeCustom: (payload: Record<string, unknown>) => Promise<{ arranged: number }>;
       kernelStatus: () => Promise<KernelStatus>;
       setKernelPath: (path: string) => Promise<KernelStatus>;
-      downloadKernel: () => Promise<{ started: boolean }>;
+      downloadKernel: (version?: string) => Promise<{ started: boolean; major?: string }>;
+      deleteKernel: (version: string) => Promise<KernelStatus>;
       inspectExtensionDir: (dirPath: string) => Promise<{
         name: string;
         version: string;

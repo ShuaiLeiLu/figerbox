@@ -216,7 +216,8 @@ function setupIpc() {
   ipcMain.handle('host-arrange-custom', (_e, payload) => hostBrowser.arrangeCustom(payload || {}));
   ipcMain.handle('host-kernel-status', () => hostBrowser.getKernelStatus());
   ipcMain.handle('host-kernel-set-path', (_e, p) => hostBrowser.setKernelPath(p));
-  ipcMain.handle('host-kernel-download', () => hostBrowser.startDownloadKernel());
+  ipcMain.handle('host-kernel-download', (_e, version) => hostBrowser.startDownloadKernel(version));
+  ipcMain.handle('host-kernel-delete', (_e, version) => hostBrowser.deleteKernelVersion(version));
   ipcMain.handle('host-inspect-extension-dir', (_e, dirPath) => hostBrowser.inspectLocalExtensionDir(dirPath));
   ipcMain.handle('host-fetch-store-extension', (_e, url) => hostBrowser.fetchChromeStoreExtension(url));
   ipcMain.handle('apply-app-settings', (_e, cfg) => {

@@ -145,6 +145,14 @@ export const App: React.FC = () => {
     };
   }, [user, loadMeta, notify]);
 
+  useEffect(() => {
+    if (!user || !kernel?.downloading) return;
+    const iv = setInterval(() => {
+      api.kernelStatus().then(setKernel).catch(() => {});
+    }, 900);
+    return () => clearInterval(iv);
+  }, [user, kernel?.downloading]);
+
   const handleRefreshAll = () => {
     loadMeta();
     setRefreshToken((n) => n + 1);

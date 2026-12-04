@@ -1,9 +1,26 @@
-import React from 'react';
-import { RefreshCw } from 'lucide-react';
-import type { BrowserFingerPrint } from '../../../types';
+import React, { useEffect, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Download, Loader2, RefreshCw } from 'lucide-react';
+import { api } from '../../../api';
+import type { BrowserFingerPrint, KernelStatus, KernelVersionItem } from '../../../types';
 import { Field } from '../../ui';
 import { LANGUAGE_OPTIONS, RESOLUTION_OPTIONS, TIMEZONE_OPTIONS } from './constants';
 import { SectionHeading } from './parts';
+
+const FALLBACK_KERNEL_VERSIONS: { major: string; version: string; sizeMb: number }[] = [
+  { major: '150', version: '150.0.7871.186', sizeMb: 184 },
+  { major: '148', version: '148.0.7778.215', sizeMb: 180 },
+  { major: '144', version: '144.0.7559.132', sizeMb: 168 },
+  { major: '142', version: '142.0.7444.175', sizeMb: 391 },
+  { major: '139', version: '139.0.7258.154', sizeMb: 385 },
+  { major: '138', version: '138.0.7204.183', sizeMb: 382 },
+  { major: '136', version: '136.0.7103.113', sizeMb: 376 },
+  { major: '135', version: '135.0.7049.95', sizeMb: 373 },
+  { major: '134', version: '134.0.6998.165', sizeMb: 370 },
+  { major: '133', version: '133.0.6943.126', sizeMb: 370 },
+  { major: '132', version: '132.0.6834.159', sizeMb: 366 },
+  { major: '130', version: '130.0.6723.116', sizeMb: 363 },
+  { major: '129', version: '129.0.6668.100', sizeMb: 356 },
+];
 
 interface FingerprintSectionProps {
   fp: BrowserFingerPrint;
@@ -11,7 +28,67 @@ interface FingerprintSectionProps {
   updateFp: (patch: Partial<BrowserFingerPrint>) => void;
 }
 
-export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, handleRandomFp, updateFp }) => (
+export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, handleRandomFp, updateFp }) => {
+  const [kernelStatus, setKernelStatus] = useState<KernelStatus | null>(null);
+  const [dlError, setDlError] = useState('');
+
+  useEffect(() => {
+    api.kernelStatus().then(setKernelStatus).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!kernelStatus?.downloading) return;
+    const iv = setInterval(() => {
+      api.kernelStatus().then(setKernelStatus).catch(() => {});
+    }, 800);
+    return () => clearInterval(iv);
+  }, [kernelStatus?.downloading]);
+
+  const kernels: KernelVersionItem[] =
+    kernelStatus?.kernels && kernelStatus.kernels.length > 0
+      ? kernelStatus.kernels
+      : FALLBACK_KERNEL_VERSIONS.map((k) => ({
+          ...k,
+          downloadable: true,
+          installed: k.major === '148',
+          executablePath: '',
+          source: k.major === '148' ? 'bundled' : '',
+          downloading: false,
+          downloadPercent: 0,
+          downloadMessage: '',
+        }));
+
+  const currentMajor = String(fp.coreVersion || '148').trim().split('.')[0] || '148';
+  const selectedKernel = kernels.find((k) => k.major === currentMajor) || null;
+
+  const handleSelectCoreVersion = (major: string) => {
+    setDlError('');
+    const target = kernels.find((k) => k.major === major);
+    const fullVer = target?.version || `${major}.0.0.0`;
+    const curUa = String(fp.userAgent || '');
+    const nextUa = curUa
+      ? curUa.replace(/Chrome\/\d{2,3}(?:\.\d+\.\d+\.\d+)?/i, `Chrome/${major}.0.0.0`)
+      : `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
+    updateFp({
+      coreVersion: major,
+      brandVersion: fullVer,
+      userAgent: nextUa,
+    });
+  };
+
+  const handleDownloadSelectedKernel = async () => {
+    if (!selectedKernel || !selectedKernel.downloadable) return;
+    setDlError('');
+    try {
+      await api.downloadKernel(selectedKernel.major);
+      const st = await api.kernelStatus();
+      setKernelStatus(st);
+    } catch (e: unknown) {
+      setDlError(String((e as Error).message || e));
+    }
+  };
+
+  return (
   <>
     <SectionHeading title="指纹设置" />
     <div className="space-y-4">
@@ -20,11 +97,22 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
         <div className="text-caption font-semibold text-ink-80">浏览器与系统</div>
         <div className="grid grid-cols-3 gap-3">
           <Field label="浏览器内核版本">
-            <input
-              readOnly
-              value={`Chrome ${fp.coreVersion || '148'}`}
+            <select
+              value={currentMajor}
+              onChange={(e) => handleSelectCoreVersion(e.target.value)}
               className="field w-full"
-            />
+            >
+              {!selectedKernel && (
+                <option value={currentMajor}>
+                  Chrome {currentMajor}（无独立内核包 · 建议切换）
+                </option>
+              )}
+              {kernels.map((k) => (
+                <option key={k.major} value={k.major}>
+                  Chrome {k.major} {k.installed ? '（已安装）' : `（未安装 · ${k.sizeMb}MB）`}
+                </option>
+              ))}
+            </select>
           </Field>
           <Field label="操作系统">
             <select
@@ -45,6 +133,58 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
             />
           </Field>
         </div>
+
+        {/* Inline Kernel Status / One-Click Auto-Download Banner */}
+        {selectedKernel && !selectedKernel.installed && (
+          <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-sm bg-primary-soft/60 border border-primary/20 text-fine">
+            {selectedKernel.downloading ? (
+              <div className="flex-1 space-y-1">
+                <div className="flex items-center justify-between text-primary font-medium tnum">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    {selectedKernel.downloadMessage || `正在下载 Chrome ${selectedKernel.major} 真实内核...`}
+                  </span>
+                  <span>{Math.round(selectedKernel.downloadPercent)}%</span>
+                </div>
+                <div className="w-full h-1.5 bg-black/[0.08] rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-primary rounded-full transition-all duration-300"
+                    style={{ width: `${Math.min(100, Math.max(2, selectedKernel.downloadPercent))}%` }}
+                  />
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="text-ink-80">
+                  本地尚未安装 <span className="font-semibold text-ink">Chrome {selectedKernel.major}</span>（{selectedKernel.version}），保存后启动窗口也会自动按需下载真实内核。
+                  {dlError && <div className="text-danger text-micro mt-0.5">{dlError}</div>}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDownloadSelectedKernel}
+                  className="btn btn-primary !h-7 !px-3 !text-micro shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  立即下载 ({selectedKernel.sizeMb}MB)
+                </button>
+              </>
+            )}
+          </div>
+        )}
+        {selectedKernel && selectedKernel.installed && (
+          <div className="flex items-center gap-1.5 text-micro text-success-dark">
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            <span>已就绪真实 C++ 指纹内核 Chrome {selectedKernel.version}（非版本伪装）</span>
+          </div>
+        )}
+        {!selectedKernel && (
+          <div className="flex items-center gap-1.5 px-3 py-2 rounded-sm bg-warning-soft/70 border border-warning/25 text-fine text-warning-dark">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              上游指纹内核仓库未发布 Chrome {currentMajor} 独立二进制，建议切换为 150 / 148 / 144 / 142 等真实可下载内核以避免版本伪装特征。
+            </span>
+          </div>
+        )}
         <div>
           <div className="flex items-center justify-between mb-1">
             <label className="text-fine text-ink-60">User-Agent</label>
@@ -440,4 +580,5 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
       </div>
     </div>
   </>
-);
+  );
+};

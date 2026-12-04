@@ -175,9 +175,11 @@ export const TopBar: React.FC<TopBarProps> = ({
             />
             <span className="tnum text-fine">
               {kernel?.downloading
-                ? `内核下载中 ${Math.round(kernel.downloadPercent)}%`
+                ? `下载 Chrome ${kernel.downloadingMajor || ''} ${Math.round(kernel.downloadPercent)}%`
                 : kernel?.ready
-                  ? `Chrome ${kernel.version} 就绪`
+                  ? kernel.installedCount && kernel.installedCount > 1
+                    ? `Chrome ${kernel.installedVersions?.slice(0, 2).join('/')} 等 ${kernel.installedCount} 个内核`
+                    : `Chrome ${kernel.version} 就绪`
                   : '未配置内核'}
             </span>
           </button>

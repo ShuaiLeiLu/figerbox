@@ -366,6 +366,15 @@ pub fn build_chromium_args_str(
     if fp.mute_audio {
         args.push("--mute-audio".into());
     }
+    let ssl_blacklist: Vec<&str> = fp
+        .ssl_disable_features
+        .split([',', ';', ' '])
+        .map(|s| s.trim())
+        .filter(|s| s.starts_with("0x") && s.len() == 6 && s[2..].chars().all(|c| c.is_ascii_hexdigit()))
+        .collect();
+    if !ssl_blacklist.is_empty() {
+        args.push(format!("--cipher-suite-blacklist={}", ssl_blacklist.join(",")));
+    }
 
     // Custom launch args
     if !fp.launch_args.trim().is_empty() {

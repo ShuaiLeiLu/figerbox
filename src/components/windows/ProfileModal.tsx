@@ -203,6 +203,17 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const handleRandomFp = async (osName?: string) => {
     try {
       const newFp = await api.randomFingerprint(osName || fp.osName);
+      // Preserve the user's selected real kernel version when randomizing OS/UA/hardware
+      const keepMajor = String(fp.coreVersion || '').trim().split('.')[0];
+      if (keepMajor && keepMajor !== String(newFp.coreVersion || '').split('.')[0]) {
+        newFp.coreVersion = keepMajor;
+        if (fp.brandVersion && fp.brandVersion.startsWith(`${keepMajor}.`)) {
+          newFp.brandVersion = fp.brandVersion;
+        }
+        if (newFp.userAgent) {
+          newFp.userAgent = newFp.userAgent.replace(/Chrome\/\d{2,3}(?:\.\d+\.\d+\.\d+)?/i, `Chrome/${keepMajor}.0.0.0`);
+        }
+      }
       updateFp(newFp);
       onNotify('已一键随机生成指纹配置', 'success');
     } catch (e: unknown) {

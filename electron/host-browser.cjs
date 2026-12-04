@@ -23,11 +23,100 @@ const https = require('https');
 const crypto = require('crypto');
 const { pathToFileURL } = require('url');
 const { spawn } = require('child_process');
-const { screen } = require('electron');
+let screen = null;
+let electronNet = null;
+try {
+  const electron = require('electron');
+  screen = electron.screen || null;
+  electronNet = electron.net || null;
+} catch {
+  // Pure Node test fallback
+}
 const { writeWorkbenchPage } = require('./workbench-page.cjs');
 
-const KERNEL_DOWNLOAD_URL =
-  'https://github.com/adryfish/fingerprint-chromium/releases/download/148.0.7778.215/ungoogled-chromium_148.0.7778.215-1.1_windows_x64.zip';
+// Official Windows x64 C++ fingerprint-chromium releases (adryfish/fingerprint-chromium)
+const KERNEL_CATALOG = [
+  {
+    major: '150',
+    version: '150.0.7871.186',
+    sizeMb: 184,
+    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/150.0.7871.186/ungoogled-chromium_150.0.7871.186-1.1_windows_x64.zip',
+  },
+  {
+    major: '148',
+    version: '148.0.7778.215',
+    sizeMb: 180,
+    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/148.0.7778.215/ungoogled-chromium_148.0.7778.215-1.1_windows_x64.zip',
+  },
+  {
+    major: '144',
+    version: '144.0.7559.132',
+    sizeMb: 168,
+    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/144.0.7559.132/ungoogled-chromium_144.0.7559.132-1.1_windows_x64.zip',
+  },
+  {
+    major: '142',
+    version: '142.0.7444.175',
+    sizeMb: 391,
+    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/142.0.7444.175/ungoogled-chromium_142.0.7444.175-1.1_windows_x64.zip',
+  },
+  {
+    major: '139',
+    version: '139.0.7258.154',
+    sizeMb: 385,
+    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/139.0.7258.154/ungoogled-chromium_139.0.7258.154-1.1_windows_x64.zip',
+  },
+  {
+    major: '138',
+    version: '138.0.7204.183',
+    sizeMb: 382,
+    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/138.0.7204.183/ungoogled-chromium_138.0.7204.183-1.1_windows_x64.zip',
+  },
+  {
+    major: '136',
+    version: '136.0.7103.113',
+    sizeMb: 376,
+    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/136.0.7103.113/ungoogled-chromium_136.0.7103.113-1.1_windows_x64.zip',
+  },
+  {
+    major: '135',
+    version: '135.0.7049.95',
+    sizeMb: 373,
+    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/135.0.7049.95/ungoogled-chromium_135.0.7049.95-1.1_windows_x64.zip',
+  },
+  {
+    major: '134',
+    version: '134.0.6998.165',
+    sizeMb: 370,
+    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/134.0.6998.165/ungoogled-chromium_134.0.6998.165-1.1_windows_x64.zip',
+  },
+  {
+    major: '133',
+    version: '133.0.6943.126',
+    sizeMb: 370,
+    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/133.0.6943.126/ungoogled-chromium_133.0.6943.126-1.1_windows_x64.zip',
+  },
+  {
+    major: '132',
+    version: '132.0.6834.159',
+    sizeMb: 366,
+    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/132.0.6834.159/ungoogled-chromium_132.0.6834.159-1.1_windows_x64.zip',
+  },
+  {
+    major: '130',
+    version: '130.0.6723.116',
+    sizeMb: 363,
+    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/130.0.6723.116/ungoogled-chromium_130.0.6723.116-1.1_windows_x64.zip',
+  },
+  {
+    major: '129',
+    version: '129.0.6668.100',
+    sizeMb: 356,
+    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/129.0.6668.100/ungoogled-chromium_129.0.6668.100-1.1_windows_x64.zip',
+  },
+];
+
+const KERNEL_CATALOG_MAP = new Map(KERNEL_CATALOG.map((k) => [k.major, k]));
 
 // ==================== HTTP Helper to Docker Rust Backend ====================
 
@@ -643,9 +732,11 @@ class HostBrowserManager {
     };
     this.downloadState = {
       downloading: false,
+      downloadingMajor: '',
       downloadPercent: 0,
       downloadMessage: '',
     };
+    this.kernelDownloads = new Map(); // major -> { promise, percent, message }
     this.cachedKernelPath = '';
     this.geoCache = new Map(); // proxyKey -> { geo, ts }
     this.metaCache = {
@@ -686,10 +777,21 @@ class HostBrowserManager {
     return backendRequest(this.backendUrl, endpoint, method, body, timeoutMs, this.authToken);
   }
 
-  // ---- Kernel Discovery & Download ----
+  // ---- Kernel Discovery & Multi-Version Download ----
+
+  _getKernelCandidateRoots() {
+    const roots = [];
+    const userRoot = path.join(this.userDataDir, 'chrome-bin');
+    const resRoot = process.resourcesPath ? path.join(process.resourcesPath, 'runtime', 'chrome-bin') : '';
+    const appRoot = path.join(this.appRoot, 'runtime', 'chrome-bin');
+    if (userRoot) roots.push({ dir: userRoot, source: 'downloaded' });
+    if (resRoot && resRoot !== appRoot) roots.push({ dir: resRoot, source: 'bundled' });
+    if (appRoot) roots.push({ dir: appRoot, source: 'bundled' });
+    return roots;
+  }
 
   _scanChromeInDir(dir, depth = 0) {
-    if (depth > 3 || !fs.existsSync(dir)) return null;
+    if (depth > 3 || !dir || !fs.existsSync(dir)) return null;
     const direct = path.join(dir, 'chrome.exe');
     if (fs.existsSync(direct)) return direct;
     let entries;
@@ -698,11 +800,10 @@ class HostBrowserManager {
     } catch {
       return null;
     }
-    // Prefer 148 first if scanning runtime/chrome-bin
     entries.sort((a, b) => {
       if (a.name === '148') return -1;
       if (b.name === '148') return 1;
-      return b.name.localeCompare(a.name);
+      return b.name.localeCompare(a.name, undefined, { numeric: true });
     });
     for (const e of entries) {
       if (e.isDirectory()) {
@@ -713,22 +814,53 @@ class HostBrowserManager {
     return null;
   }
 
+  _listInstalledKernelsMap() {
+    const installed = new Map(); // major -> { major, version, executablePath, source, rootDir }
+    for (const root of this._getKernelCandidateRoots()) {
+      if (!fs.existsSync(root.dir)) continue;
+      let entries;
+      try {
+        entries = fs.readdirSync(root.dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const e of entries) {
+        if (!e.isDirectory()) continue;
+        const dirPath = path.join(root.dir, e.name);
+        const exe = this._scanChromeInDir(dirPath);
+        if (!exe) continue;
+        const verFromPath = this._extractVersionFromPath(exe);
+        const majorMatch = e.name.match(/^(\d{2,3})/) || verFromPath.match(/^(\d{2,3})/);
+        if (!majorMatch) continue;
+        const major = majorMatch[1];
+        if (!installed.has(major)) {
+          const cat = KERNEL_CATALOG_MAP.get(major);
+          installed.set(major, {
+            major,
+            version: verFromPath && verFromPath.includes('.') ? verFromPath : cat?.version || major,
+            executablePath: exe,
+            source: root.source,
+            rootDir: dirPath,
+          });
+        }
+      }
+    }
+    return installed;
+  }
+
+  _findExactInstalledKernel(major) {
+    const clean = String(major || '').trim().split('.')[0];
+    if (!clean || !/^\d{2,3}$/.test(clean)) return null;
+    const map = this._listInstalledKernelsMap();
+    return map.get(clean) || null;
+  }
+
   async findChromeExecutable(preloadedSettings = null, preferredCoreVersion = '') {
     const prefVer = String(preferredCoreVersion || '').trim().split('.')[0];
-    const candidateRoots = [
-      path.join(process.resourcesPath || '', 'runtime', 'chrome-bin'),
-      path.join(this.userDataDir, 'chrome-bin'),
-      path.join(this.appRoot, 'runtime', 'chrome-bin'),
-    ];
-    // 1. Multi-kernel routing: if profile requests a specific major version (e.g. 147, 141, 144, 150)
-    // and that exact binary directory is installed, launch the exact native kernel!
+    // 1. Multi-kernel exact routing: always prefer the exact native binary if installed locally
     if (prefVer && /^\d{2,3}$/.test(prefVer)) {
-      for (const binRoot of candidateRoots) {
-        if (!binRoot) continue;
-        const exactDir = path.join(binRoot, prefVer);
-        const exactExe = this._scanChromeInDir(exactDir);
-        if (exactExe) return exactExe;
-      }
+      const exact = this._findExactInstalledKernel(prefVer);
+      if (exact && exact.executablePath) return exact.executablePath;
     }
     if (this.cachedKernelPath && fs.existsSync(this.cachedKernelPath)) {
       return this.cachedKernelPath;
@@ -742,13 +874,15 @@ class HostBrowserManager {
     } catch {
       // ignore if backend not ready yet
     }
-    for (const binRoot of candidateRoots) {
-      if (!binRoot) continue;
-      const found = this._scanChromeInDir(binRoot);
-      if (found) {
-        this.cachedKernelPath = found;
-        return found;
-      }
+    const installed = this._listInstalledKernelsMap();
+    if (installed.has('148')) {
+      this.cachedKernelPath = installed.get('148').executablePath;
+      return this.cachedKernelPath;
+    }
+    const sortedMajors = Array.from(installed.keys()).sort((a, b) => Number(b) - Number(a));
+    if (sortedMajors.length > 0) {
+      this.cachedKernelPath = installed.get(sortedMajors[0]).executablePath;
+      return this.cachedKernelPath;
     }
     return null;
   }
@@ -756,18 +890,71 @@ class HostBrowserManager {
   _extractVersionFromPath(exePath) {
     if (!exePath) return '';
     const m = exePath.match(/(\d{2,3}\.\d+\.\d+\.\d+)/);
-    return m ? m[1] : '148';
+    if (m) return m[1];
+    const parts = String(exePath).split(/[\\/]/);
+    for (let i = parts.length - 1; i >= 0; i--) {
+      if (/^\d{2,3}$/.test(parts[i])) {
+        const cat = KERNEL_CATALOG_MAP.get(parts[i]);
+        return cat ? cat.version : parts[i];
+      }
+    }
+    return '148';
   }
 
   async getKernelStatus() {
     const exe = await this.findChromeExecutable();
+    const installed = this._listInstalledKernelsMap();
+    const seen = new Set();
+    const kernels = [];
+
+    for (const item of KERNEL_CATALOG) {
+      seen.add(item.major);
+      const inst = installed.get(item.major);
+      const activeDl = this.kernelDownloads.get(item.major);
+      kernels.push({
+        major: item.major,
+        version: inst?.version || item.version,
+        sizeMb: item.sizeMb,
+        downloadable: true,
+        installed: Boolean(inst),
+        executablePath: inst?.executablePath || '',
+        source: inst?.source || '',
+        downloading: Boolean(activeDl),
+        downloadPercent: activeDl ? activeDl.percent : 0,
+        downloadMessage: activeDl ? activeDl.message : '',
+      });
+    }
+
+    // Include any manually placed/custom installed kernel versions outside catalog (e.g. 147/141)
+    for (const [major, inst] of installed.entries()) {
+      if (seen.has(major)) continue;
+      kernels.push({
+        major,
+        version: inst.version,
+        sizeMb: 0,
+        downloadable: false,
+        installed: true,
+        executablePath: inst.executablePath,
+        source: inst.source,
+        downloading: false,
+        downloadPercent: 0,
+        downloadMessage: '',
+      });
+    }
+    kernels.sort((a, b) => Number(b.major) - Number(a.major));
+
+    const installedVersions = kernels.filter((k) => k.installed).map((k) => k.major);
     return {
       ready: Boolean(exe),
       version: exe ? this._extractVersionFromPath(exe) : '',
       executablePath: exe || '',
-      downloading: this.downloadState.downloading,
+      downloading: this.downloadState.downloading || this.kernelDownloads.size > 0,
+      downloadingMajor: this.downloadState.downloadingMajor || '',
       downloadPercent: this.downloadState.downloadPercent,
       downloadMessage: this.downloadState.downloadMessage,
+      installedCount: installedVersions.length,
+      installedVersions,
+      kernels,
     };
   }
 
@@ -780,28 +967,51 @@ class HostBrowserManager {
     return this.getKernelStatus();
   }
 
-  async startDownloadKernel() {
-    if (this.downloadState.downloading) {
-      return { started: true };
+  _downloadFileToPath(urlStr, destPath, onProgress) {
+    // Prefer Electron net.request so Windows system proxy (Clash/V2Ray/WinINET) works automatically
+    if (electronNet && typeof electronNet.request === 'function') {
+      return new Promise((resolve, reject) => {
+        const req = electronNet.request({ url: urlStr, redirect: 'follow' });
+        req.setHeader('User-Agent', 'FingerBox/1.0.0');
+        req.on('response', (res) => {
+          if (res.statusCode !== 200) {
+            return reject(new Error(`HTTP ${res.statusCode}`));
+          }
+          const rawLen = Array.isArray(res.headers['content-length'])
+            ? res.headers['content-length'][0]
+            : res.headers['content-length'];
+          const total = parseInt(rawLen || '0', 10);
+          let received = 0;
+          const out = fs.createWriteStream(destPath);
+          res.on('data', (chunk) => {
+            received += chunk.length;
+            out.write(chunk);
+            if (onProgress) onProgress(received, total);
+          });
+          res.on('end', () => {
+            out.end(() => resolve({ received, total }));
+          });
+          res.on('error', (err) => {
+            try { out.destroy(); } catch {}
+            reject(err);
+          });
+          out.on('error', reject);
+        });
+        req.on('error', reject);
+        req.end();
+      });
     }
-    this.downloadState = {
-      downloading: true,
-      downloadPercent: 1,
-      downloadMessage: '正在连接 GitHub 下载 fingerprint-chromium 148...',
-    };
 
-    const writableBase = path.join(this.userDataDir, 'chrome-bin');
-    const targetDir = path.join(writableBase, '148');
-    const zipPath = path.join(writableBase, 'fingerprint-chromium-148.zip');
-    fs.mkdirSync(targetDir, { recursive: true });
-
-    const doDownload = (urlStr) =>
+    // Pure Node fallback with redirect following
+    const doNodeGet = (u, redirects = 0) =>
       new Promise((resolve, reject) => {
-        https
-          .get(urlStr, { headers: { 'User-Agent': 'FingerBox/1.0.0' } }, (res) => {
+        if (redirects > 10) return reject(new Error('下载重定向次数过多'));
+        const lib = u.startsWith('http://') ? http : https;
+        lib
+          .get(u, { headers: { 'User-Agent': 'FingerBox/1.0.0' } }, (res) => {
             if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
               res.resume();
-              return doDownload(res.headers.location).then(resolve, reject);
+              return doNodeGet(res.headers.location, redirects + 1).then(resolve, reject);
             }
             if (res.statusCode !== 200) {
               res.resume();
@@ -809,58 +1019,189 @@ class HostBrowserManager {
             }
             const total = parseInt(res.headers['content-length'] || '0', 10);
             let received = 0;
-            const out = fs.createWriteStream(zipPath);
+            const out = fs.createWriteStream(destPath);
             res.on('data', (chunk) => {
               received += chunk.length;
-              if (total > 0) {
-                const pct = Math.min(90, Math.round((received / total) * 90));
-                this.downloadState.downloadPercent = pct;
-                this.downloadState.downloadMessage = `正在下载内核 (${(received / 1048576).toFixed(1)} MB / ${(total / 1048576).toFixed(1)} MB)...`;
-              }
+              if (onProgress) onProgress(received, total);
             });
             res.pipe(out);
-            out.on('finish', () => out.close(resolve));
+            out.on('finish', () => out.close(() => resolve({ received, total })));
             out.on('error', reject);
           })
           .on('error', reject);
       });
+    return doNodeGet(urlStr);
+  }
 
-    (async () => {
+  async _extractZipFast(zipPath, targetDir) {
+    fs.mkdirSync(targetDir, { recursive: true });
+    // Windows 10/11 built-in bsdtar extracts 180MB Chromium zip in ~3-5s (10x faster than PowerShell Expand-Archive)
+    const tryTar = () =>
+      new Promise((resolve, reject) => {
+        const proc = spawn('tar', ['-xf', zipPath, '-C', targetDir], { windowsHide: true, stdio: 'ignore' });
+        proc.on('error', reject);
+        proc.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`tar exit=${code}`))));
+      });
+    try {
+      await tryTar();
+      return;
+    } catch {
+      // Fallback to PowerShell Expand-Archive
+      await new Promise((resolve, reject) => {
+        const ps = spawn(
+          'powershell',
+          [
+            '-NoProfile',
+            '-Command',
+            `Expand-Archive -Path '${zipPath.replace(/'/g, "''")}' -DestinationPath '${targetDir.replace(/'/g, "''")}' -Force`,
+          ],
+          { windowsHide: true }
+        );
+        ps.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`解压失败 code=${code}`))));
+        ps.on('error', reject);
+      });
+    }
+  }
+
+  async ensureKernelVersion(majorOrVersion = '148', onProgress = null) {
+    const cleanMajor = String(majorOrVersion || '148').trim().split('.')[0];
+    const existing = this._findExactInstalledKernel(cleanMajor);
+    if (existing && existing.executablePath) {
+      return existing.executablePath;
+    }
+
+    const entry = KERNEL_CATALOG_MAP.get(cleanMajor);
+    if (!entry) {
+      throw new Error(`指纹内核仓库暂未发布 Chrome ${cleanMajor} 的独立安装包`);
+    }
+
+    // Deduplicate concurrent downloads of the same major version
+    const inflight = this.kernelDownloads.get(cleanMajor);
+    if (inflight) {
+      if (onProgress) inflight.listeners.add(onProgress);
+      return inflight.promise;
+    }
+
+    const state = {
+      percent: 1,
+      message: `正在连接 GitHub 下载 Chrome ${entry.major} (${entry.version})...`,
+      listeners: new Set(onProgress ? [onProgress] : []),
+      promise: null,
+    };
+
+    const emitProgress = (percent, message) => {
+      state.percent = percent;
+      state.message = message;
+      this.downloadState = {
+        downloading: true,
+        downloadingMajor: entry.major,
+        downloadPercent: percent,
+        downloadMessage: message,
+      };
+      for (const fn of state.listeners) {
+        try { fn(percent, message); } catch {}
+      }
+    };
+
+    emitProgress(1, state.message);
+
+    const writableBase = path.join(this.userDataDir, 'chrome-bin');
+    const targetDir = path.join(writableBase, entry.major);
+    const stagingDir = path.join(writableBase, `.staging_${entry.major}_${Date.now()}`);
+    const zipPath = path.join(writableBase, `fingerprint-chromium-${entry.major}.zip`);
+    fs.mkdirSync(writableBase, { recursive: true });
+
+    state.promise = (async () => {
       try {
-        await doDownload(KERNEL_DOWNLOAD_URL);
-        this.downloadState.downloadPercent = 92;
-        this.downloadState.downloadMessage = '正在解压内核文件...';
-        await new Promise((resolve, reject) => {
-          const ps = spawn(
-            'powershell',
-            [
-              '-NoProfile',
-              '-Command',
-              `Expand-Archive -Path '${zipPath.replace(/'/g, "''")}' -DestinationPath '${targetDir.replace(/'/g, "''")}' -Force`,
-            ],
-            { windowsHide: true }
-          );
-          ps.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`解压失败 code=${code}`))));
-          ps.on('error', reject);
+        let lastReportTs = 0;
+        await this._downloadFileToPath(entry.url, zipPath, (received, total) => {
+          const now = Date.now();
+          if (now - lastReportTs < 220 && received < total) return;
+          lastReportTs = now;
+          const denom = total > 0 ? total : entry.sizeMb * 1048576;
+          const pct = Math.min(88, Math.max(2, Math.round((received / denom) * 88)));
+          const msg = `正在下载 Chrome ${entry.major} 真实内核 (${(received / 1048576).toFixed(1)} MB / ${(denom / 1048576).toFixed(1)} MB)...`;
+          emitProgress(pct, msg);
         });
+
+        emitProgress(91, `正在解压 Chrome ${entry.major} 内核文件...`);
+        await this._extractZipFast(zipPath, stagingDir);
         try { fs.unlinkSync(zipPath); } catch {}
-        this.cachedKernelPath = '';
-        await this.findChromeExecutable();
-        this.downloadState = {
-          downloading: false,
-          downloadPercent: 100,
-          downloadMessage: '内核就绪',
-        };
+
+        const stagedExe = this._scanChromeInDir(stagingDir);
+        if (!stagedExe) {
+          throw new Error(`解压后未找到 Chrome ${entry.major} 的 chrome.exe`);
+        }
+
+        if (fs.existsSync(targetDir)) {
+          fs.rmSync(targetDir, { recursive: true, force: true });
+        }
+        fs.renameSync(stagingDir, targetDir);
+        const finalExe = this._scanChromeInDir(targetDir);
+        if (!finalExe) {
+          throw new Error(`Chrome ${entry.major} 内核安装校验失败`);
+        }
+
+        emitProgress(100, `Chrome ${entry.major} 内核已就绪`);
+        this.kernelDownloads.delete(cleanMajor);
+        if (this.kernelDownloads.size === 0) {
+          this.downloadState = {
+            downloading: false,
+            downloadingMajor: '',
+            downloadPercent: 100,
+            downloadMessage: `Chrome ${entry.major} 内核就绪`,
+          };
+        }
+        return finalExe;
       } catch (err) {
-        this.downloadState = {
-          downloading: false,
-          downloadPercent: 0,
-          downloadMessage: `下载失败: ${err.message}`,
-        };
+        try { if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath); } catch {}
+        try { if (fs.existsSync(stagingDir)) fs.rmSync(stagingDir, { recursive: true, force: true }); } catch {}
+        this.kernelDownloads.delete(cleanMajor);
+        if (this.kernelDownloads.size === 0) {
+          this.downloadState = {
+            downloading: false,
+            downloadingMajor: '',
+            downloadPercent: 0,
+            downloadMessage: `Chrome ${entry.major} 下载失败: ${err.message}`,
+          };
+        }
+        throw err;
       }
     })();
 
-    return { started: true };
+    this.kernelDownloads.set(cleanMajor, state);
+    return state.promise;
+  }
+
+  async startDownloadKernel(majorOrVersion = '148') {
+    const cleanMajor = String(majorOrVersion || '148').trim().split('.')[0];
+    if (!KERNEL_CATALOG_MAP.has(cleanMajor)) {
+      throw new Error(`不支持自动下载 Chrome ${cleanMajor}，请选择官方指纹内核列表中的版本`);
+    }
+    this.ensureKernelVersion(cleanMajor).catch(() => {});
+    return { started: true, major: cleanMajor };
+  }
+
+  async deleteKernelVersion(majorOrVersion) {
+    const cleanMajor = String(majorOrVersion || '').trim().split('.')[0];
+    if (!cleanMajor || !/^\d{2,3}$/.test(cleanMajor)) {
+      throw new Error('无效的内核版本号');
+    }
+    const targetDir = path.join(this.userDataDir, 'chrome-bin', cleanMajor);
+    if (!fs.existsSync(targetDir)) {
+      throw new Error(`Chrome ${cleanMajor} 为内置内核或尚未下载，无法删除`);
+    }
+    // Prevent deleting a kernel currently in use by running windows
+    for (const info of this.running.values()) {
+      if (String(info.coreVersion || '').split('.')[0] === cleanMajor) {
+        throw new Error(`窗口 #${info.seq} 正在使用 Chrome ${cleanMajor}，请先关闭该窗口后再删除`);
+      }
+    }
+    fs.rmSync(targetDir, { recursive: true, force: true });
+    if (this.cachedKernelPath && this.cachedKernelPath.startsWith(targetDir)) {
+      this.cachedKernelPath = '';
+    }
+    return this.getKernelStatus();
   }
 
   // ---- Local Cache Directory ----
@@ -1020,13 +1361,19 @@ class HostBrowserManager {
         }
       }
     }
-    // Sync Google signin_scoped_device_id so migrated environments preserve their device UUID
+    // Sync Google signin_scoped_device_id & native Do Not Track preference
     if (profile) {
-      const deviceId = this._getLocalDeviceId(profile.id, profile.browserFingerPrint || {});
+      const fp = profile.browserFingerPrint || {};
+      const deviceId = this._getLocalDeviceId(profile.id, fp);
       if (deviceId) {
         prefs.google = prefs.google || {};
         prefs.google.services = prefs.google.services || {};
         prefs.google.services.signin_scoped_device_id = deviceId;
+      }
+      if (fp.doNotTrack === '1') {
+        prefs.enable_do_not_track = true;
+      } else if (fp.doNotTrack === '2' || fp.doNotTrack === '0') {
+        prefs.enable_do_not_track = false;
       }
     }
     fs.writeFileSync(prefPath, JSON.stringify(prefs, null, 2), 'utf8');
@@ -1079,9 +1426,26 @@ class HostBrowserManager {
       ]);
 
       const effectiveVer = this._resolveEffectiveCoreVersion(profile);
-      const chromeExe = await this.findChromeExecutable(settings, effectiveVer.major);
+      let chromeExe = null;
+      const exactInstalled = this._findExactInstalledKernel(effectiveVer.major);
+      if (exactInstalled && exactInstalled.executablePath) {
+        chromeExe = exactInstalled.executablePath;
+      } else if (KERNEL_CATALOG_MAP.has(effectiveVer.major)) {
+        // Real multi-kernel on-demand auto-download: never fake a downloadable kernel version!
+        this._notifyOpening(id, `本地未安装 Chrome ${effectiveVer.major}，正在自动下载真实内核...`, 'info');
+        chromeExe = await this.ensureKernelVersion(effectiveVer.major, (_pct, msg) => {
+          this._notifyOpening(id, msg, 'info');
+        });
+      } else {
+        chromeExe = await this.findChromeExecutable(settings, effectiveVer.major);
+      }
       if (!chromeExe) {
         throw new Error('未找到指纹 Chromium 内核，请先点击顶部【内核状态】下载或指定 chrome.exe 路径');
+      }
+      const realBinaryVer = this._extractVersionFromPath(chromeExe);
+      const realBinaryMajor = String(realBinaryVer || '').split('.')[0];
+      if (realBinaryMajor === effectiveVer.major && realBinaryVer.includes('.')) {
+        effectiveVer.full = realBinaryVer;
       }
 
       // Performance guard (matching BitBrowser jc.check())
@@ -1278,9 +1642,10 @@ class HostBrowserManager {
 
       this._applyPreferencesPatch(userDataDir, buildRes.preferencesPatch, profile);
 
-      // Build aligned UA / Client-Hints override (Chrome 147 / 141 / 148) + full hardware fingerprint spoof script
+      // Build aligned UA / Client-Hints + full main-thread & Web Worker hardware/isolation scripts
       const uaOverride = this._buildUserAgentOverride(profile, effectiveVer);
       const fingerprintScript = this._buildFingerprintSpoofScript(profile, uaOverride);
+      const workerFingerprintScript = this._buildWorkerFingerprintSpoofScript(profile, uaOverride);
 
       // Generate FingerBox Startup Security Workbench Page (IP / Proxy / Account / 2FA / Live Fingerprint)
       const localCookieRaw = this.getLocalProfileCookie(id) || (profile.cookie ? String(profile.cookie).trim() : '');
@@ -1288,7 +1653,7 @@ class HostBrowserManager {
       const workbenchPath = writeWorkbenchPage(this.userDataDir, profile, {
         geoResult,
         proxyCfg,
-        coreVersion: effectiveVer.major || this._extractVersionFromPath(chromeExe).split('.')[0] || '148',
+        coreVersion: realBinaryMajor || effectiveVer.major || '148',
         localCookieCount,
       });
       const workbenchUrl = pathToFileURL(workbenchPath).href;
@@ -1310,9 +1675,18 @@ class HostBrowserManager {
         flagArgs = flagArgs.filter((a) => !String(a).startsWith('--user-agent='));
         flagArgs.push(`--user-agent=${uaOverride.userAgent}`);
       }
+      const sslBlacklist = String((profile.browserFingerPrint && profile.browserFingerPrint.sslDisableFeatures) || '')
+        .split(/[\s,;]+/)
+        .map((s) => s.trim())
+        .filter((s) => /^0x[0-9a-fA-F]{4}$/.test(s))
+        .join(',');
+      if (sslBlacklist) {
+        flagArgs = flagArgs.filter((a) => !String(a).startsWith('--cipher-suite-blacklist='));
+        flagArgs.push(`--cipher-suite-blacklist=${sslBlacklist}`);
+      }
       buildRes.args = [...flagArgs, workbenchUrl];
 
-      this._notifyOpening(id, `正在启动 Chromium ${effectiveVer.major || '148'} 窗口...`, 'info');
+      this._notifyOpening(id, `正在启动 Chromium ${realBinaryMajor || effectiveVer.major || '148'} 窗口...`, 'info');
       if (this.stopRequestedIds.has(id)) throw new Error('已取消打开');
       child = spawn(chromeExe, buildRes.args, {
         detached: false,
@@ -1323,11 +1697,16 @@ class HostBrowserManager {
       const startupError = new Promise((_, reject) => child.once('error', reject));
       const endpoints = await Promise.race([waitForCdp(debugPort), startupError]);
 
-      // Attach persistent CDP Controller (enforces exact Chrome 147/141 UA+ClientHints, WebGL GPU, Screen Resolution, DeviceMemory & 3-step AutoFill on EVERY tab before first request/JS)
+      // Attach persistent CDP Controller:
+      // - Enforces UA/ClientHints, Geolocation, WebGL GPU, Screen/matchMedia, DeviceMemory, MediaDevices,
+      //   SpeechVoices, PortScanProtect & AutoFill on EVERY tab/iframe before first request/JS
+      // - Enforces Worker/SharedWorker/ServiceWorker hardware & OffscreenCanvas WebGL parity
       const autoFillWatcher = this._startBrowserCdpController(endpoints.wsEndpoint, {
         uaOverride,
         fingerprintScript,
+        workerFingerprintScript,
         autoFillScript,
+        geolocation: buildRes.geolocation || null,
       });
 
       // Run geolocation override & inject-once cookie sync in parallel
@@ -2055,7 +2434,6 @@ class HostBrowserManager {
 
     return `
       (function() {
-        if (window.__fbAutoFillMounted) return;
         const protoOk = location.protocol === 'http:' || location.protocol === 'https:';
         if (!protoOk) return;
         const rules = ${JSON.stringify(rules)};
@@ -2079,7 +2457,6 @@ class HostBrowserManager {
           }
         });
         if (!match) return;
-        window.__fbAutoFillMounted = true;
 
         const extractBase32 = (input) => {
           let raw = String(input || '').trim();
@@ -2240,36 +2617,39 @@ class HostBrowserManager {
     const cvRaw = String(fp.coreVersion || '').trim();
     const cvMatch = cvRaw.match(/^(\d{2,3})/);
 
-    // Prefer explicit UA version (e.g. YunLogin Chrome/147 or Chrome/141) over default 148
+    // Prefer explicit profile coreVersion first (user choice), then UA major, then brandVersion
     let major = '';
     let full = '';
-    if (uaMatch && uaMatch[1]) {
+    if (cvMatch && cvMatch[1]) {
+      major = cvMatch[1];
+    } else if (uaMatch && uaMatch[1]) {
       major = uaMatch[1];
-      if (uaMatch[2] && uaMatch[2] !== '0.0.0') {
-        full = `${uaMatch[1]}.${uaMatch[2]}`;
-      }
+    } else if (bvMatch && bvMatch[1]) {
+      major = bvMatch[1];
+    } else {
+      major = '148';
     }
-    if (!major && cvMatch) major = cvMatch[1];
-    if (!major && bvMatch) major = bvMatch[1];
-    if (!major) major = '148';
 
-    if (!full && bvMatch && bvMatch[1] === major && bvMatch[2]) {
+    if (bvMatch && bvMatch[1] === major && bvMatch[2] && bvMatch[2] !== '0.0.0') {
       full = `${bvMatch[1]}.${bvMatch[2]}`;
+    } else if (uaMatch && uaMatch[1] === major && uaMatch[2] && uaMatch[2] !== '0.0.0') {
+      full = `${uaMatch[1]}.${uaMatch[2]}`;
     }
     if (!full) {
-      const knownFull = {
-        '150': '150.0.7871.186',
-        '148': '148.0.7778.215',
-        '147': '147.0.7727.56',
-        '146': '146.0.7680.153',
-        '145': '145.0.7632.116',
-        '144': '144.0.7559.132',
-        '143': '143.0.7499.169',
-        '142': '142.0.7444.175',
-        '141': '141.0.7390.123',
-        '140': '140.0.7339.127',
-      };
-      full = knownFull[major] || `${major}.0.0.0`;
+      const cat = KERNEL_CATALOG_MAP.get(major);
+      if (cat && cat.version) {
+        full = cat.version;
+      } else {
+        const knownFull = {
+          '147': '147.0.7727.56',
+          '146': '146.0.7680.153',
+          '145': '145.0.7632.116',
+          '143': '143.0.7499.169',
+          '141': '141.0.7390.123',
+          '140': '140.0.7339.127',
+        };
+        full = knownFull[major] || `${major}.0.0.0`;
+      }
     }
     return { major, full };
   }
@@ -2324,7 +2704,7 @@ class HostBrowserManager {
     return payload;
   }
 
-  _buildFingerprintSpoofScript(profile, uaOverride = null) {
+  _buildFingerprintConfig(profile, uaOverride = null) {
     const fp = (profile && profile.browserFingerPrint) || {};
     const webglVendor = String(fp.webglVendor || '').trim();
     const webglRenderer = String(fp.webglRenderer || '').trim();
@@ -2332,6 +2712,7 @@ class HostBrowserManager {
     const hardwareConcurrency = Number(fp.hardwareConcurrency || 0);
     const dpr = Number(fp.devicePixelRatio || 0);
     const colorDepth = Number(fp.colorDepth || 24);
+    const seed = Number(fp.seed || 0) || 123456789;
     let screenW = 0;
     let screenH = 0;
     const resMatch = String(fp.resolution || '').match(/(\d{3,4})\s*[xX×*]\s*(\d{3,4})/);
@@ -2340,10 +2721,12 @@ class HostBrowserManager {
       screenH = Number(resMatch[2]);
     }
     const uaMeta = uaOverride && uaOverride.userAgentMetadata ? uaOverride.userAgentMetadata : null;
-    if (!webglVendor && !webglRenderer && !deviceMemory && !hardwareConcurrency && !screenW && !uaMeta) {
-      return '';
-    }
-    const cfg = {
+    const portWhitelist = String(fp.portScanWhitelist || '')
+      .split(/[\s,;]+/)
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0 && n <= 65535);
+    return {
+      seed,
       webglVendor,
       webglRenderer,
       deviceMemory: Number.isFinite(deviceMemory) && deviceMemory > 0 ? deviceMemory : 0,
@@ -2353,15 +2736,135 @@ class HostBrowserManager {
       dpr: Number.isFinite(dpr) && dpr > 0 ? dpr : 0,
       colorDepth: Number.isFinite(colorDepth) && colorDepth > 0 ? colorDepth : 24,
       uaMeta,
+      mediaDeviceMode: String(fp.mediaDevice ?? '0'),
+      speechVoicesMode: String(fp.speechVoices ?? '0'),
+      portScanProtect: fp.portScanProtect !== false,
+      portWhitelist,
+      doNotTrack: String(fp.doNotTrack ?? '0'),
     };
+  }
+
+  _buildWorkerFingerprintSpoofScript(profile, uaOverride = null) {
+    const cfg = this._buildFingerprintConfig(profile, uaOverride);
+    return `
+      (function() {
+        const CFG = ${JSON.stringify({
+          webglVendor: cfg.webglVendor,
+          webglRenderer: cfg.webglRenderer,
+          deviceMemory: cfg.deviceMemory,
+          hardwareConcurrency: cfg.hardwareConcurrency,
+          uaMeta: cfg.uaMeta,
+        })};
+
+        const nativeStrings = new WeakMap();
+        const origToString = Function.prototype.toString;
+        const markNative = (fn, name) => {
+          nativeStrings.set(fn, 'function ' + name + '() { [native code] }');
+          return fn;
+        };
+        const patchedToString = function toString() {
+          if (nativeStrings.has(this)) return nativeStrings.get(this);
+          return origToString.call(this);
+        };
+        nativeStrings.set(patchedToString, 'function toString() { [native code] }');
+        try {
+          Object.defineProperty(Function.prototype, 'toString', { value: patchedToString, writable: true, configurable: true });
+        } catch {}
+
+        const defineGetter = (obj, prop, val) => {
+          try {
+            const getter = markNative(function() { return val; }, 'get ' + prop);
+            Object.defineProperty(obj, prop, { get: getter, configurable: true, enumerable: true });
+          } catch {}
+        };
+
+        // 1. Worker WebGL Vendor & Renderer (OffscreenCanvas WebGL1/WebGL2)
+        if (CFG.webglVendor || CFG.webglRenderer) {
+          const patchWebGL = (Ctor) => {
+            if (!Ctor || !Ctor.prototype || !Ctor.prototype.getParameter) return;
+            const origGetParam = Ctor.prototype.getParameter;
+            const wrapped = markNative(function getParameter(pname) {
+              if (pname === 37445 && CFG.webglVendor) return CFG.webglVendor;
+              if (pname === 37446 && CFG.webglRenderer) return CFG.webglRenderer;
+              return origGetParam.apply(this, arguments);
+            }, 'getParameter');
+            try {
+              Object.defineProperty(Ctor.prototype, 'getParameter', { value: wrapped, writable: true, configurable: true });
+            } catch {}
+          };
+          patchWebGL(self.WebGLRenderingContext);
+          patchWebGL(self.WebGL2RenderingContext);
+        }
+
+        // 2. WorkerNavigator deviceMemory / hardwareConcurrency / userAgentData parity
+        const navProto = (self.WorkerNavigator && WorkerNavigator.prototype) || (self.navigator && Object.getPrototypeOf(self.navigator));
+        if (navProto) {
+          if (CFG.deviceMemory > 0) defineGetter(navProto, 'deviceMemory', CFG.deviceMemory);
+          if (CFG.hardwareConcurrency > 0) defineGetter(navProto, 'hardwareConcurrency', CFG.hardwareConcurrency);
+          if (CFG.uaMeta && self.navigator && self.navigator.userAgentData) {
+            const m = CFG.uaMeta;
+            const fullVer = (m.fullVersionList && m.fullVersionList[0] && m.fullVersionList[0].version) || '';
+            const fakeUad = {
+              brands: m.brands || [],
+              mobile: Boolean(m.mobile),
+              platform: m.platform || 'Windows',
+              toJSON: markNative(function toJSON() {
+                return { brands: m.brands || [], mobile: Boolean(m.mobile), platform: m.platform || 'Windows' };
+              }, 'toJSON'),
+              getHighEntropyValues: markNative(async function getHighEntropyValues(hints) {
+                const base = {
+                  brands: m.brands || [],
+                  mobile: Boolean(m.mobile),
+                  platform: m.platform || 'Windows',
+                };
+                const map = {
+                  architecture: m.architecture || 'x86',
+                  bitness: m.bitness || '64',
+                  fullVersionList: m.fullVersionList || [],
+                  model: m.model || '',
+                  platformVersion: m.platformVersion || '14.0.0',
+                  uaFullVersion: fullVer,
+                  wow64: Boolean(m.wow64),
+                };
+                for (const h of Array.isArray(hints) ? hints : []) {
+                  if (h in map) base[h] = map[h];
+                }
+                return base;
+              }, 'getHighEntropyValues'),
+            };
+            defineGetter(navProto, 'userAgentData', fakeUad);
+          }
+        }
+      })();
+    `;
+  }
+
+  _buildFingerprintSpoofScript(profile, uaOverride = null) {
+    const cfg = this._buildFingerprintConfig(profile, uaOverride);
 
     return `
       (function() {
-        if (window.__fbFpSpoofed) return;
-        window.__fbFpSpoofed = true;
         const CFG = ${JSON.stringify(cfg)};
 
-        // Preserve native Function.prototype.toString appearance for overridden getters/methods
+        // Deterministic PRNG (Mulberry32) seeded per window — zero global properties leaked on window!
+        const makeRng = (seedVal) => {
+          let a = (seedVal >>> 0) || 1;
+          return () => {
+            a |= 0;
+            a = (a + 0x6d2b79f5) | 0;
+            let t = Math.imul(a ^ (a >>> 15), 1 | a);
+            t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+          };
+        };
+        const hex64 = (rng) => {
+          let s = '';
+          const chars = '0123456789abcdef';
+          for (let i = 0; i < 64; i++) s += chars[Math.floor(rng() * 16)];
+          return s;
+        };
+
+        // Preserve native Function.prototype.toString appearance for all overridden getters/methods
         const nativeStrings = new WeakMap();
         const origToString = Function.prototype.toString;
         const markNative = (fn, name) => {
@@ -2402,7 +2905,7 @@ class HostBrowserManager {
           patchWebGL(window.WebGL2RenderingContext);
         }
 
-        // 2. Screen Resolution & Color Depth & DPR
+        // 2. Screen Resolution, Color Depth, DPR & matchMedia(device-width/device-height)
         if (CFG.screenW > 0 && CFG.screenH > 0 && window.Screen && Screen.prototype) {
           defineGetter(Screen.prototype, 'width', CFG.screenW);
           defineGetter(Screen.prototype, 'height', CFG.screenH);
@@ -2410,18 +2913,45 @@ class HostBrowserManager {
           defineGetter(Screen.prototype, 'availHeight', Math.max(200, CFG.screenH - 40));
           defineGetter(Screen.prototype, 'colorDepth', CFG.colorDepth);
           defineGetter(Screen.prototype, 'pixelDepth', CFG.colorDepth);
+
+          if (typeof window.matchMedia === 'function') {
+            const origMatchMedia = window.matchMedia.bind(window);
+            const wrappedMatchMedia = markNative(function matchMedia(query) {
+              const mql = origMatchMedia(query);
+              const q = String(query || '').trim();
+              const dm = q.match(/^\\(\\s*(min-|max-)?device-(width|height)\\s*:\\s*(\\d+(?:\\.\\d+)?)px\\s*\\)$/i);
+              if (dm) {
+                const cmp = (dm[1] || '').toLowerCase();
+                const dim = dm[2].toLowerCase() === 'width' ? CFG.screenW : CFG.screenH;
+                const val = Number(dm[3]);
+                const matches = cmp === 'min-' ? dim >= val : cmp === 'max-' ? dim <= val : dim === val;
+                try {
+                  Object.defineProperty(mql, 'matches', { get: markNative(function() { return matches; }, 'get matches'), configurable: true });
+                } catch {}
+              }
+              return mql;
+            }, 'matchMedia');
+            try {
+              Object.defineProperty(window, 'matchMedia', { value: wrappedMatchMedia, writable: true, configurable: true });
+            } catch {}
+          }
         }
         if (CFG.dpr > 0) {
           defineGetter(window, 'devicePixelRatio', CFG.dpr);
         }
 
-        // 3. Device Memory & Hardware Concurrency & Client Hints (userAgentData)
+        // 3. Device Memory, Hardware Concurrency, Do Not Track & Client Hints (userAgentData)
         if (window.Navigator && Navigator.prototype) {
           if (CFG.deviceMemory > 0) {
             defineGetter(Navigator.prototype, 'deviceMemory', CFG.deviceMemory);
           }
           if (CFG.hardwareConcurrency > 0) {
             defineGetter(Navigator.prototype, 'hardwareConcurrency', CFG.hardwareConcurrency);
+          }
+          if (CFG.doNotTrack === '1') {
+            defineGetter(Navigator.prototype, 'doNotTrack', '1');
+          } else if (CFG.doNotTrack === '2') {
+            defineGetter(Navigator.prototype, 'doNotTrack', '0');
           }
           if (CFG.uaMeta && navigator.userAgentData) {
             const m = CFG.uaMeta;
@@ -2457,12 +2987,192 @@ class HostBrowserManager {
             defineGetter(Navigator.prototype, 'userAgentData', fakeUad);
           }
         }
+
+        // 4. Deterministic Seed-Based MediaDevices Isolation (audioinput / audiooutput / videoinput)
+        if (CFG.mediaDeviceMode !== '1' && window.MediaDevices && MediaDevices.prototype && MediaDevices.prototype.enumerateDevices) {
+          const rng = makeRng(CFG.seed ^ 0x51a7b3c9);
+          const audioInCount = 1 + (Math.floor(rng() * 2));
+          const audioOutCount = 1 + (Math.floor(rng() * 2));
+          const videoInCount = rng() > 0.25 ? 1 : 0;
+          const makeDevice = (kind, deviceId, groupId) => {
+            const obj = Object.create(window.MediaDeviceInfo ? MediaDeviceInfo.prototype : Object.prototype);
+            defineGetter(obj, 'deviceId', deviceId);
+            defineGetter(obj, 'kind', kind);
+            defineGetter(obj, 'label', '');
+            defineGetter(obj, 'groupId', groupId);
+            Object.defineProperty(obj, 'toJSON', {
+              value: markNative(function toJSON() {
+                return { deviceId, kind, label: '', groupId };
+              }, 'toJSON'),
+              configurable: true,
+            });
+            return obj;
+          };
+          const seededDevices = [];
+          const sharedAudioGrp = hex64(rng);
+          seededDevices.push(makeDevice('audioinput', 'default', sharedAudioGrp));
+          for (let i = 0; i < audioInCount; i++) {
+            seededDevices.push(makeDevice('audioinput', hex64(rng), i === 0 ? sharedAudioGrp : hex64(rng)));
+          }
+          for (let i = 0; i < videoInCount; i++) {
+            seededDevices.push(makeDevice('videoinput', hex64(rng), hex64(rng)));
+          }
+          seededDevices.push(makeDevice('audiooutput', 'default', sharedAudioGrp));
+          for (let i = 0; i < audioOutCount; i++) {
+            seededDevices.push(makeDevice('audiooutput', hex64(rng), i === 0 ? sharedAudioGrp : hex64(rng)));
+          }
+          const wrappedEnum = markNative(async function enumerateDevices() {
+            return seededDevices.slice();
+          }, 'enumerateDevices');
+          try {
+            Object.defineProperty(MediaDevices.prototype, 'enumerateDevices', { value: wrappedEnum, writable: true, configurable: true });
+          } catch {}
+        }
+
+        // 5. Deterministic Seed-Based SpeechSynthesis Voices Isolation (preserves real SpeechSynthesisVoice instances)
+        if (CFG.speechVoicesMode !== '1' && window.SpeechSynthesis && SpeechSynthesis.prototype && SpeechSynthesis.prototype.getVoices) {
+          const origGetVoices = SpeechSynthesis.prototype.getVoices;
+          const wrappedGetVoices = markNative(function getVoices() {
+            const real = origGetVoices.call(this);
+            if (!Array.isArray(real) || real.length <= 2) return real;
+            const rng = makeRng(CFG.seed ^ 0x3b9aca07);
+            const primaryLang = String(navigator.language || 'en-US').toLowerCase().split('-')[0];
+            const mustKeep = [];
+            const pool = [];
+            for (const v of real) {
+              const vl = String(v.lang || '').toLowerCase();
+              if (v.default || vl.startsWith(primaryLang)) mustKeep.push(v);
+              else pool.push(v);
+            }
+            // Pick a deterministic per-window subset from secondary voices
+            const selected = mustKeep.slice(0, Math.max(1, Math.min(mustKeep.length, 2 + Math.floor(rng() * 3))));
+            for (const v of pool) {
+              if (rng() < 0.45) selected.push(v);
+            }
+            return selected.length ? selected : real.slice(0, 2);
+          }, 'getVoices');
+          try {
+            Object.defineProperty(SpeechSynthesis.prototype, 'getVoices', { value: wrappedGetVoices, writable: true, configurable: true });
+          } catch {}
+        }
+
+        // 6. Origin-Aware Port Scan Protection (blocks remote sites from probing 127.0.0.1 / localhost / [::1])
+        if (CFG.portScanProtect && (location.protocol === 'http:' || location.protocol === 'https:')) {
+          const isLoopbackHost = (h) => {
+            const s = String(h || '').toLowerCase().replace(/^\\[|\\]$/g, '');
+            if (!s) return false;
+            return (
+              s === 'localhost' ||
+              s.endsWith('.localhost') ||
+              s === '0.0.0.0' ||
+              s === '::1' ||
+              s === '::' ||
+              s === '0:0:0:0:0:0:0:1' ||
+              /^127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$/.test(s)
+            );
+          };
+          if (!isLoopbackHost(location.hostname)) {
+            const allowPorts = new Set(Array.isArray(CFG.portWhitelist) ? CFG.portWhitelist : []);
+            const isBlockedTarget = (rawUrl) => {
+              if (!rawUrl) return false;
+              try {
+                const u = new URL(String(rawUrl), location.href);
+                if (!/^(https?|wss?):$/i.test(u.protocol)) return false;
+                if (!isLoopbackHost(u.hostname)) return false;
+                const port = u.port ? Number(u.port) : (u.protocol === 'https:' || u.protocol === 'wss:' ? 443 : 80);
+                return !allowPorts.has(port);
+              } catch {
+                return false;
+              }
+            };
+
+            if (typeof window.fetch === 'function') {
+              const origFetch = window.fetch.bind(window);
+              const wrappedFetch = markNative(function fetch(input, init) {
+                const url = typeof input === 'string' ? input : (input && input.url);
+                if (isBlockedTarget(url)) {
+                  return Promise.reject(new TypeError('Failed to fetch'));
+                }
+                return origFetch(input, init);
+              }, 'fetch');
+              try { Object.defineProperty(window, 'fetch', { value: wrappedFetch, writable: true, configurable: true }); } catch {}
+            }
+
+            if (window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
+              const origOpen = XMLHttpRequest.prototype.open;
+              const wrappedOpen = markNative(function open(method, url) {
+                if (isBlockedTarget(url)) {
+                  throw new DOMException('Access to local network resource is blocked.', 'SecurityError');
+                }
+                return origOpen.apply(this, arguments);
+              }, 'open');
+              try { Object.defineProperty(XMLHttpRequest.prototype, 'open', { value: wrappedOpen, writable: true, configurable: true }); } catch {}
+            }
+
+            if (typeof window.WebSocket === 'function') {
+              const OrigWS = window.WebSocket;
+              const WrappedWS = markNative(function WebSocket(url, protocols) {
+                if (isBlockedTarget(url)) {
+                  throw new DOMException("Failed to construct 'WebSocket': The URL is blocked.", 'SecurityError');
+                }
+                return protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
+              }, 'WebSocket');
+              WrappedWS.prototype = OrigWS.prototype;
+              WrappedWS.CONNECTING = OrigWS.CONNECTING;
+              WrappedWS.OPEN = OrigWS.OPEN;
+              WrappedWS.CLOSING = OrigWS.CLOSING;
+              WrappedWS.CLOSED = OrigWS.CLOSED;
+              try { Object.defineProperty(window, 'WebSocket', { value: WrappedWS, writable: true, configurable: true }); } catch {}
+            }
+
+            if (typeof window.EventSource === 'function') {
+              const OrigES = window.EventSource;
+              const WrappedES = markNative(function EventSource(url, init) {
+                if (isBlockedTarget(url)) {
+                  throw new DOMException("Failed to construct 'EventSource': The URL is blocked.", 'SecurityError');
+                }
+                return init !== undefined ? new OrigES(url, init) : new OrigES(url);
+              }, 'EventSource');
+              WrappedES.prototype = OrigES.prototype;
+              WrappedES.CONNECTING = OrigES.CONNECTING;
+              WrappedES.OPEN = OrigES.OPEN;
+              WrappedES.CLOSED = OrigES.CLOSED;
+              try { Object.defineProperty(window, 'EventSource', { value: WrappedES, writable: true, configurable: true }); } catch {}
+            }
+
+            if (navigator && typeof navigator.sendBeacon === 'function') {
+              const origBeacon = navigator.sendBeacon.bind(navigator);
+              const wrappedBeacon = markNative(function sendBeacon(url, data) {
+                if (isBlockedTarget(url)) return false;
+                return origBeacon(url, data);
+              }, 'sendBeacon');
+              try { Object.defineProperty(Navigator.prototype, 'sendBeacon', { value: wrappedBeacon, writable: true, configurable: true }); } catch {}
+            }
+
+            // Guard DOM image/script/link localhost timing probes
+            const guardUrlProp = (Ctor, prop) => {
+              if (!Ctor || !Ctor.prototype) return;
+              const desc = Object.getOwnPropertyDescriptor(Ctor.prototype, prop);
+              if (!desc || !desc.set || !desc.get) return;
+              const wrappedSet = markNative(function(val) {
+                if (isBlockedTarget(val)) return;
+                return desc.set.call(this, val);
+              }, 'set ' + prop);
+              try {
+                Object.defineProperty(Ctor.prototype, prop, { get: desc.get, set: wrappedSet, configurable: true, enumerable: true });
+              } catch {}
+            };
+            guardUrlProp(window.HTMLImageElement, 'src');
+            guardUrlProp(window.HTMLScriptElement, 'src');
+            guardUrlProp(window.HTMLLinkElement, 'href');
+          }
+        }
       })();
     `;
   }
 
-  _startBrowserCdpController(browserWsUrl, { uaOverride, fingerprintScript, autoFillScript } = {}) {
-    if (!browserWsUrl || (!uaOverride && !fingerprintScript && !autoFillScript)) return null;
+  _startBrowserCdpController(browserWsUrl, { uaOverride, fingerprintScript, workerFingerprintScript, autoFillScript, geolocation } = {}) {
+    if (!browserWsUrl || (!uaOverride && !fingerprintScript && !workerFingerprintScript && !autoFillScript && !geolocation)) return null;
     try {
       const u = new URL(browserWsUrl);
       const socket = net.connect(Number(u.port), u.hostname);
@@ -2530,8 +3240,8 @@ class HostBrowserManager {
           }
           upgraded = true;
           buf = buf.slice(idx + 4);
-          // waitForDebuggerOnStart=true guarantees UA/ClientHints + WebGL/Screen/Memory overrides
-          // are applied BEFORE any new tab/iframe sends its first HTTP request or executes JS!
+          // waitForDebuggerOnStart=true guarantees UA/ClientHints, Geolocation, Hardware/Worker overrides
+          // are applied BEFORE any new tab/iframe/worker sends its first HTTP request or executes JS!
           sendCdp('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
         }
 
@@ -2585,6 +3295,7 @@ class HostBrowserManager {
                 } else if (m.method === 'Target.attachedToTarget') {
                   const sid = m.params?.sessionId;
                   const ttype = m.params?.targetInfo?.type;
+                  const targetUrl = String(m.params?.targetInfo?.url || '');
                   const waiting = Boolean(m.params?.waitingForDebugger);
                   if (sid && !attached.has(sid)) {
                     attached.add(sid);
@@ -2594,24 +3305,37 @@ class HostBrowserManager {
                       if (uaOverride) {
                         lastSetupId = sendCdp('Emulation.setUserAgentOverride', uaOverride, sid);
                       }
+                      if (geolocation && Number.isFinite(Number(geolocation.latitude)) && Number.isFinite(Number(geolocation.longitude))) {
+                        lastSetupId = sendCdp(
+                          'Emulation.setGeolocationOverride',
+                          {
+                            latitude: Number(geolocation.latitude),
+                            longitude: Number(geolocation.longitude),
+                            accuracy: Number(geolocation.accuracy || 100),
+                          },
+                          sid
+                        );
+                      }
                       if (fingerprintScript) {
                         lastSetupId = sendCdp('Page.addScriptToEvaluateOnNewDocument', { source: fingerprintScript }, sid);
                       }
                       if (autoFillScript) {
                         lastSetupId = sendCdp('Page.addScriptToEvaluateOnNewDocument', { source: autoFillScript }, sid);
                       }
-                      if (!waiting) {
-                        if (fingerprintScript) {
-                          sendCdp('Runtime.evaluate', { expression: fingerprintScript }, sid);
-                          sendCdp('Runtime.evaluate', { expression: 'window.__fbRefreshLiveFingerprint && window.__fbRefreshLiveFingerprint();' }, sid);
-                        }
-                        if (autoFillScript) {
-                          sendCdp('Runtime.evaluate', { expression: autoFillScript }, sid);
-                        }
+                      // Only evaluate immediately on the already-loaded local workbench page (file://)
+                      // Never double-evaluate on http/https pages (handled once by addScriptToEvaluateOnNewDocument)
+                      if (!waiting && /^file:/i.test(targetUrl) && fingerprintScript) {
+                        sendCdp('Runtime.evaluate', { expression: fingerprintScript }, sid);
+                        sendCdp('Runtime.evaluate', { expression: 'window.__fbRefreshLiveFingerprint && window.__fbRefreshLiveFingerprint();' }, sid);
                       }
                       lastSetupId = sendCdp('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sid);
-                    } else if (uaOverride && (ttype === 'worker' || ttype === 'service_worker' || ttype === 'shared_worker')) {
-                      lastSetupId = sendCdp('Emulation.setUserAgentOverride', uaOverride, sid);
+                    } else if (ttype === 'worker' || ttype === 'service_worker' || ttype === 'shared_worker') {
+                      if (uaOverride) {
+                        lastSetupId = sendCdp('Emulation.setUserAgentOverride', uaOverride, sid);
+                      }
+                      if (workerFingerprintScript) {
+                        lastSetupId = sendCdp('Runtime.evaluate', { expression: workerFingerprintScript }, sid);
+                      }
                     }
                     if (waiting) {
                       if (lastSetupId > 0) {

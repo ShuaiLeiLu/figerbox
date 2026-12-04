@@ -626,10 +626,14 @@ export const api = {
     window.bitElectron?.setKernelPath
       ? window.bitElectron.setKernelPath(path)
       : request<KernelStatus>('/kernel/set-path', 'POST', { path }),
-  downloadKernel: () =>
+  downloadKernel: (version?: string) =>
     window.bitElectron?.downloadKernel
-      ? window.bitElectron.downloadKernel()
-      : request<{ started: boolean }>('/kernel/download', 'POST', {}),
+      ? window.bitElectron.downloadKernel(version)
+      : request<{ started: boolean; major?: string }>('/kernel/download', 'POST', { version }),
+  deleteKernel: (version: string) =>
+    window.bitElectron?.deleteKernel
+      ? window.bitElectron.deleteKernel(version)
+      : Promise.reject(new Error('仅支持在桌面端管理本地内核')),
   getSettings: () => request<AppSettings>('/configs/all', 'GET'),
   saveSettings: (payload: Partial<AppSettings>) => request('/configs/save', 'POST', payload),
 };
