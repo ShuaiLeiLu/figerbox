@@ -50,4 +50,5 @@ contextBridge.exposeInMainWorld('bitElectron', {
   getLocalProfileCookie: (id) => ipcRenderer.invoke('local-cookie-get', id),
   backupLocalProfileCookie: (id, cookieStr) => ipcRenderer.invoke('local-cookie-backup', id, cookieStr),
   restoreLocalProfileCookie: (id) => ipcRenderer.invoke('local-cookie-restore', id),
+  getLocalApiStatus: () => ipcRenderer.invoke('local-api-status'),
 });

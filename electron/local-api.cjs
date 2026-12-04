@@ -2,7 +2,8 @@
  * FingerBox Desktop Local API Server (1:1 BitBrowser 127.0.0.1 Local API parity).
  *
  * Mirrors BitBrowser's local desktop API design:
- * - Listens ONLY on loopback 127.0.0.1:54545 inside the Electron desktop client.
+ * - Listens ONLY on loopback 127.0.0.1:54345 inside the Electron desktop client
+ *   (exact same port as BitBrowser; never opens any alternate port).
  * - Uses the currently logged-in desktop session token automatically (no external Token
  *   required by default, identical to BitBrowser 127.0.0.1:54345).
  * - Executes desktop Chromium lifecycle commands (/browser/open, /browser/close,
@@ -15,7 +16,7 @@
 const http = require('http');
 const https = require('https');
 
-const DEFAULT_LOCAL_API_PORT = Number(process.env.FINGERBOX_LOCAL_API_PORT || 54545);
+const DEFAULT_LOCAL_API_PORT = Number(process.env.FINGERBOX_LOCAL_API_PORT || 54345);
 
 const KEEP_ALIVE_HTTP = new http.Agent({ keepAlive: true, maxSockets: 16 });
 const KEEP_ALIVE_HTTPS = new https.Agent({ keepAlive: true, maxSockets: 16 });
@@ -64,9 +65,32 @@ class DesktopLocalApiServer {
     this.port = port;
     this.server = null;
     this.listening = false;
+    this.lastError = '';
+    this.stopped = false;
+    this.retryTimer = null;
+  }
+
+  getStatus() {
+    return {
+      port: this.port,
+      listening: this.listening,
+      error: this.lastError,
+    };
+  }
+
+  _scheduleRetry() {
+    if (this.stopped || this.listening || this.retryTimer) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (!this.stopped && !this.listening && !this.server) {
+        this.start().catch(() => {});
+      }
+    }, 5000);
+    if (this.retryTimer.unref) this.retryTimer.unref();
   }
 
   start() {
+    this.stopped = false;
     if (this.server) return Promise.resolve(this.listening);
     return new Promise((resolve) => {
       const srv = http.createServer((req, res) => {
@@ -75,21 +99,32 @@ class DesktopLocalApiServer {
         });
       });
       srv.on('error', (err) => {
-        // Non-fatal if another local backend already occupies the port
+        // Strictly stay on port 54345 (1:1 BitBrowser); never hop to another port.
+        // If 54345 is temporarily occupied (e.g. original BitBrowser is open), auto-retry binding 54345.
+        this.lastError = String(err?.code || err?.message || err);
         console.warn(`[LocalApi] Could not bind 127.0.0.1:${this.port}: ${err.message}`);
         this.listening = false;
         this.server = null;
+        if (err && err.code === 'EADDRINUSE') {
+          this._scheduleRetry();
+        }
         resolve(false);
       });
       srv.listen(this.port, '127.0.0.1', () => {
         this.server = srv;
         this.listening = true;
+        this.lastError = '';
         resolve(true);
       });
     });
   }
 
   stop() {
+    this.stopped = true;
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
     if (this.server) {
       try {
         this.server.close();

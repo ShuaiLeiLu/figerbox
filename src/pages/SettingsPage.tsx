@@ -23,6 +23,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
   const [cat, setCat] = useState('all');
   const [search, setSearch] = useState('');
   const [cfg, setCfg] = useState<ExtendedSettings | null>(null);
+  const [localApiStatus, setLocalApiStatus] = useState<{ port: number; listening: boolean; error: string } | null>(null);
   const [saving, setSaving] = useState(false);
 
   // Add autofill credential inline state
@@ -36,6 +37,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
       .getExtendedSettings()
       .then((d) => setCfg(d))
       .catch((e) => onNotify(String(e.message || e), 'error'));
+    window.bitElectron?.getLocalApiStatus?.().then((st) => setLocalApiStatus(st)).catch(() => {});
   }, [onNotify]);
 
   const handleSave = async () => {
@@ -423,7 +425,32 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
             {/* Network & Local API Auth */}
             {matchSection('network', '网络 代理 Local API Token X-API-KEY 鉴权 端口 提取IP') && (
               <Card title={isProductionBuild ? '网络代理与 API' : '网络代理与 Local API 鉴权'} description={isProductionBuild ? undefined : "供 Playwright / Puppeteer / Selenium 自动化脚本通过本地 API 端口调用。"}>
-                <SettingRow label={isProductionBuild ? '正式 API 地址' : 'Local API 地址'}>
+                <SettingRow
+                  label="本机 Local API 地址"
+                  desc="与比特浏览器端口保持 1:1 一致（固定 54345，登录桌面端后免填 Token 直接调用）"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="tag font-mono">
+                      http://127.0.0.1:{localApiStatus?.port || 54345}
+                    </span>
+                    {localApiStatus && (
+                      <span
+                        className={`tag ${
+                          localApiStatus.listening
+                            ? 'text-emerald-600'
+                            : 'text-amber-600'
+                        }`}
+                      >
+                        {localApiStatus.listening
+                          ? '已监听'
+                          : localApiStatus.error === 'EADDRINUSE'
+                            ? '54345 已被占用（请关闭其他占用程序）'
+                            : '未启动'}
+                      </span>
+                    )}
+                  </div>
+                </SettingRow>
+                <SettingRow label={isProductionBuild ? '正式云端 API 地址' : '后端 API 地址'}>
                   <span className="tag font-mono">{getBackendUrl()}</span>
                 </SettingRow>
                 {!isProductionBuild && (

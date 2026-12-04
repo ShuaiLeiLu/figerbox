@@ -610,6 +610,7 @@ declare global {
       getLocalProfileCookie: (id: string) => Promise<string>;
       backupLocalProfileCookie: (id: string, cookieStr: string) => Promise<{ id: string; createdTime: string }>;
       restoreLocalProfileCookie: (id: string) => Promise<{ cookiesJson: string; createdTime: string }>;
+      getLocalApiStatus?: () => Promise<{ port: number; listening: boolean; error: string }>;
     };
   }
 }

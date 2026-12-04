@@ -259,6 +259,9 @@ function setupIpc() {
   ipcMain.handle('local-cookie-get', (_e, id) => hostBrowser.getLocalProfileCookie(id));
   ipcMain.handle('local-cookie-backup', (_e, id, cookieStr) => hostBrowser.backupLocalProfileCookie(id, cookieStr));
   ipcMain.handle('local-cookie-restore', (_e, id) => hostBrowser.restoreLocalProfileCookie(id));
+  ipcMain.handle('local-api-status', () =>
+    localApiServer ? localApiServer.getStatus() : { port: 54345, listening: false, error: '' }
+  );
 }
 
 const gotLock = app.requestSingleInstanceLock();
@@ -278,7 +281,7 @@ if (!gotLock) {
     desktopBridge = new DesktopBridge(hostBrowser);
     localApiServer = new DesktopLocalApiServer(hostBrowser);
     setupIpc();
-    // Start BitBrowser-compatible desktop Local API on 127.0.0.1:54545 (zero-token localhost reuse of logged-in desktop session)
+    // Start BitBrowser-compatible desktop Local API on 127.0.0.1:54345 (zero-token localhost reuse of logged-in desktop session)
     await localApiServer.start();
     // Open the login screen even if the API is still starting.
     await waitForDockerBackend(2500);
