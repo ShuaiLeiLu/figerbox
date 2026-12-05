@@ -714,10 +714,12 @@ class HostBrowserManager {
     this.backendUrl = backendUrl;
     this.authToken = '';
     this.proxyPool = new LocalProxyBridgePool();
-    this.running = new Map(); // id -> { id, seq, pid, debugPort, ws, http, proc, bridgeKey }
+    this.running = new Map(); // id -> { id, seq, pid, debugPort, ws, http, proc, bridgeKey, profileMeta, cookieSyncTimer }
     this.opening = new Map();
     this.closing = new Map();
     this.stopRequestedIds = new Set();
+    this._cookieExtractLocks = new Map(); // id -> Promise<string>
+    this._cookieExtractEmptyMtime = new Map(); // id -> dbMtime when extracted cookie jar was empty
     this.syncState = {
       active: false,
       paused: false,
@@ -1831,11 +1833,33 @@ class HostBrowserManager {
         proc: child,
         bridgeKey,
         autoFillWatcher,
+        profileMeta: {
+          id,
+          seq: profile.seq,
+          name: profile.name || '',
+          groupName: profile.groupName || '',
+          url: profile.url || '',
+          platform: profile.platform || '',
+          extraUrls: profile.extraUrls || [],
+        },
+        cookieSyncTimer: null,
+        lastCookieHash: '',
       };
+      // Lightweight periodic CDP cookie snapshot while window is open (mirrors BitBrowser wp() sync)
+      // so even closing Chromium directly via the OS X button preserves fresh HttpOnly cookies.
+      info.cookieSyncTimer = setInterval(() => {
+        if (this.running.get(id) !== info || this.closing.has(id)) return;
+        this.captureRunningProfileCookies(id).catch(() => {});
+      }, 15000);
+      if (info.cookieSyncTimer.unref) info.cookieSyncTimer.unref();
       this.running.set(id, info);
 
       const registered = this._api('/browser/event/opened', 'POST', this._openResult(info)).catch(() => {});
       child.once('exit', async () => {
+        if (info.cookieSyncTimer) {
+          clearInterval(info.cookieSyncTimer);
+          info.cookieSyncTimer = null;
+        }
         try { autoFillWatcher && autoFillWatcher.close(); } catch {}
         if (this.running.get(id) === info && !this.closing.has(id)) {
           this.running.delete(id);
@@ -1897,6 +1921,15 @@ class HostBrowserManager {
   async _closeBrowser(id) {
     const info = this.running.get(id);
     if (!info) return {};
+
+    if (info.cookieSyncTimer) {
+      clearInterval(info.cookieSyncTimer);
+      info.cookieSyncTimer = null;
+    }
+
+    // 1:1 BitBrowser close-time cookie snapshot (Tp/Ip): capture latest HttpOnly cookies via CDP
+    // BEFORE closing Chromium so /browser/detail continues serving fresh cookies after close.
+    await this.captureRunningProfileCookies(id).catch(() => {});
 
     let bounds = null;
     try {
@@ -4788,6 +4821,350 @@ class HostBrowserManager {
       } catch {}
     }
     return { cookiesJson: parsed.cookiesJson || '', createdTime: parsed.createdTime || '' };
+  }
+
+  // ==================== 1:1 BitBrowser Cookie Capture & /browser/detail Alignment ====================
+
+  _extractBaseDomain(host) {
+    const clean = String(host || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^\.+/, '')
+      .replace(/:\d+$/, '');
+    if (!clean || /^(\d{1,3}\.){3}\d{1,3}$/.test(clean) || clean === 'localhost') return clean;
+    const parts = clean.split('.').filter(Boolean);
+    if (parts.length <= 2) return clean;
+    const multiTlds = new Set(['com.cn', 'net.cn', 'org.cn', 'gov.cn', 'co.uk', 'org.uk', 'co.jp', 'com.hk', 'com.tw', 'com.au', 'co.kr']);
+    const last2 = parts.slice(-2).join('.');
+    if (multiTlds.has(last2) && parts.length >= 3) {
+      return parts.slice(-3).join('.');
+    }
+    return last2;
+  }
+
+  _extractProfileTargetDomains(profile) {
+    const exactHosts = new Set();
+    const baseDomains = new Set();
+    if (!profile || typeof profile !== 'object') {
+      return { exactHosts, baseDomains };
+    }
+    const rawUrls = [];
+    if (profile.url) rawUrls.push(String(profile.url));
+    if (profile.platform) rawUrls.push(String(profile.platform));
+    if (Array.isArray(profile.extraUrls)) {
+      for (const u of profile.extraUrls) if (u) rawUrls.push(String(u));
+    } else if (typeof profile.extraUrls === 'string' && profile.extraUrls.trim()) {
+      for (const u of profile.extraUrls.split(/[\r\n,;]+/)) if (u.trim()) rawUrls.push(u.trim());
+    }
+    for (const raw of rawUrls) {
+      const s = raw.trim();
+      if (!s) continue;
+      try {
+        const u = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+        const host = u.hostname.toLowerCase();
+        if (host && host.includes('.')) {
+          exactHosts.add(host);
+          const base = this._extractBaseDomain(host);
+          if (base) baseDomains.add(base);
+        }
+      } catch {}
+    }
+    const metaText = `${profile.groupName || ''} ${profile.name || ''} ${profile.platform || ''} ${profile.url || ''}`.toLowerCase();
+    if (/douyin|抖音/.test(metaText)) {
+      baseDomains.add('douyin.com');
+      exactHosts.add('live.douyin.com');
+    }
+    return { exactHosts, baseDomains };
+  }
+
+  _formatAndFilterCookies(rawCookies, profile = null) {
+    if (!Array.isArray(rawCookies) || rawCookies.length === 0) return '';
+    const nowSec = Date.now() / 1000;
+    const { exactHosts, baseDomains } = this._extractProfileTargetDomains(profile);
+
+    const normalized = [];
+    for (const raw of rawCookies) {
+      if (!raw || typeof raw !== 'object') continue;
+      const name = String(raw.name || '').trim();
+      if (!name) continue;
+      const value = raw.value == null ? '' : String(raw.value);
+      let domain = String(raw.domain || raw.host || '').trim();
+      if (!domain && raw.url) {
+        try {
+          domain = new URL(String(raw.url)).hostname;
+        } catch {}
+      }
+      const cleanDomain = domain.replace(/^\.+/, '').toLowerCase();
+      if (cleanDomain === 'bithelper.bitbrowser.cn') continue;
+      const rawExp = raw.expires !== undefined ? Number(raw.expires) : raw.expirationDate !== undefined ? Number(raw.expirationDate) : -1;
+      if (Number.isFinite(rawExp) && rawExp > 0 && rawExp < nowSec) continue;
+
+      // Strip Chromium-internal fields (1:1 BitBrowser Dp() schema)
+      const item = {
+        name,
+        value,
+        domain,
+        path: String(raw.path || '/'),
+        expires: Number.isFinite(rawExp) ? rawExp : -1,
+        httpOnly: Boolean(raw.httpOnly),
+        secure: Boolean(raw.secure),
+      };
+      if (raw.sameSite) item.sameSite = String(raw.sameSite);
+      if (typeof raw.session === 'boolean') item.session = raw.session;
+      normalized.push(item);
+    }
+    if (normalized.length === 0) return '';
+
+    // Domain filtering: if profile has target base domain(s) (e.g. douyin.com) and matching cookies exist,
+    // keep only target-domain cookies so callers concatenating all items into a Cookie header never hit HTTP 431
+    // or cross-domain name collisions.
+    let candidates = normalized;
+    if (baseDomains.size > 0) {
+      const matched = normalized.filter((c) => {
+        const cd = c.domain.replace(/^\.+/, '').toLowerCase();
+        if (!cd) return false;
+        for (const base of baseDomains) {
+          if (cd === base || cd.endsWith(`.${base}`)) return true;
+        }
+        return false;
+      });
+      if (matched.length > 0) candidates = matched;
+    }
+
+    // Score each cookie for deterministic deduplication by `name`:
+    // Priority: live.douyin.com / exact profile host > .baseDomain > www.baseDomain > other subdomain
+    const scoreCookie = (c) => {
+      const d = c.domain.toLowerCase();
+      const cd = d.replace(/^\.+/, '');
+      let score = 0;
+      if (cd === 'live.douyin.com') score += 500;
+      else if (exactHosts.has(cd)) score += 450;
+      else if (baseDomains.has(cd)) score += 350; // e.g. .douyin.com or douyin.com
+      else if ([...baseDomains].some((b) => cd === `www.${b}`)) score += 250;
+      else if ([...baseDomains].some((b) => cd.endsWith(`.${b}`))) score += 150;
+      else score += 50;
+
+      if (c.path === '/') score += 30;
+      if (c.value.length > 0) score += 20;
+      if (c.httpOnly) score += 10;
+      if (c.secure) score += 5;
+      return score;
+    };
+
+    const byName = new Map();
+    for (const c of candidates) {
+      const prev = byName.get(c.name);
+      if (!prev) {
+        byName.set(c.name, c);
+        continue;
+      }
+      const scNew = scoreCookie(c);
+      const scPrev = scoreCookie(prev);
+      if (scNew > scPrev || (scNew === scPrev && c.expires > prev.expires)) {
+        byName.set(c.name, c);
+      }
+    }
+
+    const deduped = Array.from(byName.values());
+    return deduped.length > 0 ? JSON.stringify(deduped) : '';
+  }
+
+  async _saveCapturedCookieSnapshot(id, serializedJson) {
+    if (!id || !serializedJson) return;
+    this.saveLocalProfileCookie(id, serializedJson);
+    // Keep .fingerbox_cookie_hash aligned with captured snapshot so next openBrowser()
+    // does NOT overwrite live Chromium cookies with our own snapshot!
+    try {
+      const cacheRoot = await this.getCacheRoot();
+      const userDataDir = path.join(cacheRoot, id);
+      if (fs.existsSync(userDataDir)) {
+        fs.writeFileSync(path.join(userDataDir, '.fingerbox_cookie_hash'), this._cookieHash(serializedJson), 'utf8');
+      }
+    } catch {}
+  }
+
+  async _readCdpCookiesFromEndpoint(wsEndpoint, httpEndpoint) {
+    if (wsEndpoint) {
+      try {
+        const res = await cdpSend(wsEndpoint, 'Storage.getCookies', {}, 6000);
+        if (res && Array.isArray(res.cookies)) return res.cookies;
+      } catch {}
+    }
+    if (httpEndpoint) {
+      try {
+        const page = await cdpGetFirstPage(httpEndpoint);
+        if (page && page.webSocketDebuggerUrl) {
+          const res = await cdpSend(page.webSocketDebuggerUrl, 'Network.getAllCookies', {}, 6000);
+          if (res && Array.isArray(res.cookies)) return res.cookies;
+        }
+      } catch {}
+    }
+    return [];
+  }
+
+  async captureRunningProfileCookies(id, profileOverride = null) {
+    const info = this.running.get(id);
+    if (!info) return '';
+    const rawCookies = await this._readCdpCookiesFromEndpoint(info.ws, info.http);
+    const meta = profileOverride || info.profileMeta || null;
+    const formatted = this._formatAndFilterCookies(rawCookies, meta);
+    if (formatted) {
+      const h = this._cookieHash(formatted);
+      if (h !== info.lastCookieHash) {
+        info.lastCookieHash = h;
+        await this._saveCapturedCookieSnapshot(id, formatted);
+      }
+    }
+    return formatted;
+  }
+
+  async _extractClosedProfileCookiesViaCdp(id, profile = null) {
+    if (!id) return '';
+    if (this._cookieExtractLocks.has(id)) {
+      return this._cookieExtractLocks.get(id);
+    }
+    const task = (async () => {
+      if (this.running.has(id) || this.opening.has(id) || this.closing.has(id)) return '';
+      const cacheRoot = await this.getCacheRoot();
+      const profDir = path.join(cacheRoot, id);
+      const localStateSrc = path.join(profDir, 'Local State');
+      const cookiesSrc = path.join(profDir, 'Default', 'Network', 'Cookies');
+      if (!fs.existsSync(cookiesSrc) || !fs.existsSync(localStateSrc)) return '';
+
+      const chromeExe = await this.findChromeExecutable(null, (profile && profile.browserFingerPrint && profile.browserFingerPrint.coreVersion) || '');
+      if (!chromeExe || !fs.existsSync(chromeExe)) return '';
+
+      // Copy ONLY Local State + Default/Network/Cookies into a temporary dir so the real profile is never locked or mutated
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-ck-snap-'));
+      let child = null;
+      try {
+        fs.copyFileSync(localStateSrc, path.join(tmpDir, 'Local State'));
+        const netDir = path.join(tmpDir, 'Default', 'Network');
+        fs.mkdirSync(netDir, { recursive: true });
+        fs.copyFileSync(cookiesSrc, path.join(netDir, 'Cookies'));
+        const journalSrc = path.join(profDir, 'Default', 'Network', 'Cookies-journal');
+        if (fs.existsSync(journalSrc)) {
+          try {
+            if (fs.statSync(journalSrc).size > 0) fs.copyFileSync(journalSrc, path.join(netDir, 'Cookies-journal'));
+          } catch {}
+        }
+
+        const debugPort = await pickFreePort();
+        child = spawn(
+          chromeExe,
+          [
+            '--headless=new',
+            `--user-data-dir=${tmpDir}`,
+            `--remote-debugging-port=${debugPort}`,
+            '--no-first-run',
+            '--no-default-browser-check',
+            '--disable-extensions',
+            '--disable-background-networking',
+            '--disable-component-update',
+            '--disable-sync',
+            '--no-proxy-server',
+            'about:blank',
+          ],
+          { windowsHide: true, stdio: 'ignore' }
+        );
+        const startupErr = new Promise((_, rej) => child.once('error', rej));
+        const endpoints = await Promise.race([waitForCdp(debugPort, 8000), startupErr]);
+        const rawCookies = await this._readCdpCookiesFromEndpoint(endpoints.wsEndpoint, endpoints.httpEndpoint);
+        await cdpSend(endpoints.wsEndpoint, 'Browser.close', {}, 2000).catch(() => {});
+
+        const formatted = this._formatAndFilterCookies(rawCookies, profile);
+        if (formatted) {
+          await this._saveCapturedCookieSnapshot(id, formatted);
+        }
+        return formatted;
+      } catch {
+        return '';
+      } finally {
+        if (child && child.exitCode === null) {
+          await new Promise((r) => setTimeout(r, 200));
+          try { child.kill('SIGKILL'); } catch {}
+        }
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+      }
+    })().finally(() => {
+      this._cookieExtractLocks.delete(id);
+    });
+    this._cookieExtractLocks.set(id, task);
+    return task;
+  }
+
+  async resolveProfileCookiesForDetail(profile) {
+    const id = profile && profile.id ? String(profile.id) : '';
+    if (!id) return '';
+
+    // 1. Running window: real-time CDP Storage.getCookies (includes all HttpOnly cookies)
+    if (this.running.has(id)) {
+      const live = await this.captureRunningProfileCookies(id, profile).catch(() => '');
+      if (live) return live;
+    }
+
+    // 2. Closed window: compare saved local snapshot mtime against Chromium Network/Cookies mtime
+    const snapFile = this._localCookieFile(id);
+    let snapMtime = 0;
+    let snapRaw = '';
+    try {
+      if (fs.existsSync(snapFile)) {
+        snapMtime = fs.statSync(snapFile).mtimeMs;
+        snapRaw = fs.readFileSync(snapFile, 'utf8').trim();
+      }
+    } catch {}
+
+    let dbMtime = 0;
+    try {
+      const cacheRoot = await this.getCacheRoot();
+      const dbFile = path.join(cacheRoot, id, 'Default', 'Network', 'Cookies');
+      if (fs.existsSync(dbFile)) {
+        dbMtime = fs.statSync(dbFile).mtimeMs;
+      }
+    } catch {}
+
+    const parseRawCookieList = (rawText) => {
+      const s = String(rawText || '').trim();
+      if (!s) return [];
+      if (s.startsWith('[')) {
+        try {
+          const arr = JSON.parse(s);
+          if (Array.isArray(arr)) return arr;
+        } catch {}
+      }
+      return this._parseCookiesForCdp(s, profile.url || profile.platform || '');
+    };
+
+    if (snapRaw && (dbMtime === 0 || snapMtime >= dbMtime)) {
+      const parsed = parseRawCookieList(snapRaw);
+      const normalized = this._formatAndFilterCookies(parsed, profile);
+      if (normalized) return normalized;
+    }
+
+    // 3. Offline fallback: extract directly from closed Chromium profile via headless CDP & cache snapshot
+    if (
+      dbMtime > 0 &&
+      this._cookieExtractEmptyMtime.get(id) !== dbMtime &&
+      !this.running.has(id) &&
+      !this.opening.has(id) &&
+      !this.closing.has(id)
+    ) {
+      const extracted = await this._extractClosedProfileCookiesViaCdp(id, profile);
+      if (extracted) {
+        this._cookieExtractEmptyMtime.delete(id);
+        return extracted;
+      }
+      this._cookieExtractEmptyMtime.set(id, dbMtime);
+    }
+
+    // 4. Fallback to any existing local snapshot or backend cookie string
+    const fallbackRaw = snapRaw || (profile.cookie ? String(profile.cookie).trim() : '');
+    if (fallbackRaw) {
+      const parsed = parseRawCookieList(fallbackRaw);
+      const normalized = this._formatAndFilterCookies(parsed, profile);
+      if (normalized) return normalized;
+    }
+    return '';
   }
 
   // ==================== Step 10: Cross-Device Profile Cloud Sync (No Cookies) ====================

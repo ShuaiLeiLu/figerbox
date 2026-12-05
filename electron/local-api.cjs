@@ -372,6 +372,14 @@ class DesktopLocalApiServer {
             }
           } else if (pathname === '/browser/detail' && typeof parsed.data === 'object') {
             parsed.data = this._overlayRunningState(parsed.data);
+            // 1:1 BitBrowser /browser/detail protocol: populate data.cookie as JSON array string
+            // (live CDP Storage.getCookies when running, cached/extracted snapshot when closed)
+            try {
+              const cookieJson = await this.hostBrowser.resolveProfileCookiesForDetail(parsed.data);
+              parsed.data.cookie = typeof cookieJson === 'string' ? cookieJson : '';
+            } catch {
+              if (typeof parsed.data.cookie !== 'string') parsed.data.cookie = '';
+            }
           }
           return sendJson(res, 200, parsed);
         }
