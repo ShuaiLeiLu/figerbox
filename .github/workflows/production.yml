@@ -109,7 +109,7 @@ jobs:
           cache: npm
       - run: npm ci
         shell: pwsh
-      - name: Download and verify the Chromium runtime
+      - name: Download and verify the Windows Chromium runtime
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -119,11 +119,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $archive = Join-Path $env:RUNNER_TEMP $asset
           $checksum = '9ef3f471b7a6641b4224532522b29141ce3746e27d55788d88e2fd951f362579'
-          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $checksum) { throw 'Chromium checksum mismatch' }
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $checksum) { throw 'Windows Chromium checksum mismatch' }
           $runtime = 'runtime/chrome-bin/148'
           New-Item -ItemType Directory -Path $runtime -Force | Out-Null
           tar.exe -xf $archive -C $runtime
-          if ($LASTEXITCODE -or !(Get-ChildItem $runtime -Recurse -Filter chrome.exe)) { throw 'Chromium runtime is incomplete' }
+          if ($LASTEXITCODE -or !(Get-ChildItem $runtime -Recurse -Filter chrome.exe)) { throw 'Windows Chromium runtime is incomplete' }
       - name: Build the production Windows installer
         shell: pwsh
         run: |
@@ -137,8 +137,131 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  macos:
+    needs: backend
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    env:
+      RELEASE_VERSION: ${{ needs.backend.outputs.version }}
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Download and verify the macOS Chromium runtime
+        id: mac_runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          asset='ungoogled-chromium_148.0.7778.215-1.1_macos.dmg'
+          gh release download 148.0.7778.215 --repo adryfish/fingerprint-chromium --pattern "$asset" --dir "$RUNNER_TEMP"
+          archive="$RUNNER_TEMP/$asset"
+          expected='b72f091e2e1a7583eed389c4b8e3534ed355e568af8c8bbf8fc30a25e23ca679'
+          actual=$(shasum -a 256 "$archive" | awk '{print $1}')
+          if [[ "$actual" != "$expected" ]]; then
+            echo "macOS Chromium checksum mismatch: got $actual"
+            exit 1
+          fi
+          mount_dir=$(mktemp -d)
+          trap 'hdiutil detach "$mount_dir" -force >/dev/null 2>&1 || true; rm -rf "$mount_dir"' EXIT
+          hdiutil attach "$archive" -nobrowse -readonly -mountpoint "$mount_dir"
+          app_bundle=$(find "$mount_dir" -maxdepth 1 -name '*.app' -print -quit)
+          if [[ -z "$app_bundle" ]]; then
+            echo "No .app bundle found inside macOS Chromium DMG"
+            exit 1
+          fi
+          mkdir -p runtime/chrome-bin/148
+          ditto "$app_bundle" "runtime/chrome-bin/148/$(basename "$app_bundle")"
+          chrome_bin=$(find "runtime/chrome-bin/148/$(basename "$app_bundle")/Contents/MacOS" -maxdepth 1 -type f -perm +111 -print -quit)
+          if [[ -z "$chrome_bin" ]]; then
+            echo "macOS Chromium executable missing inside .app bundle"
+            exit 1
+          fi
+          archs=$(lipo -archs "$chrome_bin" 2>/dev/null || echo "arm64")
+          echo "Bundled macOS Chromium binary: $chrome_bin (archs: $archs)"
+          if [[ "$archs" == *"arm64"* && "$archs" == *"x86_64"* ]]; then
+            echo "arch_flags=--arm64 --x64" >> "$GITHUB_OUTPUT"
+          elif [[ "$archs" == *"arm64"* ]]; then
+            echo "arch_flags=--arm64" >> "$GITHUB_OUTPUT"
+          else
+            echo "arch_flags=--x64 --arm64" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build the production macOS packages
+        run: |
+          npm version "$RELEASE_VERSION" --no-git-tag-version --ignore-scripts
+          npx tsc --noEmit
+          npx vite build --mode release
+          npx electron-builder --mac dmg zip ${{ steps.mac_runtime.outputs.arch_flags }} --publish never
+          ls -lh release/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-production
+          path: |
+            release/FingerBox-${{ env.RELEASE_VERSION }}-mac-*.dmg
+            release/FingerBox-${{ env.RELEASE_VERSION }}-mac-*.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  linux:
+    needs: backend
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      RELEASE_VERSION: ${{ needs.backend.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Download and verify the Linux Chromium runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          asset='ungoogled-chromium-148.0.7778.215-1-x86_64_linux.tar.xz'
+          gh release download 148.0.7778.215 --repo adryfish/fingerprint-chromium --pattern "$asset" --dir "$RUNNER_TEMP"
+          archive="$RUNNER_TEMP/$asset"
+          expected='70d239830332e5820aa34dfcb284161cac0429eee25da642830afe04bda717f4'
+          actual=$(sha256sum "$archive" | awk '{print $1}')
+          if [[ "$actual" != "$expected" ]]; then
+            echo "Linux Chromium checksum mismatch: got $actual"
+            exit 1
+          fi
+          mkdir -p runtime/chrome-bin/148
+          tar -xJf "$archive" -C runtime/chrome-bin/148
+          chrome_bin=$(find runtime/chrome-bin/148 -type f \( -name chrome -o -name chromium \) -print -quit)
+          if [[ -z "$chrome_bin" ]]; then
+            echo "Linux Chromium executable missing after extraction"
+            exit 1
+          fi
+          chmod +x "$chrome_bin"
+          echo "Bundled Linux Chromium binary: $chrome_bin"
+      - name: Build the production Linux packages
+        run: |
+          npm version "$RELEASE_VERSION" --no-git-tag-version --ignore-scripts
+          npm run dist:linux
+          ls -lh release/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-production
+          path: |
+            release/FingerBox-${{ env.RELEASE_VERSION }}-linux-x64.AppImage
+            release/FingerBox-${{ env.RELEASE_VERSION }}-linux-x64.deb
+          if-no-files-found: error
+          compression-level: 0
+
   deploy:
-    needs: [backend, windows]
+    needs: [backend, windows, macos, linux]
     runs-on: ubuntu-latest
     environment:
       name: production
@@ -196,29 +319,76 @@ jobs:
 
   release:
     if: needs.deploy.outputs.deployed == 'true'
-    needs: [backend, windows, deploy]
+    needs: [backend, windows, macos, linux, deploy]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      RELEASE_VERSION: ${{ needs.backend.outputs.version }}
       RELEASE_TAG: v${{ needs.backend.outputs.version }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
       - uses: actions/download-artifact@v8
         with:
           name: windows-production
+          path: release-assets
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-production
+          path: release-assets
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-production
+          path: release-assets
       - uses: actions/download-artifact@v8
         with:
           name: docker-production
-      - name: Publish the GitHub Release
+          path: release-assets
+      - name: Generate Release Notes and Publish GitHub Release
         run: |
           shopt -s nullglob
-          assets=(FingerBox-Setup-*-x64.exe FingerBox-Docker-linux-amd64.tar.gz)
+          cd release-assets
+          assets=(
+            FingerBox-Setup-*-x64.exe
+            FingerBox-*-mac-*.dmg
+            FingerBox-*-mac-*.zip
+            FingerBox-*-linux-*.AppImage
+            FingerBox-*-linux-*.deb
+            FingerBox-Docker-linux-amd64.tar.gz
+          )
+          if [[ ${#assets[@]} -eq 0 ]]; then
+            echo "No release assets found!"
+            exit 1
+          fi
           sha256sum "${assets[@]}" > SHA256SUMS.txt
+          cd ..
+          node scripts/generate-release-notes.mjs \
+            --tag "$RELEASE_TAG" \
+            --version "$RELEASE_VERSION" \
+            --chromium "148.0.7778.215" \
+            --assets-dir release-assets \
+            --output release-notes.md
+          cat release-notes.md
+          upload_files=()
+          for f in "${assets[@]}" SHA256SUMS.txt; do
+            upload_files+=("release-assets/$f")
+          done
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "${assets[@]}" SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
-            gh release edit "$RELEASE_TAG" --draft=false --repo "$GITHUB_REPOSITORY"
+            gh release upload "$RELEASE_TAG" "${upload_files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$RELEASE_TAG" --draft=false \
+              --title "智纹浏览器 FingerBox $RELEASE_TAG（Windows / macOS / Linux）" \
+              --notes-file release-notes.md \
+              --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$RELEASE_TAG" "${assets[@]}" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" --title "FingerBox $RELEASE_TAG" --generate-notes
+            gh release create "$RELEASE_TAG" "${upload_files[@]}" --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "智纹浏览器 FingerBox $RELEASE_TAG（Windows / macOS / Linux）" \
+              --notes-file release-notes.md
           fi

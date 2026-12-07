@@ -9,6 +9,8 @@
     "build:renderer": "tsc --noEmit && vite build",
     "build:backend": "docker compose up -d --build",
     "dist:win": "tsc --noEmit && vite build --mode release && electron-builder --win nsis --x64 --publish never",
+    "dist:mac": "tsc --noEmit && vite build --mode release && electron-builder --mac dmg zip --publish never",
+    "dist:linux": "tsc --noEmit && vite build --mode release && electron-builder --linux AppImage deb --x64 --publish never",
     "start": "electron ."
   },
   "build": {
@@ -24,6 +26,7 @@
       "electron/**/*",
       "config/production.json",
       "build/icon.ico",
+      "build/icon.png",
       "package.json"
     ],
     "extraResources": [
@@ -43,6 +46,42 @@
       ],
       "icon": "build/icon.ico",
       "signAndEditExecutable": true
+    },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.png",
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "artifactName": "FingerBox-${version}-mac-${arch}.${ext}"
+    },
+    "dmg": {
+      "title": "智纹浏览器 ${version}"
+    },
+    "linux": {
+      "category": "Network",
+      "icon": "build/icon.png",
+      "maintainer": "FingerBox Team",
+      "executableName": "fingerbox-browser",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "FingerBox-${version}-linux-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,

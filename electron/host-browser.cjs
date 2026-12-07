@@ -793,9 +793,35 @@ class HostBrowserManager {
   }
 
   _scanChromeInDir(dir, depth = 0) {
-    if (depth > 3 || !dir || !fs.existsSync(dir)) return null;
-    const direct = path.join(dir, 'chrome.exe');
-    if (fs.existsSync(direct)) return direct;
+    if (depth > 4 || !dir || !fs.existsSync(dir)) return null;
+    const isFile = (p) => {
+      try { return fs.statSync(p).isFile(); } catch { return false; }
+    };
+    if (process.platform === 'win32') {
+      const direct = path.join(dir, 'chrome.exe');
+      if (isFile(direct)) return direct;
+    } else if (process.platform === 'darwin') {
+      const macCandidates = [
+        path.join(dir, 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
+        path.join(dir, 'Google Chrome.app', 'Contents', 'MacOS', 'Google Chrome'),
+        path.join(dir, 'Contents', 'MacOS', 'Chromium'),
+        path.join(dir, 'Contents', 'MacOS', 'Google Chrome'),
+        path.join(dir, 'Chromium'),
+        path.join(dir, 'chrome'),
+      ];
+      for (const c of macCandidates) {
+        if (isFile(c)) return c;
+      }
+    } else {
+      const linuxCandidates = [
+        path.join(dir, 'chrome'),
+        path.join(dir, 'chromium'),
+        path.join(dir, 'chromium-browser'),
+      ];
+      for (const c of linuxCandidates) {
+        if (isFile(c)) return c;
+      }
+    }
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -809,6 +835,10 @@ class HostBrowserManager {
     });
     for (const e of entries) {
       if (e.isDirectory()) {
+        // Avoid recursing deep into Frameworks/Resources inside macOS .app bundles
+        if (process.platform === 'darwin' && (e.name === 'Frameworks' || e.name === 'Resources' || e.name === 'Versions')) {
+          continue;
+        }
         const found = this._scanChromeInDir(path.join(dir, e.name), depth + 1);
         if (found) return found;
       }
@@ -1035,12 +1065,70 @@ class HostBrowserManager {
     return doNodeGet(urlStr);
   }
 
-  async _extractZipFast(zipPath, targetDir) {
+  _resolveKernelDownloadSpec(entry) {
+    const base = `https://github.com/adryfish/fingerprint-chromium/releases/download/${entry.version}`;
+    if (process.platform === 'linux') {
+      return {
+        url: `${base}/ungoogled-chromium-${entry.version}-1-x86_64_linux.tar.xz`,
+        ext: '.tar.xz',
+      };
+    }
+    if (process.platform === 'darwin') {
+      const macSupported = new Set(['148', '142', '139', '138', '136', '135', '134', '133', '132', '130', '129']);
+      if (!macSupported.has(entry.major)) {
+        throw new Error(`上游指纹内核仓库暂未发布 Chrome ${entry.major} 的 macOS 版本，请使用 Chrome 148 或 142`);
+      }
+      return {
+        url: `${base}/ungoogled-chromium_${entry.version}-1.1_macos.dmg`,
+        ext: '.dmg',
+      };
+    }
+    return {
+      url: entry.url,
+      ext: '.zip',
+    };
+  }
+
+  async _extractZipFast(archivePath, targetDir) {
     fs.mkdirSync(targetDir, { recursive: true });
+    if (archivePath.endsWith('.tar.xz')) {
+      await new Promise((resolve, reject) => {
+        const proc = spawn('tar', ['-xJf', archivePath, '-C', targetDir], { stdio: 'ignore' });
+        proc.on('error', reject);
+        proc.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`tar -xJf exit=${code}`))));
+      });
+      return;
+    }
+    if (archivePath.endsWith('.dmg') && process.platform === 'darwin') {
+      const mountPoint = path.join(os.tmpdir(), `fb_dmg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+      fs.mkdirSync(mountPoint, { recursive: true });
+      try {
+        await new Promise((resolve, reject) => {
+          const p = spawn('hdiutil', ['attach', archivePath, '-nobrowse', '-readonly', '-mountpoint', mountPoint], { stdio: 'ignore' });
+          p.on('error', reject);
+          p.on('exit', (c) => (c === 0 ? resolve() : reject(new Error(`hdiutil attach exit=${c}`))));
+        });
+        const appEntry = fs.readdirSync(mountPoint).find((n) => n.endsWith('.app'));
+        if (!appEntry) throw new Error('DMG 中未找到 .app 浏览器包');
+        await new Promise((resolve, reject) => {
+          const p = spawn('ditto', [path.join(mountPoint, appEntry), path.join(targetDir, appEntry)], { stdio: 'ignore' });
+          p.on('error', reject);
+          p.on('exit', (c) => (c === 0 ? resolve() : reject(new Error(`ditto exit=${c}`))));
+        });
+      } finally {
+        await new Promise((resolve) => {
+          const p = spawn('hdiutil', ['detach', mountPoint, '-force'], { stdio: 'ignore' });
+          p.on('exit', () => resolve());
+          p.on('error', () => resolve());
+        });
+        try { fs.rmSync(mountPoint, { recursive: true, force: true }); } catch {}
+      }
+      return;
+    }
     // Windows 10/11 built-in bsdtar extracts 180MB Chromium zip in ~3-5s (10x faster than PowerShell Expand-Archive)
     const tryTar = () =>
       new Promise((resolve, reject) => {
-        const proc = spawn('tar', ['-xf', zipPath, '-C', targetDir], { windowsHide: true, stdio: 'ignore' });
+        const proc = spawn('tar', ['-xf', archivePath, '-C', targetDir], { windowsHide: true, stdio: 'ignore' });
         proc.on('error', reject);
         proc.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`tar exit=${code}`))));
       });
@@ -1048,6 +1136,7 @@ class HostBrowserManager {
       await tryTar();
       return;
     } catch {
+      if (process.platform !== 'win32') throw new Error('解压内核压缩包失败');
       // Fallback to PowerShell Expand-Archive
       await new Promise((resolve, reject) => {
         const ps = spawn(
@@ -1055,7 +1144,7 @@ class HostBrowserManager {
           [
             '-NoProfile',
             '-Command',
-            `Expand-Archive -Path '${zipPath.replace(/'/g, "''")}' -DestinationPath '${targetDir.replace(/'/g, "''")}' -Force`,
+            `Expand-Archive -Path '${archivePath.replace(/'/g, "''")}' -DestinationPath '${targetDir.replace(/'/g, "''")}' -Force`,
           ],
           { windowsHide: true }
         );
@@ -1107,16 +1196,17 @@ class HostBrowserManager {
 
     emitProgress(1, state.message);
 
+    const dlSpec = this._resolveKernelDownloadSpec(entry);
     const writableBase = path.join(this.userDataDir, 'chrome-bin');
     const targetDir = path.join(writableBase, entry.major);
     const stagingDir = path.join(writableBase, `.staging_${entry.major}_${Date.now()}`);
-    const zipPath = path.join(writableBase, `fingerprint-chromium-${entry.major}.zip`);
+    const zipPath = path.join(writableBase, `fingerprint-chromium-${entry.major}${dlSpec.ext}`);
     fs.mkdirSync(writableBase, { recursive: true });
 
     state.promise = (async () => {
       try {
         let lastReportTs = 0;
-        await this._downloadFileToPath(entry.url, zipPath, (received, total) => {
+        await this._downloadFileToPath(dlSpec.url, zipPath, (received, total) => {
           const now = Date.now();
           if (now - lastReportTs < 220 && received < total) return;
           lastReportTs = now;
@@ -1427,7 +1517,50 @@ class HostBrowserManager {
         ),
       ]);
 
+      // Performance guard (matching BitBrowser jc.check())
+      if (settings && settings.perfGuardEnabled) {
+        const usedPct = Math.round(((os.totalmem() - os.freemem()) / os.totalmem()) * 100);
+        if (usedPct > (settings.maxMemPercent || 90)) {
+          throw new Error(`内存使用率过高 (${usedPct}% > ${settings.maxMemPercent}%)，已阻止启动窗口 #${profile.seq}`);
+        }
+      }
+
+      if (profile.clearCacheFilesBeforeLaunch) {
+        await this.clearCache([id], true);
+      }
+
+      const cacheRoot = await this.getCacheRoot(settings);
+      const userDataDir = path.join(cacheRoot, id);
+      fs.mkdirSync(userDataDir, { recursive: true });
+
       const effectiveVer = this._resolveEffectiveCoreVersion(profile);
+      // Guard against Chromium User Data major-version downgrade crashes:
+      // Chromium SQLite/LevelDB schemas (History, Web Data, Cookies, Local State) cannot be downgraded
+      // (e.g. launching a Chrome 148 cache directory with Chrome 144 causes an immediate blank-window crash).
+      try {
+        let highestCachedMajor = 0;
+        const lastVerFile = path.join(userDataDir, 'Last Version');
+        if (fs.existsSync(lastVerFile)) {
+          const lv = fs.readFileSync(lastVerFile, 'utf8').trim();
+          const m = lv.match(/^(\d{2,3})\./);
+          if (m) highestCachedMajor = Math.max(highestCachedMajor, Number(m[1]));
+        }
+        const lastBrowserFile = path.join(userDataDir, 'Last Browser');
+        if (fs.existsSync(lastBrowserFile)) {
+          const lb = fs.readFileSync(lastBrowserFile, 'utf8').replace(/\0/g, '').trim();
+          const lbVer = this._extractVersionFromPath(lb);
+          const lbMajor = Number(String(lbVer || '').split('.')[0] || 0);
+          if (lbMajor >= 100) highestCachedMajor = Math.max(highestCachedMajor, lbMajor);
+        }
+        const reqMajor = Number(effectiveVer.major || 0);
+        if (highestCachedMajor >= 100 && reqMajor > 0 && reqMajor < highestCachedMajor) {
+          const targetMajor = String(highestCachedMajor);
+          const cat = KERNEL_CATALOG_MAP.get(targetMajor);
+          effectiveVer.major = targetMajor;
+          effectiveVer.full = cat?.version || `${targetMajor}.0.0.0`;
+        }
+      } catch {}
+
       let chromeExe = null;
       const exactInstalled = this._findExactInstalledKernel(effectiveVer.major);
       if (exactInstalled && exactInstalled.executablePath) {
@@ -1461,22 +1594,6 @@ class HostBrowserManager {
             : realCat?.version || `${realBinaryMajor}.0.0.0`;
         }
       }
-
-      // Performance guard (matching BitBrowser jc.check())
-      if (settings && settings.perfGuardEnabled) {
-        const usedPct = Math.round(((os.totalmem() - os.freemem()) / os.totalmem()) * 100);
-        if (usedPct > (settings.maxMemPercent || 90)) {
-          throw new Error(`内存使用率过高 (${usedPct}% > ${settings.maxMemPercent}%)，已阻止启动窗口 #${profile.seq}`);
-        }
-      }
-
-      if (profile.clearCacheFilesBeforeLaunch) {
-        await this.clearCache([id], true);
-      }
-
-      const cacheRoot = await this.getCacheRoot(settings);
-      const userDataDir = path.join(cacheRoot, id);
-      fs.mkdirSync(userDataDir, { recursive: true });
 
       // Resolve proxy config (either direct on profile or bound proxy pool)
       let proxyCfg = {
@@ -1832,7 +1949,7 @@ class HostBrowserManager {
         try { autoFillWatcher && autoFillWatcher.close(); } catch {}
         throw new Error('Chromium 已退出');
       }
-      const driver = path.join(path.dirname(chromeExe), 'chromedriver.exe');
+      const driver = path.join(path.dirname(chromeExe), process.platform === 'win32' ? 'chromedriver.exe' : 'chromedriver');
       const info = {
         id,
         seq: profile.seq,
@@ -1957,17 +2074,22 @@ class HostBrowserManager {
       await new Promise((r) => setTimeout(r, 100));
     }
     if (isRunning()) {
-      await new Promise((resolve, reject) => {
-        const killer = spawn('taskkill', ['/PID', String(info.pid), '/T', '/F'], {
-          windowsHide: true,
-          stdio: 'ignore',
+      if (process.platform === 'win32') {
+        await new Promise((resolve, reject) => {
+          const killer = spawn('taskkill', ['/PID', String(info.pid), '/T', '/F'], {
+            windowsHide: true,
+            stdio: 'ignore',
+          });
+          killer.once('error', reject);
+          killer.once('exit', (code) => {
+            if (code === 0 || !isRunning()) resolve();
+            else reject(new Error('无法关闭 Chromium 进程'));
+          });
         });
-        killer.once('error', reject);
-        killer.once('exit', (code) => {
-          if (code === 0 || !isRunning()) resolve();
-          else reject(new Error('无法关闭 Chromium 进程'));
-        });
-      });
+      } else {
+        try { info.proc.kill('SIGKILL'); } catch {}
+        try { if (info.pid) process.kill(info.pid, 'SIGKILL'); } catch {}
+      }
     }
 
     this.running.delete(id);

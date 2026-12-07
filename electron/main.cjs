@@ -103,7 +103,11 @@ function createMainWindow() {
   const width = Math.min(1360, workArea.width - 80);
   const height = Math.min(840, workArea.height - 40);
 
-  const iconPath = fs.existsSync(path.join(APP_ROOT, 'build', 'icon.ico'))
+  const iconFile = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
+  const iconCandidate = path.join(APP_ROOT, 'build', iconFile);
+  const iconPath = fs.existsSync(iconCandidate)
+    ? iconCandidate
+    : fs.existsSync(path.join(APP_ROOT, 'build', 'icon.ico'))
     ? path.join(APP_ROOT, 'build', 'icon.ico')
     : undefined;
 
@@ -301,6 +305,15 @@ if (!gotLock) {
       e.preventDefault();
       await hostBrowser.closeAllBrowsers().catch(() => {});
       app.exit(0);
+    }
+  });
+
+  app.on('activate', () => {
+    if (mainWindow) {
+      mainWindow.show();
+      mainWindow.focus();
+    } else {
+      createMainWindow();
     }
   });
 
