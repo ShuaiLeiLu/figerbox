@@ -177,14 +177,33 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
             <span>已就绪真实 C++ 指纹内核 Chrome {selectedKernel.version}（非版本伪装）</span>
           </div>
         )}
-        {!selectedKernel && (
-          <div className="flex items-center gap-1.5 px-3 py-2 rounded-sm bg-warning-soft/70 border border-warning/25 text-fine text-warning-dark">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>
-              上游指纹内核仓库未发布 Chrome {currentMajor} 独立二进制，建议切换为 150 / 148 / 144 / 142 等真实可下载内核以避免版本伪装特征。
-            </span>
-          </div>
-        )}
+        {!selectedKernel && (() => {
+          const curNum = Number(currentMajor) || 148;
+          const installedKernels = kernels.filter((k) => k.installed);
+          const pool = installedKernels.length > 0 ? installedKernels : kernels;
+          const recommended =
+            [...pool].sort((a, b) => Math.abs(Number(a.major) - curNum) - Math.abs(Number(b.major) - curNum))[0] ||
+            kernels[0];
+          return (
+            <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-sm bg-warning-soft/70 border border-warning/25 text-fine text-warning-dark">
+              <div className="flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  上游指纹内核仓库未发布 Chrome {currentMajor} 独立二进制，建议切换为真实内核以避免版本伪装特征。
+                </span>
+              </div>
+              {recommended && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectCoreVersion(recommended.major)}
+                  className="btn btn-primary !h-7 !px-3 !text-micro shrink-0"
+                >
+                  一键对齐 Chrome {recommended.major}
+                </button>
+              )}
+            </div>
+          );
+        })()}
         {fp.osName && fp.osName !== 'Windows' && (
           <div className="flex items-center gap-1.5 text-micro text-warning-dark">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />

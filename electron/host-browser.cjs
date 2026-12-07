@@ -1446,8 +1446,20 @@ class HostBrowserManager {
       }
       const realBinaryVer = this._extractVersionFromPath(chromeExe);
       const realBinaryMajor = String(realBinaryVer || '').split('.')[0];
-      if (realBinaryMajor === effectiveVer.major && realBinaryVer.includes('.')) {
-        effectiveVer.full = realBinaryVer;
+      if (realBinaryMajor && /^\d{2,3}$/.test(realBinaryMajor)) {
+        if (realBinaryMajor === effectiveVer.major) {
+          if (realBinaryVer.includes('.')) {
+            effectiveVer.full = realBinaryVer;
+          }
+        } else {
+          // Never spoof an unavailable Chrome major (e.g. 147/141) on top of a different real binary:
+          // align effectiveVer to the actual binary so C++ fingerprint flags, UA, Sec-CH-UA and TLS/V8 stay 100% native.
+          const realCat = KERNEL_CATALOG_MAP.get(realBinaryMajor);
+          effectiveVer.major = realBinaryMajor;
+          effectiveVer.full = realBinaryVer.includes('.')
+            ? realBinaryVer
+            : realCat?.version || `${realBinaryMajor}.0.0.0`;
+        }
       }
 
       // Performance guard (matching BitBrowser jc.check())
@@ -2756,6 +2768,9 @@ class HostBrowserManager {
         : isLinux
         ? `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${ver.major}.0.0.0 Safari/537.36`
         : `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${ver.major}.0.0.0 Safari/537.36`;
+    } else if (ver.major && /Chrome\/\d{2,3}(?:\.\d+\.\d+\.\d+)?/i.test(userAgent)) {
+      // Keep UA Chrome major strictly locked to the resolved real Chromium binary version
+      userAgent = userAgent.replace(/Chrome\/\d{2,3}(?:\.\d+\.\d+\.\d+)?/i, `Chrome/${ver.major}.0.0.0`);
     }
 
     const notABrand = Number(ver.major) % 2 === 0 ? 'Not)A;Brand' : 'Not.A/Brand';

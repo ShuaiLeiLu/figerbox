@@ -203,9 +203,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const handleRandomFp = async (osName?: string) => {
     try {
       const newFp = await api.randomFingerprint(osName || fp.osName);
-      // Preserve the user's selected real kernel version when randomizing OS/UA/hardware
+      // Preserve the user's selected real kernel version when randomizing OS/UA/hardware,
+      // but automatically upgrade unsupported non-catalog versions (e.g. 147/141) to a real kernel.
+      const realMajors = new Set(['150', '148', '144', '142', '139', '138', '136', '135', '134', '133', '132', '130', '129']);
       const keepMajor = String(fp.coreVersion || '').trim().split('.')[0];
-      if (keepMajor && keepMajor !== String(newFp.coreVersion || '').split('.')[0]) {
+      if (keepMajor && realMajors.has(keepMajor) && keepMajor !== String(newFp.coreVersion || '').split('.')[0]) {
         newFp.coreVersion = keepMajor;
         if (fp.brandVersion && fp.brandVersion.startsWith(`${keepMajor}.`)) {
           newFp.brandVersion = fp.brandVersion;

@@ -437,6 +437,54 @@ function inferOsFromUa(ua = '', rawOs = '') {
   return { ostype: 'PC', osName: 'Windows', os: 'Win32' };
 }
 
+// Real upstream adryfish/fingerprint-chromium Windows x64 binaries
+const REAL_KERNEL_CATALOG = [
+  { major: '150', version: '150.0.7871.186' },
+  { major: '148', version: '148.0.7778.215' },
+  { major: '144', version: '144.0.7559.132' },
+  { major: '142', version: '142.0.7444.175' },
+  { major: '139', version: '139.0.7258.154' },
+  { major: '138', version: '138.0.7204.183' },
+  { major: '136', version: '136.0.7103.113' },
+  { major: '135', version: '135.0.7049.95' },
+  { major: '134', version: '134.0.6998.165' },
+  { major: '133', version: '133.0.6943.126' },
+  { major: '132', version: '132.0.6834.159' },
+  { major: '130', version: '130.0.6723.116' },
+  { major: '129', version: '129.0.6668.100' },
+];
+const REAL_KERNEL_MAP = new Map(REAL_KERNEL_CATALOG.map((k) => [k.major, k]));
+
+function alignImportedKernel(rawCoreVersion, rawBrandVersion, rawUa) {
+  const ua = String(rawUa || '').trim();
+  const uaMatch = ua.match(/Chrome\/(\d{2,3})(?:\.(\d+\.\d+\.\d+))?/i);
+  const cvMatch = String(rawCoreVersion || '').trim().match(/^(\d{2,3})/);
+  const bvMatch = String(rawBrandVersion || '').trim().match(/^(\d{2,3})(?:\.(\d+\.\d+\.\d+))?/);
+  const rawMajor = (cvMatch && cvMatch[1]) || (uaMatch && uaMatch[1]) || (bvMatch && bvMatch[1]) || '';
+  if (!rawMajor) {
+    return {
+      coreVersion: undefined,
+      brandVersion: undefined,
+      userAgent: ua || undefined,
+    };
+  }
+  let target = REAL_KERNEL_MAP.get(rawMajor);
+  if (!target) {
+    // Snap unavailable Chrome major (e.g. 147 -> 148, 141 -> 142) upward to the nearest real binary
+    const num = Number(rawMajor);
+    const asc = [...REAL_KERNEL_CATALOG].sort((a, b) => Number(a.major) - Number(b.major));
+    target = asc.find((k) => Number(k.major) >= num) || REAL_KERNEL_MAP.get('148') || REAL_KERNEL_CATALOG[0];
+  }
+  const alignedUa = ua
+    ? ua.replace(/Chrome\/\d{2,3}(?:\.\d+\.\d+\.\d+)?/i, `Chrome/${target.major}.0.0.0`)
+    : undefined;
+  return {
+    coreVersion: target.major,
+    brandVersion: target.version,
+    userAgent: alignedUa,
+  };
+}
+
 function normalizeResolution(raw) {
   if (!raw) return '';
   if (typeof raw === 'object') {
@@ -504,6 +552,7 @@ function normalizeCookieStr(c) {
 function normalizeBitBrowserItem(item) {
   const fp = item.browserFingerPrint || {};
   const osInfo = inferOsFromUa(fp.userAgent || '', fp.os || fp.ostype || '');
+  const alignedKernel = alignImportedKernel(fp.coreVersion, fp.brandVersion, fp.userAgent);
   const res = normalizeResolution(fp.resolution) || (fp.openWidth && fp.openHeight ? `${fp.openWidth}x${fp.openHeight}` : '');
   const hasWebglMeta = Boolean(fp.webglVendor || fp.webglRenderer || fp.webGLVendor || fp.webGLRenderer);
 
@@ -530,8 +579,9 @@ function normalizeBitBrowserItem(item) {
       osName: fp.osName || osInfo.osName,
       os: fp.os || osInfo.os,
       osVersion: fp.osVersion ? String(fp.osVersion) : undefined,
-      coreVersion: fp.coreVersion ? String(fp.coreVersion) : undefined,
-      userAgent: fp.userAgent || undefined,
+      coreVersion: alignedKernel.coreVersion,
+      brandVersion: alignedKernel.brandVersion,
+      userAgent: alignedKernel.userAgent,
       resolution: res || undefined,
       resolutionType: res ? '1' : undefined,
       openWidth: fp.openWidth ? Number(fp.openWidth) : undefined,
@@ -563,6 +613,7 @@ function normalizeAdsPowerItem(item) {
   const fp = item.fingerprint_config || {};
   const px = item.user_proxy_config || {};
   const osInfo = inferOsFromUa(fp.ua || '', fp.os || '');
+  const alignedKernel = alignImportedKernel(fp.browser_kernel_config?.version, '', fp.ua);
   const res = normalizeResolution(fp.screen_resolution);
   const webglCfg = fp.webgl_config || {};
   const hasWebglMeta = Boolean(webglCfg.unmasked_vendor || webglCfg.unmasked_renderer);
@@ -591,7 +642,9 @@ function normalizeAdsPowerItem(item) {
       ostype: osInfo.ostype,
       osName: osInfo.osName,
       os: osInfo.os,
-      userAgent: fp.ua || undefined,
+      coreVersion: alignedKernel.coreVersion,
+      brandVersion: alignedKernel.brandVersion,
+      userAgent: alignedKernel.userAgent,
       resolution: res || undefined,
       resolutionType: res ? '1' : undefined,
       hardwareConcurrency: fp.hardware_concurrency ? String(fp.hardware_concurrency) : undefined,
@@ -619,6 +672,7 @@ function normalizeDolphinItem(item) {
   const px = item.proxy || {};
   const ua = (item.useragent && item.useragent.value) || item.userAgent || '';
   const osInfo = inferOsFromUa(ua, item.platform || '');
+  const alignedKernel = alignImportedKernel('', '', ua);
   const res = normalizeResolution(item.screen && (item.screen.resolution || item.screen));
   const webgl = item.webglInfo || {};
   const hasWebgl = Boolean(webgl.vendor || webgl.renderer);
@@ -644,7 +698,9 @@ function normalizeDolphinItem(item) {
       ostype: osInfo.ostype,
       osName: osInfo.osName,
       os: osInfo.os,
-      userAgent: ua || undefined,
+      coreVersion: alignedKernel.coreVersion,
+      brandVersion: alignedKernel.brandVersion,
+      userAgent: alignedKernel.userAgent,
       resolution: res || undefined,
       resolutionType: res ? '1' : undefined,
       hardwareConcurrency: item.cpu && item.cpu.value ? String(item.cpu.value) : undefined,
@@ -697,6 +753,7 @@ function normalizeGenericItem(item, source = 'generic') {
   const ua = String(fpick('userAgent', 'user_agent', 'ua', 'User-Agent', 'UA')).trim();
   const rawOs = String(fpick('osName', 'os_name', 'os', 'system', '操作系统', '系统')).trim();
   const osInfo = inferOsFromUa(ua, rawOs);
+  const alignedKernel = alignImportedKernel(fpick('coreVersion', 'core_version'), fpick('brandVersion', 'brand_version'), ua);
   const res = normalizeResolution(fpick('resolution', 'screen', 'screenResolution', 'screen_resolution', '分辨率'));
 
   let px = {
@@ -753,7 +810,9 @@ function normalizeGenericItem(item, source = 'generic') {
       ostype: osInfo.ostype,
       osName: osInfo.osName,
       os: String(fpick('platformOs', 'osPlatform') || osInfo.os),
-      userAgent: ua || undefined,
+      coreVersion: alignedKernel.coreVersion,
+      brandVersion: alignedKernel.brandVersion,
+      userAgent: alignedKernel.userAgent,
       resolution: res || undefined,
       resolutionType: res ? '1' : undefined,
       devicePixelRatio: Number(fpick('devicePixelRatio', 'dpr')) || undefined,
@@ -1073,20 +1132,15 @@ async function deepCaptureExternalProfiles(opts = {}) {
           // Headless Chromium reports synthetic 800x600 screen; ignore it so FingerBox keeps normal desktop resolution
           const res = usedHeadless && rawRes === '800x600' ? '' : rawRes;
           const cleanUa = String(runtimeFp.userAgent || '').replace(/HeadlessChrome\//g, 'Chrome/');
-          const uaVerMatch = cleanUa.match(/Chrome\/(\d{2,3})(?:\.(\d+\.\d+\.\d+))?/i);
-          const detectedMajor = uaVerMatch ? uaVerMatch[1] : '';
-          const detectedFull =
-            uaVerMatch && uaVerMatch[2] && uaVerMatch[2] !== '0.0.0'
-              ? `${uaVerMatch[1]}.${uaVerMatch[2]}`
-              : '';
+          const alignedKernel = alignImportedKernel('', '', cleanUa);
           item.fingerprint = {
             ...item.fingerprint,
             ostype: osInfo.ostype,
             osName: osInfo.osName,
             os: runtimeFp.os || osInfo.os,
-            coreVersion: detectedMajor || item.fingerprint.coreVersion,
-            brandVersion: detectedFull || item.fingerprint.brandVersion,
-            userAgent: cleanUa || item.fingerprint.userAgent,
+            coreVersion: alignedKernel.coreVersion || item.fingerprint.coreVersion,
+            brandVersion: alignedKernel.brandVersion || item.fingerprint.brandVersion,
+            userAgent: alignedKernel.userAgent || item.fingerprint.userAgent,
             resolution: res || item.fingerprint.resolution,
             resolutionType: res ? '1' : item.fingerprint.resolutionType,
             devicePixelRatio: Number(runtimeFp.devicePixelRatio) || item.fingerprint.devicePixelRatio,
