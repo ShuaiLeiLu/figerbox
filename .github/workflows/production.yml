@@ -255,8 +255,8 @@ jobs:
         with:
           name: linux-production
           path: |
-            release/FingerBox-${{ env.RELEASE_VERSION }}-linux-x64.AppImage
-            release/FingerBox-${{ env.RELEASE_VERSION }}-linux-x64.deb
+            release/FingerBox-${{ env.RELEASE_VERSION }}-linux-*.AppImage
+            release/FingerBox-${{ env.RELEASE_VERSION }}-linux-*.deb
           if-no-files-found: error
           compression-level: 0
 

@@ -206,8 +206,8 @@ function main() {
   lines.push('  xattr -cr "/Applications/智纹浏览器.app"');
   lines.push('  ```');
   lines.push('- **Linux**：');
-  lines.push('  - `AppImage`：`chmod +x FingerBox-*-linux-x64.AppImage && ./FingerBox-*-linux-x64.AppImage`');
-  lines.push('  - `DEB`（Ubuntu/Debian）：`sudo apt install ./FingerBox-*-linux-x64.deb`');
+  lines.push('  - `AppImage`：`chmod +x FingerBox-*-linux-x86_64.AppImage && ./FingerBox-*-linux-x86_64.AppImage`');
+  lines.push('  - `DEB`（Ubuntu/Debian）：`sudo apt install ./FingerBox-*-linux-amd64.deb`');
   lines.push('- **完整性校验**：下载后可对照 `SHA256SUMS.txt` 核验各安装包 SHA-256 哈希值。');
   lines.push('');
 
