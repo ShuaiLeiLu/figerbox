@@ -405,11 +405,43 @@ async fn browser_save(
             return Json(ApiResponse::err("无权编辑该窗口"));
         }
     }
+    let prev_size = if !is_new {
+        st.db.get_profile(&profile.id).ok().flatten().map(|p| {
+            (
+                p.browser_finger_print.open_width,
+                p.browser_finger_print.open_height,
+            )
+        })
+    } else {
+        None
+    };
     if profile.browser_finger_print.seed == 0 {
         profile.browser_finger_print = generate_random_fingerprint(Some(&profile.browser_finger_print.os_name));
     }
     match st.db.save_profile(&profile) {
         Ok(mut saved) => {
+            if let Some((old_w, old_h)) = prev_size {
+                let new_w = saved.browser_finger_print.open_width.max(400) as i32;
+                let new_h = saved.browser_finger_print.open_height.max(300) as i32;
+                if old_w != saved.browser_finger_print.open_width
+                    || old_h != saved.browser_finger_print.open_height
+                {
+                    let (left, top) = st
+                        .db
+                        .get_window_bounds(&saved.id)
+                        .ok()
+                        .flatten()
+                        .map(|b| (b.left, b.top))
+                        .unwrap_or((0, 0));
+                    let _ = st.db.save_window_bounds(&WindowBoundsRecord {
+                        profile_id: saved.id.clone(),
+                        left,
+                        top,
+                        width: new_w,
+                        height: new_h,
+                    });
+                }
+            }
             if is_new {
                 let _ = st
                     .db

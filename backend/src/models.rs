@@ -296,8 +296,8 @@ fn default_position() -> String { "1".into() }
 fn default_precision() -> String { "100".into() }
 fn default_languages() -> String { "en-US,en".into() }
 fn default_display_lang() -> String { "zh-CN".into() }
-fn default_open_width() -> i64 { 1280 }
-fn default_open_height() -> i64 { 720 }
+fn default_open_width() -> i64 { 1920 }
+fn default_open_height() -> i64 { 1080 }
 fn default_zero_str() -> String { "0".into() }
 fn default_resolution() -> String { "1920x1080".into() }
 fn default_dpr() -> f64 { 1.0 }

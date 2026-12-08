@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Download, Plus, Trash2, Upload } from 'lucide-react';
 import { api } from '../../api';
 import { Field, Modal } from '../ui';
+import { PlatformPicker } from './profile/PlatformPicker';
 import type { BrowserProfile, Group, WindowTag } from '../../types';
 
 function downloadTextFile(filename: string, content: string, mime = 'text/csv;charset=utf-8') {
@@ -94,6 +95,7 @@ export const BatchCreateModal: React.FC<{
   const [osName, setOsName] = useState('Windows');
   const [proxyMode, setProxyMode] = useState('direct');
   const [platform, setPlatform] = useState('');
+  const [url, setUrl] = useState('');
   const [remark, setRemark] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -110,6 +112,7 @@ export const BatchCreateModal: React.FC<{
         osName,
         proxyMode,
         platform,
+        url,
         remark,
       });
       onNotify(`成功批量创建 ${res.count} 个窗口`, 'success');
@@ -200,12 +203,14 @@ export const BatchCreateModal: React.FC<{
         </select>
       </Field>
       <div className="grid grid-cols-2 gap-3">
-        <Field label="账号平台 URL">
-          <input
+        <Field label="账号平台">
+          <PlatformPicker
             value={platform}
-            onChange={(e) => setPlatform(e.target.value)}
-            placeholder="选填 https://..."
-            className="field w-full"
+            onChange={(val, preset) => {
+              setPlatform(val);
+              setUrl(preset?.url || (/^https?:\/\//i.test(val) ? val : ''));
+            }}
+            placeholder="选填 · 搜索平台"
           />
         </Field>
         <Field label="统一备注">

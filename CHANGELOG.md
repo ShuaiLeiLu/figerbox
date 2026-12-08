@@ -6,6 +6,14 @@
 
 ## [Unreleased]
 
+### 🎨 窗口配置与平台选择器升级
+- **新增云登级可搜索平台选择器**：内置 8 大分类共 80+ 主流平台（邮箱服务、跨境电商、社交媒体、国内平台、支付金融、广告投放、AI 与开发、问卷网赚），支持按中文名、英文名、拼音简写与域名实时模糊搜索、分类筛选及自定义平台，并兼容已导入的云登平台名称（如 `Gmail邮箱`）准确回显与一键带入默认登录网址；同步接入批量创建窗口与安全工作台「一键启动」。
+- **默认窗口尺寸统一升级为 `1920×1080`**：新建窗口、随机指纹与默认边界均升级为 `1920×1080`，并在编辑窗口修改宽高时自动同步更新已缓存的 `window_bounds`，彻底解决修改宽高后仍按旧缓存 `1280×720` 打开的问题。
+
+---
+
+## [v1.0.32] - 2026-12-08
+
 ### 🛡️ Google 登录防检测硬化（对标云登零 JS 污染架构）
 - **原生内核零 MAIN 世界原型链注入**：在真实匹配的 `fingerprint-chromium`（如 `148` / `144` / `150` / `142`）内核下，指纹完全交由 C++ 底层启动参数完成，彻底移除经由 CDP `Page.addScriptToEvaluateOnNewDocument` 注入网页 `MAIN` 世界的 30+ 项原型链劫持（不再改写 `Function.prototype.toString`、不再给 `HTMLElement.prototype.style` 套 `Proxy`、不再篡改 `HTMLIFrameElement.prototype.contentWindow`、`fetch`/`XHR`/`WebSocket`/`WebGL`），避免触发 Google BotGuard「此浏览器或应用可能不安全」拦截。
 - **消除常驻 CDP 调试暂停**：原生内核下不再对每个新标签页和 iframe 启用 `Target.setAutoAttach(waitForDebuggerOnStart: true)`，且跳过 `accounts.google.com` 与 `challenges.cloudflare.com` 等高敏认证域，保证零调试器附着痕迹。

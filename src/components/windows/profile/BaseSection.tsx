@@ -3,7 +3,8 @@ import { Eye, EyeOff, Plus, Trash2 } from 'lucide-react';
 import { api } from '../../../api';
 import type { BrowserProfile, Group } from '../../../types';
 import { Field } from '../../ui';
-import { PLATFORM_PRESETS } from './constants';
+import { matchPlatformPreset } from './constants';
+import { PlatformPicker } from './PlatformPicker';
 import { SectionHeading } from './parts';
 
 interface BaseSectionProps {
@@ -69,24 +70,22 @@ export const BaseSection: React.FC<BaseSectionProps> = ({ form, setForm, nameLen
           </select>
         </Field>
         <Field label="平台">
-          <select
-            value={
-              PLATFORM_PRESETS.some((p) => p.value === (form.platform || ''))
-                ? form.platform || ''
-                : '__custom__'
-            }
-            onChange={(e) => {
-              const v = e.target.value;
-              if (v !== '__custom__') setForm({ ...form, platform: v });
+          <PlatformPicker
+            value={form.platform || ''}
+            onChange={(val, preset) => {
+              const prevPreset = matchPlatformPreset(form.platform || '');
+              setForm((prev) => ({ ...prev, platform: val }));
+              if (preset?.url) {
+                setExtraUrls((prev) => {
+                  if (prev.length === 0) return [preset.url];
+                  if (prevPreset && prev.length === 1 && prev[0] === prevPreset.url) {
+                    return [preset.url];
+                  }
+                  return prev;
+                });
+              }
             }}
-            className="field w-full"
-          >
-            {PLATFORM_PRESETS.map((p) => (
-              <option key={p.label} value={p.value}>
-                {p.label}
-              </option>
-            ))}
-          </select>
+          />
         </Field>
       </div>
 

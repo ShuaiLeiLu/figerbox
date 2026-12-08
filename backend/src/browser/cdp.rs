@@ -195,8 +195,8 @@ pub async fn get_window_bounds(
     Ok((
         b["left"].as_i64().unwrap_or(0) as i32,
         b["top"].as_i64().unwrap_or(0) as i32,
-        b["width"].as_i64().unwrap_or(1280) as i32,
-        b["height"].as_i64().unwrap_or(720) as i32,
+        b["width"].as_i64().unwrap_or(1920) as i32,
+        b["height"].as_i64().unwrap_or(1080) as i32,
     ))
 }
 

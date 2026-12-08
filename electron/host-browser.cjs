@@ -389,8 +389,8 @@ async function cdpGetWindowBounds(wsEndpoint, httpEndpoint) {
   return {
     left: Math.round(b.left ?? 0),
     top: Math.round(b.top ?? 0),
-    width: Math.round(b.width ?? 1280),
-    height: Math.round(b.height ?? 720),
+    width: Math.round(b.width ?? 1920),
+    height: Math.round(b.height ?? 1080),
   };
 }
 
