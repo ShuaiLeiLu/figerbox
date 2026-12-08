@@ -2,8 +2,8 @@ import React, { useState } from 'react';
 import { Download, Plus, Trash2, Upload } from 'lucide-react';
 import { api } from '../../api';
 import { Field, Modal } from '../ui';
-import { PlatformPicker } from './profile/PlatformPicker';
 import type { BrowserProfile, Group, WindowTag } from '../../types';
+export { BatchCreateModal } from './BatchCreateModal';
 
 function downloadTextFile(filename: string, content: string, mime = 'text/csv;charset=utf-8') {
   const blob = new Blob(['\uFEFF' + content], { type: mime });
@@ -82,149 +82,7 @@ function parseCsvRows(text: string): Record<string, string>[] {
 }
 
 // ==================== 1. Batch Create Modal ====================
-export const BatchCreateModal: React.FC<{
-  open: boolean;
-  groups: Group[];
-  onClose: () => void;
-  onSuccess: () => void;
-  onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
-}> = ({ open, groups, onClose, onSuccess, onNotify }) => {
-  const [count, setCount] = useState(5);
-  const [namePrefix, setNamePrefix] = useState('批量窗口');
-  const [groupId, setGroupId] = useState('');
-  const [osName, setOsName] = useState('Windows');
-  const [proxyMode, setProxyMode] = useState('direct');
-  const [platform, setPlatform] = useState('');
-  const [url, setUrl] = useState('');
-  const [remark, setRemark] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-
-  if (!open) return null;
-
-  const submit = async () => {
-    if (count < 1 || count > 1000) return onNotify('最多一次可批量创建 1 - 1000 个窗口', 'error');
-    setSubmitting(true);
-    try {
-      const res = await api.batchCreateBrowsers({
-        count,
-        namePrefix,
-        groupId,
-        osName,
-        proxyMode,
-        platform,
-        url,
-        remark,
-      });
-      onNotify(`成功批量创建 ${res.count} 个窗口`, 'success');
-      onSuccess();
-      onClose();
-    } catch (e: unknown) {
-      onNotify(String((e as Error).message || e), 'error');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <Modal
-      title="批量创建窗口"
-      width={480}
-      onClose={onClose}
-      bodyClassName="space-y-3.5"
-      footer={<>
-        <button onClick={onClose} className="btn btn-pearl">
-          取消
-        </button>
-        <button
-          disabled={submitting}
-          onClick={submit}
-          className="btn btn-primary"
-        >
-          {submitting ? '创建中...' : `立即创建 ${count} 个`}
-        </button>
-      </>}
-    >
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="创建数量 (1~1000)">
-          <input
-            type="number"
-            min={1}
-            max={1000}
-            value={count}
-            onChange={(e) => setCount(Number(e.target.value) || 1)}
-            className="field w-full"
-          />
-        </Field>
-        <Field label="窗口名称前缀">
-          <input
-            value={namePrefix}
-            onChange={(e) => setNamePrefix(e.target.value)}
-            placeholder="如：批量创建窗口"
-            className="field w-full"
-          />
-        </Field>
-      </div>
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="目标分组">
-          <select
-            value={groupId}
-            onChange={(e) => setGroupId(e.target.value)}
-            className="field w-full"
-          >
-            <option value="">未分组</option>
-            {groups.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.groupName}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="操作系统">
-          <select
-            value={osName}
-            onChange={(e) => setOsName(e.target.value)}
-            className="field w-full"
-          >
-            <option value="Windows">Windows</option>
-            <option value="macOS">macOS</option>
-            <option value="Linux">Linux</option>
-          </select>
-        </Field>
-      </div>
-      <Field label="代理分配方式">
-        <select
-          value={proxyMode}
-          onChange={(e) => setProxyMode(e.target.value)}
-          className="field w-full"
-        >
-          <option value="direct">直连模式（不分配代理）</option>
-          <option value="random_unbound">从未绑定窗口的代理池随机分配</option>
-          <option value="random_pool">从全部代理池随机分配</option>
-        </select>
-      </Field>
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="账号平台">
-          <PlatformPicker
-            value={platform}
-            onChange={(val, preset) => {
-              setPlatform(val);
-              setUrl(preset?.url || (/^https?:\/\//i.test(val) ? val : ''));
-            }}
-            placeholder="选填 · 搜索平台"
-          />
-        </Field>
-        <Field label="统一备注">
-          <input
-            value={remark}
-            onChange={(e) => setRemark(e.target.value)}
-            placeholder="选填"
-            className="field w-full"
-          />
-        </Field>
-      </div>
-    </Modal>
-  );
-};
+// Re-exported from ./BatchCreateModal
 
 // ==================== 2. Clone Window Modal ====================
 export const CloneWindowModal: React.FC<{

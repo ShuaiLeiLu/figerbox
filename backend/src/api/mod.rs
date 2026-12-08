@@ -2,6 +2,7 @@ pub mod auth_routes;
 pub mod batch_routes;
 mod desktop_bridge;
 pub mod extension_routes;
+pub mod feedback_routes;
 pub mod logs_routes;
 pub mod recycle_routes;
 pub mod setting_routes;
@@ -43,6 +44,7 @@ pub struct AppState {
     pub desktop: DesktopBridge,
     pub kernel: KernelManager,
     pub sse_tx: broadcast::Sender<SseMessage>,
+    pub data_dir: std::path::PathBuf,
     pub default_cache_dir: String,
     pub server_port: u16,
 }
@@ -200,7 +202,18 @@ pub fn build_router(state: AppState) -> Router {
         .route("/configs/extended", get(setting_routes::configs_extended_get).post(setting_routes::configs_extended_get))
         .route("/configs/extended/save", post(setting_routes::configs_extended_save))
         .route("/configs/api-token/reset", post(setting_routes::configs_reset_api_token))
-        .route("/configs/bookmarks/import", post(setting_routes::configs_import_bookmarks));
+        .route("/configs/bookmarks/import", post(setting_routes::configs_import_bookmarks))
+        // User Feedback & GitHub Issue Sync (Phase 1 + Phase 2)
+        .route("/feedback/config", get(feedback_routes::feedback_config_get).post(feedback_routes::feedback_config_get))
+        .route("/feedback/config/save", post(feedback_routes::feedback_config_save))
+        .route("/feedback/config/test", post(feedback_routes::feedback_config_test))
+        .route("/feedback/upload", post(feedback_routes::feedback_upload_image))
+        .route("/feedback/attachment/{id}", get(feedback_routes::feedback_get_attachment))
+        .route("/feedback/submit", post(feedback_routes::feedback_submit))
+        .route("/feedback/list", post(feedback_routes::feedback_list))
+        .route("/feedback/retry", post(feedback_routes::feedback_retry))
+        .route("/feedback/sync-states", post(feedback_routes::feedback_sync_states))
+        .route("/webhook/github", post(feedback_routes::github_webhook));
 
     let router = if crate::is_production() {
         router
@@ -245,6 +258,16 @@ async fn sse_handler(
         if matches!(m.event.as_str(), "browser-opened" | "browser-closed" | "browser-stop-opening" | "browser-opening-msg" | "sync-last-ip") {
             let id = m.data.get("id").or_else(|| m.data.get("browserId"))?.as_str()?;
             if !auth.has_perm("browser:list") || !st.db.can_access_profile(&auth.user, id).unwrap_or(false) {
+                return None;
+            }
+        }
+        if m.event == "feedback-updated" {
+            let owner_uid = m.data.get("userId").and_then(|v| v.as_str()).unwrap_or("");
+            let owner_tid = m.data.get("teamId").and_then(|v| v.as_str()).unwrap_or("");
+            let is_owner = !owner_uid.is_empty() && owner_uid == auth.user.id;
+            let is_team_admin = auth.user.user_type <= 2
+                && (auth.user.team_id.is_empty() || owner_tid.is_empty() || owner_tid == auth.user.team_id);
+            if !is_owner && !is_team_admin {
                 return None;
             }
         }

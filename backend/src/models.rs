@@ -691,3 +691,114 @@ pub struct AppSettings {
     pub min_free_disk_gb: f64,
     pub server_port: u16,
 }
+
+// ==================== FEEDBACK & GITHUB ISSUE SYNC ====================
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeedbackEnvInfo {
+    #[serde(default)]
+    pub app_version: String,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub arch: String,
+    #[serde(default)]
+    pub os_release: String,
+    #[serde(default)]
+    pub kernel_version: String,
+    #[serde(default)]
+    pub active_tab: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeedbackAttachment {
+    pub id: String,
+    pub feedback_id: String,
+    pub filename: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub access_token: String,
+    pub created_time: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct FeedbackAttachmentStored {
+    pub meta: FeedbackAttachment,
+    pub user_id: String,
+    pub storage_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeedbackRecord {
+    pub id: String,
+    pub team_id: String,
+    pub user_id: String,
+    pub username: String,
+    pub role_name: String,
+    /// "bug" | "feature"
+    pub kind: String,
+    /// "browser" | "fingerprint" | "proxy" | "synchronizer" | "rpa" | "extensions" | "team" | "other"
+    pub module: String,
+    /// "normal" | "major" | "blocker"
+    pub severity: String,
+    pub title: String,
+    pub description: String,
+    /// Stored internally only; never included in GitHub Issue bodies.
+    pub contact: String,
+    pub env: FeedbackEnvInfo,
+    #[serde(default)]
+    pub attachments: Vec<FeedbackAttachment>,
+    /// "pending" | "synced" | "failed" | "disabled"
+    pub sync_status: String,
+    pub github_repo: String,
+    pub github_issue_number: i64,
+    pub github_issue_url: String,
+    /// "" | "open" | "closed"
+    pub github_issue_state: String,
+    pub sync_error: String,
+    pub retry_count: i64,
+    pub last_sync_time: String,
+    pub created_time: String,
+    pub updated_time: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeedbackGithubConfig {
+    #[serde(default = "default_true_bool")]
+    pub enabled: bool,
+    #[serde(default = "default_github_repo")]
+    pub repo: String,
+    #[serde(default = "default_github_api_base")]
+    pub api_base: String,
+    #[serde(default)]
+    pub proxy_url: String,
+    #[serde(default)]
+    pub public_base_url: String,
+    #[serde(default = "default_true_bool")]
+    pub expose_issue_url: bool,
+}
+
+fn default_github_repo() -> String {
+    "ShuaiLeiLu/figerbox".to_string()
+}
+
+fn default_github_api_base() -> String {
+    "https://api.github.com".to_string()
+}
+
+impl Default for FeedbackGithubConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            repo: default_github_repo(),
+            api_base: default_github_api_base(),
+            proxy_url: String::new(),
+            public_base_url: String::new(),
+            expose_issue_url: true,
+        }
+    }
+}
