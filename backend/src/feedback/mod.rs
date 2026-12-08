@@ -115,6 +115,9 @@ pub fn load_resolved_config(db: &Database) -> ResolvedFeedbackConfig {
     if cfg.api_base.trim().is_empty() {
         cfg.api_base = FeedbackGithubConfig::default().api_base;
     }
+    if cfg.public_base_url.trim().is_empty() {
+        cfg.public_base_url = FeedbackGithubConfig::default().public_base_url;
+    }
     cfg.api_base = cfg.api_base.trim_end_matches('/').to_string();
     cfg.public_base_url = cfg.public_base_url.trim_end_matches('/').to_string();
 

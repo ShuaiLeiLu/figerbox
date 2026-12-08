@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Copy, FolderOpen, Loader2, Plus, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
+import { Copy, FolderOpen, Loader2, Plus, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
 import { Card, confirmDialog, Field, PageHeader, SearchBox, Segment, SettingRow, Switch } from '../components/ui';
 import { api, getBackendUrl, isProductionBuild } from '../api';
-import type { AutoFillCredential, ExtendedSettings, FeedbackConfig, UserAccount } from '../types';
+import type { AutoFillCredential, ExtendedSettings, UserAccount } from '../types';
 
 interface SettingsPageProps {
   currentUser: UserAccount;
@@ -16,7 +16,6 @@ const CATEGORIES = [
   { id: 'browser', label: '缓存与下载' },
   { id: 'windows', label: '多窗口与防护' },
   { id: 'network', label: isProductionBuild ? '网络与 API' : '网络与 Local API' },
-  { id: 'feedback', label: '需求反馈与 GitHub' },
 ];
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotify }) => {
@@ -30,32 +29,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
   // Add autofill credential inline state
   const [newCred, setNewCred] = useState({ url: '', username: '', password: '' });
 
-  // Feedback & GitHub Issue Sync settings (Phase 1 + Phase 2)
-  const [fbCfg, setFbCfg] = useState<FeedbackConfig | null>(null);
-  const [fbRepo, setFbRepo] = useState('ShuaiLeiLu/figerbox');
-  const [fbApiBase, setFbApiBase] = useState('https://api.github.com');
-  const [fbProxyUrl, setFbProxyUrl] = useState('');
-  const [fbPublicBaseUrl, setFbPublicBaseUrl] = useState('');
-  const [fbEnabled, setFbEnabled] = useState(true);
-  const [fbExposeUrl, setFbExposeUrl] = useState(true);
-  const [fbTokenInput, setFbTokenInput] = useState('');
-  const [fbWebhookSecretInput, setFbWebhookSecretInput] = useState('');
-  const [fbSaving, setFbSaving] = useState(false);
-  const [fbTesting, setFbTesting] = useState(false);
-  const [fbSyncing, setFbSyncing] = useState(false);
-
   const canManage =
     currentUser.userType <= 2 || currentUser.permissions.includes('setting:manage');
-
-  const applyFbConfig = (d: FeedbackConfig) => {
-    setFbCfg(d);
-    setFbEnabled(d.enabled);
-    setFbExposeUrl(d.exposeIssueUrl);
-    if (d.repo !== undefined) setFbRepo(d.repo);
-    if (d.apiBase !== undefined) setFbApiBase(d.apiBase);
-    if (d.proxyUrl !== undefined) setFbProxyUrl(d.proxyUrl);
-    if (d.publicBaseUrl !== undefined) setFbPublicBaseUrl(d.publicBaseUrl);
-  };
 
   useEffect(() => {
     api
@@ -63,10 +38,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
       .then((d) => setCfg(d))
       .catch((e) => onNotify(String(e.message || e), 'error'));
     window.bitElectron?.getLocalApiStatus?.().then((st) => setLocalApiStatus(st)).catch(() => {});
-    api
-      .getFeedbackConfig()
-      .then((d) => applyFbConfig(d))
-      .catch(() => {});
   }, [onNotify]);
 
   const handleSave = async () => {
@@ -177,86 +148,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
     };
     setCfg({ ...cfg, autoFillCredentials: [...(cfg.autoFillCredentials || []), item] });
     setNewCred({ url: '', username: '', password: '' });
-  };
-
-  const handleSaveFeedbackConfig = async () => {
-    setFbSaving(true);
-    try {
-      const saved = await api.saveFeedbackConfig({
-        enabled: fbEnabled,
-        repo: fbRepo.trim(),
-        apiBase: fbApiBase.trim(),
-        proxyUrl: fbProxyUrl.trim(),
-        publicBaseUrl: fbPublicBaseUrl.trim(),
-        exposeIssueUrl: fbExposeUrl,
-        githubToken: fbTokenInput.trim() || undefined,
-        webhookSecret: fbWebhookSecretInput.trim() || undefined,
-      });
-      applyFbConfig(saved);
-      setFbTokenInput('');
-      setFbWebhookSecretInput('');
-      onNotify('反馈同步配置已保存', 'success');
-    } catch (e: unknown) {
-      onNotify(String((e as Error).message || e), 'error');
-    } finally {
-      setFbSaving(false);
-    }
-  };
-
-  const handleClearFeedbackSecret = async (target: 'token' | 'webhook') => {
-    const label = target === 'token' ? 'GitHub Token' : 'Webhook Secret';
-    const ok = await confirmDialog({
-      title: `清除后台保存的 ${label}`,
-      message: `清除后，如果服务端未配置对应的环境变量或 Docker Secret，${label}将失效。`,
-      confirmText: '清除',
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      const saved = await api.saveFeedbackConfig(
-        target === 'token' ? { clearGithubToken: true } : { clearWebhookSecret: true }
-      );
-      applyFbConfig(saved);
-      onNotify(`已清除后台保存的 ${label}`, 'success');
-    } catch (e: unknown) {
-      onNotify(String((e as Error).message || e), 'error');
-    }
-  };
-
-  const handleTestFeedbackConnection = async () => {
-    setFbTesting(true);
-    try {
-      const info = await api.testFeedbackConfig({
-        repo: fbRepo.trim() || undefined,
-        apiBase: fbApiBase.trim() || undefined,
-        proxyUrl: fbProxyUrl.trim(),
-        githubToken: fbTokenInput.trim() || undefined,
-      });
-      if (!info.hasIssues) {
-        onNotify(`已连接 ${info.fullName}，但该仓库未开启 Issues 功能`, 'info');
-      } else {
-        onNotify(
-          `连接成功：${info.fullName}（${info.private ? '私有仓库' : '公开仓库'}，Issues 已启用）`,
-          'success'
-        );
-      }
-    } catch (e: unknown) {
-      onNotify(String((e as Error).message || e), 'error');
-    } finally {
-      setFbTesting(false);
-    }
-  };
-
-  const handleSyncFeedbackStatesNow = async () => {
-    setFbSyncing(true);
-    try {
-      const res = await api.syncFeedbackStates();
-      onNotify(`已检查 ${res.checked} 条 Issue，更新 ${res.updated} 条状态`, 'success');
-    } catch (e: unknown) {
-      onNotify(String((e as Error).message || e), 'error');
-    } finally {
-      setFbSyncing(false);
-    }
   };
 
   if (!cfg) {
@@ -630,241 +521,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
                     className="field w-full font-mono"
                   />
                 </div>
-              </Card>
-            )}
-
-            {/* User Feedback & GitHub Issue Sync (Phase 1 + Phase 2) */}
-            {matchSection('feedback', '反馈 需求 bug github issue webhook token 代理 同步') && (
-              <Card
-                title="用户需求反馈与 GitHub Issue 同步"
-                description="用户提交需求或 Bug 后自动落库并同步到 GitHub Issues，支持截图附件与 Issue 处理状态双向同步。"
-                action={
-                  <span className={`tag ${fbCfg?.configured ? 'tag-success' : ''}`}>
-                    {fbCfg?.configured ? (
-                      <>
-                        <CheckCircle2 className="w-3 h-3" />
-                        <span>已就绪</span>
-                      </>
-                    ) : (
-                      <span>未配置 Token</span>
-                    )}
-                  </span>
-                }
-              >
-                {!canManage ? (
-                  <div className="py-3 text-fine text-ink-60">
-                    仅主账号与管理员可配置 GitHub Issue 同步参数。普通成员可通过顶部导航栏的反馈图标随时提交需求与 Bug。
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    <SettingRow
-                      label="自动同步到 GitHub Issues"
-                      desc="开启后，用户提交的每条需求/Bug 会自动在下方目标仓库创建带标签的 Issue"
-                    >
-                      <Switch
-                        checked={fbEnabled}
-                        onChange={setFbEnabled}
-                        label="自动同步到 GitHub Issues"
-                      />
-                    </SettingRow>
-                    <SettingRow
-                      label="向普通成员展示 GitHub Issue 链接"
-                      desc="关闭后，普通成员仅能在客户端内查看处理进度，不暴露仓库 Issue 链接（适合私有或内部仓库）"
-                    >
-                      <Switch
-                        checked={fbExposeUrl}
-                        onChange={setFbExposeUrl}
-                        label="向普通成员展示 GitHub Issue 链接"
-                      />
-                    </SettingRow>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-divider">
-                      <Field
-                        label="目标 GitHub 仓库 (owner/repo)"
-                        hint={
-                          fbCfg?.repoLockedByEnv
-                            ? '当前由环境变量 BIT_GITHUB_REPO 锁定'
-                            : '可填当前项目仓库，或专用的私有反馈仓库'
-                        }
-                      >
-                        <input
-                          value={fbRepo}
-                          disabled={Boolean(fbCfg?.repoLockedByEnv)}
-                          onChange={(e) => setFbRepo(e.target.value)}
-                          placeholder="ShuaiLeiLu/figerbox"
-                          className="field w-full font-mono"
-                        />
-                      </Field>
-
-                      <Field
-                        label="GitHub Fine-grained PAT (Token)"
-                        hint={
-                          fbCfg?.tokenSource === 'env'
-                            ? `已由服务端环境变量/Secret 注入（${fbCfg.tokenHint || '已配置'}），优先于后台配置`
-                            : fbCfg?.hasToken
-                              ? `已配置后台 Token：${fbCfg.tokenHint}（留空则保持不变）`
-                              : '最小权限仅需目标仓库的 Issues: Read and write'
-                        }
-                      >
-                        <div className="flex gap-2">
-                          <input
-                            type="password"
-                            value={fbTokenInput}
-                            onChange={(e) => setFbTokenInput(e.target.value)}
-                            placeholder={
-                              fbCfg?.hasToken ? '输入新 Token 以替换，留空保持不变' : 'github_pat_... 或 ghp_...'
-                            }
-                            className="field flex-1 font-mono"
-                          />
-                          {fbCfg?.tokenSource === 'db' && (
-                            <button
-                              type="button"
-                              onClick={() => handleClearFeedbackSecret('token')}
-                              className="btn btn-pearl btn-sm"
-                              title="清除后台保存的 Token"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </Field>
-
-                      <Field
-                        label="GitHub API 地址（可选反代）"
-                        hint="默认 https://api.github.com，国内服务器可填镜像/反代地址"
-                      >
-                        <input
-                          value={fbApiBase}
-                          onChange={(e) => setFbApiBase(e.target.value)}
-                          placeholder="https://api.github.com"
-                          className="field w-full font-mono"
-                        />
-                      </Field>
-
-                      <Field
-                        label="GitHub 出站代理（选填）"
-                        hint="如服务器直连 GitHub 不稳定，可填 http:// 或 socks5h:// 代理"
-                      >
-                        <input
-                          value={fbProxyUrl}
-                          onChange={(e) => setFbProxyUrl(e.target.value)}
-                          placeholder="例如：http://127.0.0.1:7890"
-                          className="field w-full font-mono"
-                        />
-                      </Field>
-
-                      <Field
-                        label="公网访问基址（用于 Issue 内嵌截图）"
-                        hint="填写外部可访问的后端基址（如 https://47.102.96.126/fingerbox），创建 Issue 时将自动内嵌截图链接"
-                        className="md:col-span-2"
-                      >
-                        <input
-                          value={fbPublicBaseUrl}
-                          onChange={(e) => setFbPublicBaseUrl(e.target.value)}
-                          placeholder={getBackendUrl()}
-                          className="field w-full font-mono"
-                        />
-                      </Field>
-                    </div>
-
-                    {/* Phase 2 Webhook Sync Configuration */}
-                    <div className="panel space-y-2.5">
-                      <div className="text-caption font-semibold text-ink">
-                        GitHub Webhook 状态反向同步（实时同步 Issue 关闭/重开）
-                      </div>
-                      <div className="text-fine text-ink-60">
-                        在 GitHub 仓库 Settings → Webhooks 中添加下方 Payload URL，Content type 选{' '}
-                        <code>application/json</code>，仅勾选 <code>Issues</code> 事件即可。未配 Webhook 时后台也会每 5 分钟自动轮询同步。
-                      </div>
-                      <div className="flex gap-2">
-                        <input
-                          readOnly
-                          value={`${(fbPublicBaseUrl || getBackendUrl()).replace(/\/+$/, '')}${fbCfg?.webhookPath || '/webhook/github'}`}
-                          className="field flex-1 font-mono"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const url = `${(fbPublicBaseUrl || getBackendUrl()).replace(/\/+$/, '')}${fbCfg?.webhookPath || '/webhook/github'}`;
-                            navigator.clipboard?.writeText(url);
-                            onNotify('已复制 Webhook URL', 'success');
-                          }}
-                          className="btn btn-pearl"
-                        >
-                          <Copy className="w-3.5 h-3.5" /> 复制 URL
-                        </button>
-                      </div>
-                      <Field
-                        label="Webhook Secret（HMAC-SHA256 验签密钥）"
-                        hint={
-                          fbCfg?.webhookSecretSource === 'env'
-                            ? `已由服务端环境变量/Secret 注入（${fbCfg.webhookSecretHint || '已配置'}）`
-                            : fbCfg?.hasWebhookSecret
-                              ? `已配置后台 Secret：${fbCfg.webhookSecretHint}（留空保持不变）`
-                              : '必须配置 Secret 后 Webhook 才会接收事件（防止伪造回调）'
-                        }
-                      >
-                        <div className="flex gap-2">
-                          <input
-                            type="password"
-                            value={fbWebhookSecretInput}
-                            onChange={(e) => setFbWebhookSecretInput(e.target.value)}
-                            placeholder={
-                              fbCfg?.hasWebhookSecret
-                                ? '输入新 Secret 以替换，留空保持不变'
-                                : '粘贴 GitHub Webhook 中设置的 Secret'
-                            }
-                            className="field flex-1 font-mono"
-                          />
-                          {fbCfg?.webhookSecretSource === 'db' && (
-                            <button
-                              type="button"
-                              onClick={() => handleClearFeedbackSecret('webhook')}
-                              className="btn btn-pearl btn-sm"
-                              title="清除后台保存的 Webhook Secret"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </Field>
-                    </div>
-
-                    <div className="pt-1 flex flex-wrap items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        disabled={fbTesting}
-                        onClick={handleTestFeedbackConnection}
-                        className="btn btn-pearl"
-                      >
-                        {fbTesting ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                        )}
-                        <span>{fbTesting ? '测试中...' : '测试连接'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={fbSyncing || !fbCfg?.configured}
-                        onClick={handleSyncFeedbackStatesNow}
-                        className="btn btn-pearl"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${fbSyncing ? 'animate-spin' : ''}`} />
-                        <span>立即同步 Issue 状态</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={fbSaving}
-                        onClick={handleSaveFeedbackConfig}
-                        className="btn btn-primary"
-                      >
-                        <Save className="w-3.5 h-3.5" />
-                        <span>{fbSaving ? '保存中...' : '保存反馈配置'}</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
               </Card>
             )}
             </div>

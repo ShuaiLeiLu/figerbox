@@ -7,10 +7,15 @@ services:
     environment:
       BIT_ENV: production
       BIT_DATABASE_URL_FILE: /run/secrets/database_url
+      BIT_GITHUB_REPO: ShuaiLeiLu/figerbox
+      BIT_GITHUB_API_BASE: https://api.github.com
+      BIT_GITHUB_TOKEN_FILE: /run/fb-secrets/github-feedback-token
+      BIT_GITHUB_WEBHOOK_SECRET_FILE: /run/fb-secrets/github-webhook-secret
       BIT_PUBLIC_BASE_URL: ${PRODUCTION_HOST:+https://${PRODUCTION_HOST}${PRODUCTION_PATH:-}}
       TZ: Asia/Shanghai
     volumes:
       - backend-data:/data
+      - /opt/fingerbox/secrets:/run/fb-secrets:ro
     secrets:
       - database_url
     networks:

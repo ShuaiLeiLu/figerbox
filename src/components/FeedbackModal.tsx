@@ -349,8 +349,8 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
         icon={<MessageSquarePlus className="w-5 h-5 text-primary" />}
         description={
           fbConfig?.configured
-            ? '提交的需求或 Bug 将自动保存并同步到 GitHub Issues，处理进度实时回传。'
-            : '提交的需求或 Bug 将保存在站内记录；管理员在「系统设置 → 需求反馈与 GitHub」配置 Token 后可自动同步 Issue。'
+            ? '提交的需求或 Bug 将自动保存并同步到项目 GitHub Issues，处理进度实时回传。'
+            : '提交的需求或 Bug 将自动保存在反馈记录中，团队会持续跟进处理。'
         }
         variant="drawer"
         width={620}
@@ -396,10 +396,8 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                 ['history', '反馈记录'],
               ]}
             />
-            {fbConfig && (
-              <span className={`tag ${fbConfig.configured ? 'tag-success' : ''}`}>
-                {fbConfig.configured ? 'GitHub 自动同步已就绪' : '仅站内留存（未配 Token）'}
-              </span>
+            {fbConfig && fbConfig.configured && (
+              <span className="tag tag-success">自动同步已就绪</span>
             )}
           </div>
 

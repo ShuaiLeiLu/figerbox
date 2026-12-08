@@ -6,6 +6,14 @@
 
 ## [Unreleased]
 
+### 🔒 需求反馈配置内置与界面精简
+- **移除客户端「需求反馈与 GitHub」设置面板**：不再在桌面端系统设置中暴露 GitHub 仓库、PAT Token、Webhook Secret、反代地址等运维参数，同步精简反馈弹窗提示文案。
+- **服务端内置反馈默认配置与只读密钥挂载**：后端默认内置 `ShuaiLeiLu/figerbox` 仓库、`https://api.github.com` 与公网访问基址；生产编排 `deploy/compose.yml` 自动挂载宿主机只读密钥目录（`/opt/fingerbox/secrets`），实现客户端零配置、源码零密钥泄露。
+
+---
+
+## [v1.0.35] - 2026-12-08
+
 ### ✨ 用户反馈与批量建窗增强
 - **新增应用内问题反馈与 GitHub Issue 双向同步**：支持顶栏快捷提交反馈、上传截图附件、查看提交记录、失败重试与 GitHub Webhook 状态自动回传（见 `docs/FEEDBACK_GITHUB_SETUP.md`）。
 - **升级批量创建窗口体验**：拆分为独立的 `BatchCreateModal`，支持文本批量粘贴导入与解析（`textImportParser.ts`）并接入云登级可搜索平台选择器。

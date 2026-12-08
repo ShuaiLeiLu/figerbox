@@ -790,6 +790,10 @@ fn default_github_api_base() -> String {
     "https://api.github.com".to_string()
 }
 
+fn default_public_base_url() -> String {
+    "https://47.102.96.126/fingerbox".to_string()
+}
+
 impl Default for FeedbackGithubConfig {
     fn default() -> Self {
         Self {
@@ -797,7 +801,7 @@ impl Default for FeedbackGithubConfig {
             repo: default_github_repo(),
             api_base: default_github_api_base(),
             proxy_url: String::new(),
-            public_base_url: String::new(),
+            public_base_url: default_public_base_url(),
             expose_issue_url: true,
         }
     }
