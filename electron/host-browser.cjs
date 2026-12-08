@@ -1740,8 +1740,13 @@ class HostBrowserManager {
           try { if (fs.existsSync(histFile)) fs.rmSync(histFile, { force: true }); } catch {}
         }
 
-        // Built-in AutoFill script (injected via CDP Target.setAutoAttach so it works in Chromium 148 even when --load-extension is restricted)
-        autoFillScript = this._buildAutoFillScript(profile, extCfg?.autoFillCredentials || []);
+        // Built-in AutoFill Helper runs as an MV3 extension in Chrome's ISOLATED world (1:1 YunLogin Env/content.js),
+        // keeping the page MAIN world 100% untouched (zero CDP addScriptToEvaluateOnNewDocument / prototype tampering).
+        const autoFillExtDir = this._prepareAutoFillExtension(profile, extCfg?.autoFillCredentials || []);
+        if (autoFillExtDir) {
+          extPaths.push(autoFillExtDir);
+        }
+        autoFillScript = '';
 
         // Global Chrome Bookmarks injection (merge or replace)
         if (extCfg && Array.isArray(extCfg.bookmarks) && extCfg.bookmarks.length > 0) {
@@ -1784,15 +1789,23 @@ class HostBrowserManager {
         String(fpObjForFlags.ostype || '').toLowerCase() === 'android' ||
         String(fpObjForFlags.ostype || '').toLowerCase() === 'ios';
 
-      // Build aligned UA / Client-Hints + full main-thread & Web Worker hardware/isolation scripts
+      // Build aligned UA / Client-Hints.
+      // On matched native C++ fingerprint-chromium kernels (e.g. Chrome 148/144/150/142), ALL fingerprinting
+      // (Canvas, WebGL/GPU params, Audio, Font, ClientRects, Screen, DPR, CPU, DeviceMemory, UA, Sec-CH-UA,
+      // Timezone, Language, WebRTC) is handled natively in C++ with ZERO MAIN-world JS prototype injection
+      // (matching YunLogin's zero-JS-pollution architecture so Google BotGuard sees a completely clean Chromium).
       const uaOverride = this._buildUserAgentOverride(profile, effectiveVer);
       const fpRuntimeOpts = {
         isNativeKernelMatch,
         hasNativeScreen,
         exitIp: (geoResult && geoResult.ip) || profile.lastIp || '',
       };
-      const fingerprintScript = this._buildFingerprintSpoofScript(profile, uaOverride, fpRuntimeOpts);
-      const workerFingerprintScript = this._buildWorkerFingerprintSpoofScript(profile, uaOverride, fpRuntimeOpts);
+      const fingerprintScript = isNativeKernelMatch
+        ? ''
+        : this._buildFingerprintSpoofScript(profile, uaOverride, fpRuntimeOpts);
+      const workerFingerprintScript = isNativeKernelMatch
+        ? ''
+        : this._buildWorkerFingerprintSpoofScript(profile, uaOverride, fpRuntimeOpts);
 
       // Generate FingerBox Startup Security Workbench Page (IP / Proxy / Account / 2FA / Live Fingerprint)
       const localCookieRaw = this.getLocalProfileCookie(id) || (profile.cookie ? String(profile.cookie).trim() : '');
@@ -1851,9 +1864,30 @@ class HostBrowserManager {
         flagArgs = flagArgs.filter((a) => !String(a).startsWith('--fingerprint-device-scale-factor='));
         flagArgs.push(`--fingerprint-device-scale-factor=${dprNum}`);
       }
-      if (uaOverride && uaOverride.userAgent) {
+      // Strip ;q=0.x weights from --accept-lang= so Chromium's navigator.languages is ["en-US","en"] instead of ["en-US","en;q=0.9"]
+      flagArgs = flagArgs.map((a) => {
+        const s = String(a);
+        if (!s.startsWith('--accept-lang=')) return a;
+        const cleaned = s
+          .slice('--accept-lang='.length)
+          .split(',')
+          .map((part) => part.split(';')[0].trim())
+          .filter(Boolean)
+          .join(',');
+        return cleaned ? `--accept-lang=${cleaned}` : a;
+      });
+      // Only pass --user-agent= when running a non-native fallback kernel or a mobile/custom non-standard UA;
+      // on native C++ fingerprint-chromium desktop kernels, --fingerprint-platform + --fingerprint-brand-version
+      // natively synthesize coherent User-Agent + Sec-CH-UA headers without any --user-agent override artifacts.
+      const isStandardDesktopChromeUa =
+        /^Mozilla\/5\.0 \((?:Windows NT 10\.0; Win64; x64|Macintosh; Intel Mac OS X [^)]+|X11; Linux x86_64)\) AppleWebKit\/537\.36 \(KHTML, like Gecko\) Chrome\/\d{2,3}\.0\.0\.0 Safari\/537\.36$/.test(
+          String(uaOverride?.userAgent || '').trim()
+        );
+      if (uaOverride && uaOverride.userAgent && (!isNativeKernelMatch || isMobileProfile || !isStandardDesktopChromeUa)) {
         flagArgs = flagArgs.filter((a) => !String(a).startsWith('--user-agent='));
         flagArgs.push(`--user-agent=${uaOverride.userAgent}`);
+      } else {
+        flagArgs = flagArgs.filter((a) => !String(a).startsWith('--user-agent='));
       }
       const sslBlacklist = String(fpObjForFlags.sslDisableFeatures || '')
         .split(/[\s,;]+/)
@@ -1877,15 +1911,12 @@ class HostBrowserManager {
       const startupError = new Promise((_, reject) => child.once('error', reject));
       const endpoints = await Promise.race([waitForCdp(debugPort), startupError]);
 
-      // Attach persistent CDP Controller:
-      // - Enforces UA/ClientHints (when needed), Geolocation, Mobile Touch Emulation, WebGL+WebGPU,
-      //   WebRTC IP Replacement, StorageQuota, Battery, MediaDevices, SpeechVoices, PortScanProtect & AutoFill
-      // - Enforces Worker/SharedWorker/ServiceWorker hardware, WebGPU, StorageQuota & PortScan parity
+      // Attach lightweight CDP Controller ONLY when actually needed (never pause targets or inject MAIN-world JS on native C++ kernels!)
       const autoFillWatcher = this._startBrowserCdpController(endpoints.wsEndpoint, {
         uaOverride: isNativeKernelMatch ? null : uaOverride,
         fingerprintScript,
         workerFingerprintScript,
-        autoFillScript,
+        autoFillScript: '',
         geolocation: buildRes.geolocation || null,
         isMobile: isMobileProfile,
       });
@@ -3447,6 +3478,12 @@ class HostBrowserManager {
 
     return `
       (function() {
+        try {
+          const h = String(location.hostname || '').toLowerCase();
+          if (h === 'accounts.google.com' || h.endsWith('.accounts.google.com') || h === 'challenges.cloudflare.com') {
+            return;
+          }
+        } catch {}
         const CFG = ${JSON.stringify(cfg)};
 
         // Deterministic PRNG (Mulberry32) seeded per window — zero global properties leaked on window!
@@ -4088,45 +4125,8 @@ class HostBrowserManager {
                 } catch {}
               }
             }
-            // In Blink (Chromium 148), style.backgroundImage / style.background are own named-property
-            // interceptors on each CSSStyleDeclaration instance. Wrap el.style with a WeakMap-cached Proxy
-            // (preserving instanceof CSSStyleDeclaration & el.style === el.style identity) to block localhost url().
-            const styleProxyCache = new WeakMap();
-            const wrapStyleGetter = (proto) => {
-              if (!proto) return;
-              const stDesc = WObj.getOwnPropertyDescriptor(proto, 'style');
-              if (!stDesc || !stDesc.get) return;
-              const origStyleGet = stDesc.get;
-              const wrappedStyleGet = markNative(function() {
-                const raw = origStyleGet.call(this);
-                if (!raw || typeof raw !== 'object') return raw;
-                let px = styleProxyCache.get(raw);
-                if (!px) {
-                  px = new win.Proxy(raw, {
-                    get(target, prop) {
-                      const v = win.Reflect.get(target, prop, target);
-                      return typeof v === 'function' ? v.bind(target) : v;
-                    },
-                    set(target, prop, val) {
-                      if (typeof val === 'string' && hasBlockedCssUrl(val)) return true;
-                      return win.Reflect.set(target, prop, val, target);
-                    },
-                  });
-                  styleProxyCache.set(raw, px);
-                }
-                return px;
-              }, 'get style');
-              try {
-                WObj.defineProperty(proto, 'style', {
-                  get: wrappedStyleGet,
-                  set: stDesc.set,
-                  configurable: true,
-                  enumerable: true,
-                });
-              } catch {}
-            };
-            wrapStyleGetter(win.HTMLElement && win.HTMLElement.prototype);
-            wrapStyleGetter(win.SVGElement && win.SVGElement.prototype);
+            // Note: Do NOT wrap HTMLElement.prototype.style in a JS Proxy — Google BotGuard & anti-bot VMs
+            // inspect CSSStyleDeclaration internal slots and immediately flag Proxy-wrapped el.style as tampered.
           }
 
           // 12. Same-Origin about:blank / srcdoc Iframe & Popup Realm Guard
@@ -4267,9 +4267,10 @@ class HostBrowserManager {
           }
           upgraded = true;
           buf = buf.slice(idx + 4);
-          // waitForDebuggerOnStart=true guarantees UA/ClientHints, Geolocation, Hardware/Worker overrides
-          // are applied BEFORE any new tab/iframe/worker sends its first HTTP request or executes JS!
-          sendCdp('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+          const needsDebuggerPause = Boolean(uaOverride || fingerprintScript || workerFingerprintScript || autoFillScript);
+          // Only pause new targets on start when legacy JS/UA injection is actually required;
+          // on native C++ kernels, stay passive (waitForDebuggerOnStart: false) so Google BotGuard sees zero debugger pauses.
+          sendCdp('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: needsDebuggerPause, flatten: true });
         }
 
         while (buf.length >= 2) {
@@ -4324,18 +4325,22 @@ class HostBrowserManager {
                   const ttype = m.params?.targetInfo?.type;
                   const targetUrl = String(m.params?.targetInfo?.url || '');
                   const waiting = Boolean(m.params?.waitingForDebugger);
+                  const needsDebuggerPause = Boolean(uaOverride || fingerprintScript || workerFingerprintScript || autoFillScript);
+                  const isSensitiveAuthTarget = /^https:\/\/(?:accounts\.google\.com|challenges\.cloudflare\.com)\//i.test(targetUrl);
                   if (sid && !attached.has(sid)) {
                     attached.add(sid);
                     let lastSetupId = 0;
-                    if (ttype === 'page' || ttype === 'iframe') {
-                      lastSetupId = sendCdp('Page.enable', {}, sid);
+                    if (ttype === 'page' || (needsDebuggerPause && ttype === 'iframe')) {
+                      if (needsDebuggerPause && !isSensitiveAuthTarget) {
+                        lastSetupId = sendCdp('Page.enable', {}, sid);
+                      }
                       if (uaOverride) {
                         lastSetupId = sendCdp('Emulation.setUserAgentOverride', uaOverride, sid);
                       }
-                      if (isMobile) {
+                      if (isMobile && !isSensitiveAuthTarget) {
                         lastSetupId = sendCdp('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }, sid);
                       }
-                      if (geolocation && Number.isFinite(Number(geolocation.latitude)) && Number.isFinite(Number(geolocation.longitude))) {
+                      if (!isSensitiveAuthTarget && geolocation && Number.isFinite(Number(geolocation.latitude)) && Number.isFinite(Number(geolocation.longitude))) {
                         lastSetupId = sendCdp(
                           'Emulation.setGeolocationOverride',
                           {
@@ -4346,20 +4351,20 @@ class HostBrowserManager {
                           sid
                         );
                       }
-                      if (fingerprintScript) {
+                      if (fingerprintScript && !isSensitiveAuthTarget) {
                         lastSetupId = sendCdp('Page.addScriptToEvaluateOnNewDocument', { source: fingerprintScript }, sid);
                       }
-                      if (autoFillScript) {
+                      if (autoFillScript && !isSensitiveAuthTarget) {
                         lastSetupId = sendCdp('Page.addScriptToEvaluateOnNewDocument', { source: autoFillScript }, sid);
                       }
-                      // Only evaluate immediately on the already-loaded local workbench page (file://)
-                      // Never double-evaluate on http/https pages (handled once by addScriptToEvaluateOnNewDocument)
-                      if (!waiting && /^file:/i.test(targetUrl) && fingerprintScript) {
+                      if (needsDebuggerPause && !waiting && /^file:/i.test(targetUrl) && fingerprintScript) {
                         sendCdp('Runtime.evaluate', { expression: fingerprintScript }, sid);
                         sendCdp('Runtime.evaluate', { expression: 'window.__fbRefreshLiveFingerprint && window.__fbRefreshLiveFingerprint();' }, sid);
                       }
-                      lastSetupId = sendCdp('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sid);
-                    } else if (ttype === 'worker' || ttype === 'service_worker' || ttype === 'shared_worker') {
+                      if (needsDebuggerPause) {
+                        lastSetupId = sendCdp('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sid);
+                      }
+                    } else if (needsDebuggerPause && (ttype === 'worker' || ttype === 'service_worker' || ttype === 'shared_worker')) {
                       if (uaOverride) {
                         lastSetupId = sendCdp('Emulation.setUserAgentOverride', uaOverride, sid);
                       }

@@ -6,6 +6,16 @@
 
 ## [Unreleased]
 
+### 🛡️ Google 登录防检测硬化（对标云登零 JS 污染架构）
+- **原生内核零 MAIN 世界原型链注入**：在真实匹配的 `fingerprint-chromium`（如 `148` / `144` / `150` / `142`）内核下，指纹完全交由 C++ 底层启动参数完成，彻底移除经由 CDP `Page.addScriptToEvaluateOnNewDocument` 注入网页 `MAIN` 世界的 30+ 项原型链劫持（不再改写 `Function.prototype.toString`、不再给 `HTMLElement.prototype.style` 套 `Proxy`、不再篡改 `HTMLIFrameElement.prototype.contentWindow`、`fetch`/`XHR`/`WebSocket`/`WebGL`），避免触发 Google BotGuard「此浏览器或应用可能不安全」拦截。
+- **消除常驻 CDP 调试暂停**：原生内核下不再对每个新标签页和 iframe 启用 `Target.setAutoAttach(waitForDebuggerOnStart: true)`，且跳过 `accounts.google.com` 与 `challenges.cloudflare.com` 等高敏认证域，保证零调试器附着痕迹。
+- **账密自动填充迁移至扩展 `ISOLATED` 隔离世界**：参照云登 `Env/content.js` 架构，改为通过 MV3 内置扩展 `AutoFillExt`（默认 `ISOLATED` 沙箱、`document_idle`）执行自动填充，网页 `MAIN` 世界完全不可见。
+- **修复 `navigator.languages` 带 `;q=0.9` 异常特征**：清理后端与客户端 `--accept-lang=` 参数中的权重后缀（由 `["en-US", "en;q=0.9"]` 修正为原生 `["en-US", "en"]`），并移除原生桌面内核下多余的 `--user-agent=` 强制覆盖以保持 `User-Agent` 与 `Sec-CH-UA` 完全原生一致。
+
+---
+
+## [v1.0.31] - 2026-12-07
+
 ### ✨ 全平台桌面端发布（Windows / macOS / Linux）
 - **新增 macOS 桌面安装包**：内置真实 C++ 指纹内核 `Chromium 148.0.7778.215`，提供 `.dmg` 安装镜像与 `.zip` 绿色压缩包，支持 Dock 激活与原生应用图标。
 - **新增 Linux 桌面安装包**：内置真实 C++ 指纹内核 `Chromium 148.0.7778.215`，提供 `.AppImage` 免安装版与 `.deb`（Ubuntu/Debian）安装包。
