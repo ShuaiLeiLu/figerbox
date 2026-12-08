@@ -313,9 +313,15 @@ pub async fn browser_import(
     if req.rows.len() > 1000 {
         return Json(ApiResponse::err("单个文件导入窗口个数不要大于 1000 个"));
     }
+    if !req.update_mode {
+        if let Err(e) = st.db.check_user_browser_quota(&auth.user, req.rows.len() as i64) {
+            return Json(ApiResponse::err(e.to_string()));
+        }
+    }
 
     let mut success = 0usize;
     let mut failed = 0usize;
+    let mut created_ids: Vec<String> = Vec::new();
     let str_field = |row: &Value, key: &str| -> Option<String> {
         row.get(key)
             .and_then(|v| v.as_str())
@@ -349,14 +355,28 @@ pub async fn browser_import(
             if let Some(v) = str_field(row, "proxyPassword") { p.proxy_password = v; }
             if st.db.save_profile(&p).is_ok() { success += 1; } else { failed += 1; }
         } else {
-            let os = str_field(row, "osName").unwrap_or_else(|| "Windows".into());
+            let os = str_field(row, "osName")
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Windows".into());
             let fp = generate_random_fingerprint(Some(&os));
+            let proxy_id = str_field(row, "proxyId").unwrap_or_default();
+            let proxy_method = row
+                .get("proxyMethod")
+                .and_then(|v| v.as_i64())
+                .filter(|m| *m == 2 || *m == 3)
+                .unwrap_or_else(|| if proxy_id.is_empty() { 2 } else { 3 });
+            let enable_socks5_udp = row
+                .get("enableSocks5Udp")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let p = BrowserProfile {
                 id: String::new(),
                 seq: 0,
                 group_id: str_field(row, "groupId").unwrap_or_default(),
                 group_name: String::new(),
-                name: str_field(row, "name").unwrap_or_else(|| "导入窗口".into()),
+                name: str_field(row, "name")
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "导入窗口".into()),
                 tags: str_field(row, "tags").unwrap_or_default(),
                 remark: str_field(row, "remark").unwrap_or_default(),
                 platform: str_field(row, "platform").unwrap_or_default(),
@@ -366,14 +386,14 @@ pub async fn browser_import(
                 allow_multi_open: true,
                 cookie: str_field(row, "cookie").unwrap_or_default(),
                 url: str_field(row, "url").unwrap_or_default(),
-                proxy_method: 2,
-                proxy_id: String::new(),
+                proxy_method,
+                proxy_id,
                 proxy_type: str_field(row, "proxyType").filter(|s| !s.is_empty()).unwrap_or_else(|| "noproxy".into()),
                 host: str_field(row, "host").unwrap_or_default(),
                 port: row.get("port").and_then(|v| v.as_i64()).unwrap_or(0),
                 proxy_user_name: str_field(row, "proxyUserName").unwrap_or_default(),
                 proxy_password: str_field(row, "proxyPassword").unwrap_or_default(),
-                enable_socks5_udp: false,
+                enable_socks5_udp,
                 last_ip: String::new(),
                 last_country: String::new(),
                 last_country_code: String::new(),
@@ -394,6 +414,7 @@ pub async fn browser_import(
             match st.db.save_profile(&p) {
                 Ok(saved) => {
                     let _ = st.db.set_profile_owner(&saved.id, &auth.user.team_id, &auth.user.id);
+                    created_ids.push(saved.id);
                     success += 1;
                 }
                 Err(_) => failed += 1,
@@ -407,7 +428,7 @@ pub async fn browser_import(
         "",
         &format!("成功 {} 条，失败 {} 条", success, failed),
     );
-    Json(ApiResponse::ok(json!({ "success": success, "failed": failed })))
+    Json(ApiResponse::ok(json!({ "success": success, "failed": failed, "createdIds": created_ids })))
 }
 
 pub async fn browser_cookies_export(

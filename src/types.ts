@@ -486,6 +486,94 @@ export interface PagedResult<T> {
   list: T[];
 }
 
+export interface AppMeta {
+  version: string;
+  platform: string;
+  arch: string;
+  osRelease: string;
+  electronVersion: string;
+}
+
+export interface FeedbackEnvInfo {
+  appVersion: string;
+  platform: string;
+  arch: string;
+  osRelease: string;
+  kernelVersion: string;
+  activeTab: string;
+}
+
+export interface FeedbackAttachment {
+  id: string;
+  feedbackId: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  accessToken: string;
+  createdTime: string;
+}
+
+export interface FeedbackRecord {
+  id: string;
+  teamId: string;
+  userId: string;
+  username: string;
+  roleName: string;
+  kind: 'bug' | 'feature' | string;
+  module: string;
+  severity: 'normal' | 'major' | 'blocker' | string;
+  title: string;
+  description: string;
+  contact: string;
+  env: FeedbackEnvInfo;
+  attachments: FeedbackAttachment[];
+  syncStatus: 'pending' | 'synced' | 'failed' | 'disabled' | string;
+  githubRepo: string;
+  githubIssueNumber: number;
+  githubIssueUrl: string;
+  githubIssueState: '' | 'open' | 'closed' | string;
+  syncError: string;
+  retryCount: number;
+  lastSyncTime: string;
+  createdTime: string;
+  updatedTime: string;
+}
+
+export interface FeedbackConfig {
+  enabled: boolean;
+  configured: boolean;
+  exposeIssueUrl: boolean;
+  maxAttachments: number;
+  maxImageSizeBytes: number;
+  canManageConfig: boolean;
+  // Admin-only fields
+  repo?: string;
+  apiBase?: string;
+  proxyUrl?: string;
+  publicBaseUrl?: string;
+  hasToken?: boolean;
+  tokenHint?: string;
+  tokenSource?: 'env' | 'db' | 'none' | string;
+  hasWebhookSecret?: boolean;
+  webhookSecretHint?: string;
+  webhookSecretSource?: 'env' | 'db' | 'none' | string;
+  repoLockedByEnv?: boolean;
+  webhookPath?: string;
+}
+
+export interface FeedbackRepoCheck {
+  fullName: string;
+  private: boolean;
+  hasIssues: boolean;
+  htmlUrl: string;
+}
+
+export interface FeedbackSyncStatesResult {
+  checked: number;
+  updated: number;
+  failed: number;
+}
+
 export type NavTab =
   | 'dashboard'
   | 'browsers'
@@ -611,6 +699,8 @@ declare global {
       backupLocalProfileCookie: (id: string, cookieStr: string) => Promise<{ id: string; createdTime: string }>;
       restoreLocalProfileCookie: (id: string) => Promise<{ cookiesJson: string; createdTime: string }>;
       getLocalApiStatus?: () => Promise<{ port: number; listening: boolean; error: string }>;
+      getAppMeta?: () => Promise<AppMeta>;
+      openExternal?: (url: string) => Promise<boolean>;
     };
   }
 }

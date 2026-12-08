@@ -1,6 +1,7 @@
 pub mod postgres_db;
 mod batch;
 mod extensions;
+mod feedback;
 mod logs;
 mod recycle;
 mod team;
@@ -143,6 +144,7 @@ impl Database {
         self.init_batch_schema()?;
         self.init_todos_schema()?;
         self.init_v2_schema()?;
+        self.init_feedback_schema()?;
         Ok(())
     }
 

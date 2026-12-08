@@ -16,6 +16,12 @@ services:
       - TZ=Asia/Shanghai
       - RUST_LOG=info
       - BIT_DATABASE_URL=${BIT_DATABASE_URL:?Configure a PostgreSQL connection for local development}
+      - BIT_GITHUB_TOKEN=${BIT_GITHUB_TOKEN:-}
+      - BIT_GITHUB_REPO=${BIT_GITHUB_REPO:-}
+      - BIT_GITHUB_API_BASE=${BIT_GITHUB_API_BASE:-}
+      - BIT_GITHUB_PROXY=${BIT_GITHUB_PROXY:-}
+      - BIT_GITHUB_WEBHOOK_SECRET=${BIT_GITHUB_WEBHOOK_SECRET:-}
+      - BIT_PUBLIC_BASE_URL=${BIT_PUBLIC_BASE_URL:-}
     volumes:
       - bitbrowser_data:/data
     healthcheck:

@@ -1,6 +1,7 @@
-const { app, BrowserWindow, ipcMain, dialog, screen, Tray, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, Tray, Menu, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const http = require('http');
 const https = require('https');
 const { HostBrowserManager } = require('./host-browser.cjs');
@@ -266,6 +267,24 @@ function setupIpc() {
   ipcMain.handle('local-api-status', () =>
     localApiServer ? localApiServer.getStatus() : { port: 54345, listening: false, error: '' }
   );
+  ipcMain.handle('get-app-meta', () => ({
+    version: app.getVersion(),
+    platform: process.platform,
+    arch: process.arch,
+    osRelease: os.release(),
+    electronVersion: process.versions.electron || '',
+  }));
+  ipcMain.handle('open-external', async (_e, rawUrl) => {
+    if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+    try {
+      const parsed = new URL(rawUrl.trim());
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+      await shell.openExternal(parsed.toString());
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
 const gotLock = app.requestSingleInstanceLock();

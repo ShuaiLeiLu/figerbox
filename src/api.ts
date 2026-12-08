@@ -6,6 +6,12 @@ import type {
   DashboardStats,
   ExtendedSettings,
   ExtensionItem,
+  FeedbackAttachment,
+  FeedbackConfig,
+  FeedbackEnvInfo,
+  FeedbackRecord,
+  FeedbackRepoCheck,
+  FeedbackSyncStatesResult,
   Group,
   IpGeoResult,
   KernelStatus,
@@ -636,4 +642,66 @@ export const api = {
       : Promise.reject(new Error('仅支持在桌面端管理本地内核')),
   getSettings: () => request<AppSettings>('/configs/all', 'GET'),
   saveSettings: (payload: Partial<AppSettings>) => request('/configs/save', 'POST', payload),
+
+  // User Feedback & GitHub Issue Sync (Phase 1 + Phase 2)
+  getFeedbackConfig: () => request<FeedbackConfig>('/feedback/config', 'GET'),
+  saveFeedbackConfig: (payload: {
+    enabled?: boolean;
+    repo?: string;
+    apiBase?: string;
+    proxyUrl?: string;
+    publicBaseUrl?: string;
+    exposeIssueUrl?: boolean;
+    githubToken?: string;
+    clearGithubToken?: boolean;
+    webhookSecret?: string;
+    clearWebhookSecret?: boolean;
+  }) => request<FeedbackConfig>('/feedback/config/save', 'POST', payload),
+  testFeedbackConfig: (payload?: {
+    repo?: string;
+    apiBase?: string;
+    proxyUrl?: string;
+    githubToken?: string;
+  }) => request<FeedbackRepoCheck>('/feedback/config/test', 'POST', payload || {}),
+  uploadFeedbackImage: (filename: string, dataBase64: string) =>
+    request<{ attachment: FeedbackAttachment; previewPath: string }>('/feedback/upload', 'POST', {
+      filename,
+      dataBase64,
+    }),
+  submitFeedback: (payload: {
+    kind: 'bug' | 'feature';
+    module: string;
+    severity?: 'normal' | 'major' | 'blocker';
+    title: string;
+    description: string;
+    contact?: string;
+    includeEnv: boolean;
+    env?: FeedbackEnvInfo;
+    attachmentIds?: string[];
+  }) =>
+    request<{ feedback: FeedbackRecord; duplicated: boolean }>('/feedback/submit', 'POST', payload),
+  listFeedbacks: (params: {
+    page?: number;
+    pageSize?: number;
+    onlyMine?: boolean;
+    kind?: string;
+    syncStatus?: string;
+    issueState?: string;
+    keyword?: string;
+  } = {}) =>
+    request<{
+      list: FeedbackRecord[];
+      totalNum: number;
+      page: number;
+      pageSize: number;
+      exposeIssueUrl: boolean;
+    }>('/feedback/list', 'POST', { page: 0, pageSize: 20, ...params }),
+  retryFeedbackSync: (id: string) =>
+    request<{ feedback: FeedbackRecord }>('/feedback/retry', 'POST', { id }),
+  syncFeedbackStates: () =>
+    request<FeedbackSyncStatesResult>('/feedback/sync-states', 'POST', {}),
 };
+
+export function getFeedbackAttachmentUrl(id: string, accessToken: string): string {
+  return `${cachedBaseUrl}/feedback/attachment/${encodeURIComponent(id)}?token=${encodeURIComponent(accessToken)}`;
+}

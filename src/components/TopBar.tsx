@@ -4,6 +4,7 @@ import {
   Copy,
   KeyRound,
   LogOut,
+  MessageSquarePlus,
   Minus,
   RefreshCw,
   ShieldCheck,
@@ -18,8 +19,10 @@ import type { KernelStatus, UserAccount, UserSecurityInfo } from '../types';
 interface TopBarProps {
   user: UserAccount;
   kernel: KernelStatus | null;
+  appVersion?: string;
   onRefreshAll: () => void;
   onOpenKernelModal: () => void;
+  onOpenFeedback: () => void;
   onLogout: () => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
@@ -34,8 +37,10 @@ const ROLE_TAG: Record<number, string> = {
 export const TopBar: React.FC<TopBarProps> = ({
   user,
   kernel,
+  appVersion,
   onRefreshAll,
   onOpenKernelModal,
+  onOpenFeedback,
   onLogout,
   onNotify,
 }) => {
@@ -157,7 +162,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <BrandLogo className="w-[22px] h-[22px]" />
           <span className="text-caption font-semibold text-ink tracking-[-0.01em]">智纹浏览器</span>
           <span className="px-1.5 py-0.5 rounded-xs bg-black/[0.05] text-micro text-ink-60 tnum">
-            1.0.0
+            {appVersion || '1.0.0'}
           </span>
         </div>
 
@@ -182,6 +187,15 @@ export const TopBar: React.FC<TopBarProps> = ({
                     : `Chrome ${kernel.version} 就绪`
                   : '未配置内核'}
             </span>
+          </button>
+
+          <button
+            onClick={onOpenFeedback}
+            title="需求与问题反馈"
+            aria-label="需求与问题反馈"
+            className="w-7 h-7 flex items-center justify-center rounded-full text-ink-60 hover:text-primary hover:bg-primary-soft"
+          >
+            <MessageSquarePlus className="w-[15px] h-[15px]" />
           </button>
 
           <button

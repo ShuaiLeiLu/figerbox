@@ -7,6 +7,7 @@ services:
     environment:
       BIT_ENV: production
       BIT_DATABASE_URL_FILE: /run/secrets/database_url
+      BIT_PUBLIC_BASE_URL: ${PRODUCTION_HOST:+https://${PRODUCTION_HOST}${PRODUCTION_PATH:-}}
       TZ: Asia/Shanghai
     volumes:
       - backend-data:/data

@@ -8,11 +8,12 @@ import {
   setAuthToken,
   setOnUnauthorized,
 } from './api';
-import type { Group, KernelStatus, NavTab, ProxyItem, UserAccount } from './types';
+import type { AppMeta, Group, KernelStatus, NavTab, ProxyItem, UserAccount } from './types';
 import { DialogHost } from './components/ui';
 import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
 import { KernelModal } from './components/KernelModal';
+import { FeedbackModal } from './components/FeedbackModal';
 import { DashboardPage } from './pages/DashboardPage';
 import { BrowserWindowsPage } from './pages/BrowserWindowsPage';
 import { SynchronizerPage } from './pages/SynchronizerPage';
@@ -43,7 +44,10 @@ export const App: React.FC = () => {
   const [proxies, setProxies] = useState<ProxyItem[]>([]);
   const [teamUsers, setTeamUsers] = useState<UserAccount[]>([]);
   const [kernel, setKernel] = useState<KernelStatus | null>(null);
+  const [appMeta, setAppMeta] = useState<AppMeta | null>(null);
   const [kernelModalOpen, setKernelModalOpen] = useState(false);
+  const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
+  const [feedbackRefreshSignal, setFeedbackRefreshSignal] = useState(0);
   const [refreshToken, setRefreshToken] = useState(0);
   const [openingMessages, setOpeningMessages] = useState<Record<string, string>>({});
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -79,6 +83,7 @@ export const App: React.FC = () => {
       notify('登录已失效，请重新登录', 'info');
     });
     initBackendUrl().then(async () => {
+      window.bitElectron?.getAppMeta?.().then(setAppMeta).catch(() => {});
       if (getAuthToken()) {
         try {
           const me = await api.me();
@@ -139,6 +144,9 @@ export const App: React.FC = () => {
     es.addEventListener('sync-last-ip', () => {
       setRefreshToken((n) => n + 1);
     });
+    es.addEventListener('feedback-updated', () => {
+      setFeedbackRefreshSignal((n) => n + 1);
+    });
 
     return () => {
       es && es.close();
@@ -191,8 +199,10 @@ export const App: React.FC = () => {
       <TopBar
         user={user}
         kernel={kernel}
+        appVersion={appMeta?.version}
         onRefreshAll={handleRefreshAll}
         onOpenKernelModal={() => setKernelModalOpen(true)}
+        onOpenFeedback={() => setFeedbackModalOpen(true)}
         onLogout={handleLogout}
         onNotify={notify}
       />
@@ -292,6 +302,17 @@ export const App: React.FC = () => {
         kernel={kernel}
         onClose={() => setKernelModalOpen(false)}
         onChanged={handleRefreshAll}
+        onNotify={notify}
+      />
+
+      <FeedbackModal
+        open={feedbackModalOpen}
+        user={user}
+        kernel={kernel}
+        activeTab={activeTab}
+        appMeta={appMeta}
+        refreshSignal={feedbackRefreshSignal}
+        onClose={() => setFeedbackModalOpen(false)}
         onNotify={notify}
       />
 

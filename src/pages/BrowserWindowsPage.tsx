@@ -735,6 +735,7 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
       <BatchCreateModal
         open={batchCreateOpen}
         groups={groups}
+        proxies={proxies}
         onClose={() => setBatchCreateOpen(false)}
         onSuccess={() => {
           onStatsChange();

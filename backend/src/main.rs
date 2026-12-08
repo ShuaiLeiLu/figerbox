@@ -2,6 +2,7 @@ mod api;
 mod auth;
 mod browser;
 mod db;
+mod feedback;
 mod fingerprint;
 mod kernel;
 mod models;
@@ -114,14 +115,21 @@ async fn main() -> anyhow::Result<()> {
     let listener = listener.ok_or_else(|| anyhow::anyhow!("无法绑定本地 API 端口"))?;
 
     let state = AppState {
-        db,
+        db: db.clone(),
         browser: browser.clone(),
         desktop: Default::default(),
         kernel,
-        sse_tx,
+        sse_tx: sse_tx.clone(),
+        data_dir: data_dir.clone(),
         default_cache_dir: default_cache_dir.to_string_lossy().into_owned(),
         server_port: port,
     };
+
+    feedback::spawn_background_worker(
+        db.clone(),
+        sse_tx.clone(),
+        data_dir.join("feedback-attachments"),
+    );
 
     let router = build_router(state);
     info!("BitBrowser Lite Rust backend listening on http://127.0.0.1:{}", port);
