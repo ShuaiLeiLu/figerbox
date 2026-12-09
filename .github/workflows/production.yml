@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Build desktop packages and publish a GitHub Release'
+        type: boolean
+        required: false
+        default: false
 
 permissions: {}
 
@@ -93,6 +99,7 @@ jobs:
           compression-level: 0
 
   windows:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
     needs: backend
     runs-on: windows-latest
     permissions:
@@ -138,6 +145,7 @@ jobs:
           compression-level: 0
 
   macos:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
     needs: backend
     runs-on: macos-latest
     permissions:
@@ -209,6 +217,7 @@ jobs:
           compression-level: 0
 
   linux:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
     needs: backend
     runs-on: ubuntu-latest
     permissions:
@@ -261,7 +270,7 @@ jobs:
           compression-level: 0
 
   deploy:
-    needs: [backend, windows, macos, linux]
+    needs: [backend]
     runs-on: ubuntu-latest
     environment:
       name: production
@@ -318,7 +327,7 @@ jobs:
           echo 'deployed=true' >> "$GITHUB_OUTPUT"
 
   release:
-    if: needs.deploy.outputs.deployed == 'true'
+    if: needs.deploy.outputs.deployed == 'true' && github.event_name == 'workflow_dispatch' && inputs.publish_release == true
     needs: [backend, windows, macos, linux, deploy]
     runs-on: ubuntu-latest
     permissions:

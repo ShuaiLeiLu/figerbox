@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Apple,
   ArrowDown,
@@ -38,6 +38,7 @@ interface WindowTableProps {
   onEdit: (item: BrowserProfile) => void;
   onChangeGroup: (item: BrowserProfile, groupId: string) => Promise<void>;
   onQuickCreateGroup: (item: BrowserProfile, groupName: string) => Promise<void>;
+  onUpdateRemark: (item: BrowserProfile, remark: string) => Promise<void>;
   onOpen: (item: BrowserProfile) => void;
   onClose: (item: BrowserProfile) => void;
   onStopOpening: (item: BrowserProfile) => void;
@@ -105,6 +106,10 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
   const [creatingGroupRowId, setCreatingGroupRowId] = useState<string | null>(null);
   const [newGroupName, setNewGroupName] = useState('');
   const [savingGroupRowId, setSavingGroupRowId] = useState<string | null>(null);
+  const [editingRemarkRowId, setEditingRemarkRowId] = useState<string | null>(null);
+  const [remarkDraft, setRemarkDraft] = useState('');
+  const [savingRemarkRowId, setSavingRemarkRowId] = useState<string | null>(null);
+  const remarkHandledRef = useRef(false);
 
   const commitInlineGroup = async (item: BrowserProfile, val: string) => {
     if (val === '__new__') {
@@ -136,6 +141,20 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
     }
   };
 
+  const commitInlineRemark = async (item: BrowserProfile) => {
+    if (remarkHandledRef.current) return;
+    remarkHandledRef.current = true;
+    const trimmed = remarkDraft.trim();
+    setEditingRemarkRowId(null);
+    if ((item.remark || '').trim() === trimmed) return;
+    setSavingRemarkRowId(item.id);
+    try {
+      await props.onUpdateRemark(item, trimmed);
+    } finally {
+      setSavingRemarkRowId(null);
+    }
+  };
+
   const sortHeader = (col: SortColumn, label: string, className: string) => {
     const active = sortBy === col;
     const Icon = !active ? ArrowUpDown : sortDir === 'asc' ? ArrowUp : ArrowDown;
@@ -155,27 +174,28 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
 
   return (
     <div className="flex-1 overflow-auto bg-canvas">
-      <table className="data-table has-actions table-fixed min-w-[980px]">
+      <table className="data-table has-actions table-fixed min-w-[1140px]">
         <thead>
           <tr>
             <th className="w-12 !py-3">
               <input type="checkbox" aria-label="全选本页" checked={allChecked} onChange={props.onToggleAll} />
             </th>
-            {sortHeader('seq', '序号', 'w-16 !py-3')}
+            {sortHeader('seq', '序号', 'w-14 !py-3')}
             <th className="w-28 !py-3">分组</th>
-            <th className="w-[240px] !py-3">名称</th>
+            <th className="w-[220px] !py-3">名称</th>
+            <th className="w-[180px] !py-3">备注</th>
             <th className="w-24 !py-3">状态</th>
-            <th className="w-20 text-center !py-3">2FA</th>
-            <th className="w-[190px] !py-3">代理信息</th>
+            <th className="w-16 text-center !py-3">2FA</th>
+            <th className="w-[180px] !py-3">代理信息</th>
             {sortHeader('createdTime', '创建时间', 'w-28 !py-3')}
-            <th className="w-16 text-center !py-3">常用</th>
-            {sortHeader('lastOpenTime', '操作', 'w-40 !py-3')}
+            <th className="w-14 text-center !py-3">常用</th>
+            {sortHeader('lastOpenTime', '操作', 'w-36 !py-3')}
           </tr>
         </thead>
         <tbody>
           {list.length === 0 ? (
             <TableEmpty
-              colSpan={10}
+              colSpan={11}
               loading={props.loading}
               icon={Monitor}
               title={props.filtered ? '没有符合条件的窗口' : '还没有浏览器窗口'}
@@ -293,6 +313,50 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
                     </div>
+                  </td>
+
+                  <td className="!py-3.5 overflow-hidden">
+                    {editingRemarkRowId === item.id ? (
+                      <input
+                        autoFocus
+                        value={remarkDraft}
+                        onChange={(e) => setRemarkDraft(e.target.value)}
+                        onBlur={() => commitInlineRemark(item)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            commitInlineRemark(item);
+                          } else if (e.key === 'Escape') {
+                            remarkHandledRef.current = true;
+                            setEditingRemarkRowId(null);
+                            setRemarkDraft('');
+                          }
+                        }}
+                        placeholder="输入备注，回车保存"
+                        className="field !h-7 !px-2 !text-fine w-full"
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={savingRemarkRowId === item.id}
+                        onClick={() => {
+                          remarkHandledRef.current = false;
+                          setEditingRemarkRowId(item.id);
+                          setRemarkDraft(item.remark || '');
+                        }}
+                        title={item.remark ? `${item.remark}\n点击直接修改备注` : '点击添加备注'}
+                        className={`group/rmk inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 -ml-1.5 rounded-xs hover:bg-black/[0.05] transition-colors text-fine text-left ${
+                          item.remark ? 'text-ink-80' : 'text-ink-48'
+                        }`}
+                      >
+                        <span className="truncate">{item.remark || '—'}</span>
+                        {savingRemarkRowId === item.id ? (
+                          <Loader2 className="w-3 h-3 animate-spin shrink-0 text-primary" />
+                        ) : (
+                          <Pencil className="w-3 h-3 shrink-0 opacity-0 group-hover/rmk:opacity-60 group-hover:opacity-45 transition-opacity" />
+                        )}
+                      </button>
+                    )}
                   </td>
 
                   <td className="!py-3.5 overflow-hidden">

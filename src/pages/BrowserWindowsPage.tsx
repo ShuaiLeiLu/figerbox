@@ -450,6 +450,18 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
     }
   };
 
+  const handleInlineUpdateRemark = async (item: BrowserProfile, remark: string) => {
+    const prevList = list;
+    setList((curr) => curr.map((row) => (row.id === item.id ? { ...row, remark } : row)));
+    try {
+      await api.batchUpdateRemarkMode([item.id], remark, false);
+      onNotify(remark ? `#${item.seq} 备注已更新` : `#${item.seq} 备注已清空`, 'success');
+    } catch (e: unknown) {
+      setList(prevList);
+      notifyError(e);
+    }
+  };
+
   const handleRandomFingerprint = async (item: BrowserProfile) => {
     try {
       await api.randomFingerprint(item.browserFingerPrint.osName, item.id);
@@ -618,6 +630,7 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
         onEdit={(item) => openEditor(item)}
         onChangeGroup={handleInlineChangeGroup}
         onQuickCreateGroup={handleQuickCreateGroup}
+        onUpdateRemark={handleInlineUpdateRemark}
         onOpen={handleOpenBrowser}
         onClose={handleCloseBrowser}
         onStopOpening={(item) => api.stopOpeningBrowser(item.id).catch(notifyError)}
