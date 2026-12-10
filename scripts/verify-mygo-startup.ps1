@@ -3,6 +3,10 @@
 # without changing the machine's installed WebView2 Runtime.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
+Add-Type -Name StartupDlg -Namespace QA -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool PostMessage(System.IntPtr hWnd, uint msg, System.UIntPtr wParam, System.IntPtr lParam);
+'@
 $name = 'fingerbox-startup-' + [guid]::NewGuid().ToString('N')
 $temp = [IO.Path]::GetTempPath()
 $root = [IO.Directory]::CreateDirectory((Join-Path $temp $name)).FullName
@@ -37,10 +41,20 @@ try {
                         [Windows.Automation.Condition]::TrueCondition)
                     if (!($controls | Where-Object { $_.Current.Name -like "*$expected*" })) { continue }
                     $button = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $buttonFilter)
-                    if (!$button) { continue }
+                    if (!$button) {
+                        $button = $controls | Where-Object { $_.Current.Name -in @('OK', '确定') } | Select-Object -First 1
+                    }
                     $pattern = $null
-                    if ($button.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern) -and $pattern) {
+                    if ($button -and $button.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern) -and $pattern) {
                         $pattern.Invoke()
+                        $confirmed = $true
+                        break
+                    }
+                    $hwnd = [IntPtr]::new($window.Current.NativeWindowHandle)
+                    if ($hwnd -ne [IntPtr]::Zero) {
+                        # WM_COMMAND IDOK (1) then WM_CLOSE (0x0010) to dismiss verified TaskDialog/MessageBox
+                        [void][QA.StartupDlg]::PostMessage($hwnd, 0x0111, [UIntPtr]::new([uint32]1), [IntPtr]::Zero)
+                        [void][QA.StartupDlg]::PostMessage($hwnd, 0x0010, [UIntPtr]::Zero, [IntPtr]::Zero)
                         $confirmed = $true
                         break
                     }

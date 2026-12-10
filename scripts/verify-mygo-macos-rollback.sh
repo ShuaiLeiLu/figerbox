@@ -34,7 +34,7 @@ legacy_kernel_dir="$legacy_app/Contents/Resources/runtime/chrome-bin/148"
 test -f "$legacy_asar"
 test -d "$legacy_kernel_dir"
 orig_asar_sha=$(shasum -a 256 "$legacy_asar" | awk '{print $1}')
-orig_kernel_manifest=$(cd "$legacy_kernel_dir" && find . -type f | sort | xargs shasum -a 256)
+orig_kernel_manifest=$(cd "$legacy_kernel_dir" && find . -type f -print0 | sort -z | xargs -0 shasum -a 256)
 
 # Seed a historical profile in default BrowserCache
 profile_id="qa-macos-rollback-1"
@@ -93,7 +93,7 @@ wait "$app_pid" 2>/dev/null || true
 # 4. Rollback: remove candidate .app and verify legacy Electron .app, kernel, and profile are 100% untouched
 rm -rf "$cand_app"
 test "$(shasum -a 256 "$legacy_asar" | awk '{print $1}')" = "$orig_asar_sha"
-after_kernel_manifest=$(cd "$legacy_kernel_dir" && find . -type f | sort | xargs shasum -a 256)
+after_kernel_manifest=$(cd "$legacy_kernel_dir" && find . -type f -print0 | sort -z | xargs -0 shasum -a 256)
 test "$after_kernel_manifest" = "$orig_kernel_manifest"
 test "$(shasum -a 256 "$profile_dir/Bookmarks" | awk '{print $1}')" = "$orig_bm_sha"
 
