@@ -5,62 +5,66 @@
     [Parameter(Mandatory)][ValidateSet('显示主窗口','退出')][string]$Label
 )
 $ErrorActionPreference = 'Stop'
-Add-Type -Name TrayMenu -Namespace QA -MemberDefinition @'
+Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
-public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+namespace QA {
+    public static class TrayMenu {
+        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
-[DllImport("user32.dll")]
-public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
-[DllImport("user32.dll", CharSet = CharSet.Unicode)]
-public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
-[DllImport("user32.dll")]
-public static extern bool IsWindowVisible(IntPtr hWnd);
-[DllImport("user32.dll")]
-public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-[DllImport("user32.dll")]
-public static extern bool AllowSetForegroundWindow(int dwProcessId);
-[DllImport("user32.dll")]
-public static extern bool PostMessage(IntPtr h, uint msg, UIntPtr w, IntPtr l);
-[DllImport("user32.dll")]
-public static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, UIntPtr w, IntPtr l, uint flags, uint timeout, out UIntPtr result);
-[DllImport("user32.dll")]
-public static extern int GetMenuItemCount(IntPtr hMenu);
-[DllImport("user32.dll", CharSet = CharSet.Unicode)]
-public static extern int GetMenuString(IntPtr hMenu, uint uIDItem, StringBuilder lpString, int nMaxCount, uint uFlag);
-[DllImport("user32.dll")]
-public static extern uint GetMenuItemID(IntPtr menu, int index);
+        [DllImport("user32.dll")]
+        public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+        [DllImport("user32.dll")]
+        public static extern bool AllowSetForegroundWindow(int dwProcessId);
+        [DllImport("user32.dll")]
+        public static extern bool PostMessage(IntPtr h, uint msg, UIntPtr w, IntPtr l);
+        [DllImport("user32.dll")]
+        public static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, UIntPtr w, IntPtr l, uint flags, uint timeout, out UIntPtr result);
+        [DllImport("user32.dll")]
+        public static extern int GetMenuItemCount(IntPtr hMenu);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetMenuString(IntPtr hMenu, uint uIDItem, StringBuilder lpString, int nMaxCount, uint uFlag);
+        [DllImport("user32.dll")]
+        public static extern uint GetMenuItemID(IntPtr menu, int index);
 
-public static IntPtr FindPopupMenu(uint targetPid) {
-    IntPtr found = IntPtr.Zero;
-    EnumWindows((hWnd, lParam) => {
-        uint pid = 0;
-        GetWindowThreadProcessId(hWnd, out pid);
-        if (pid != targetPid || !IsWindowVisible(hWnd)) return true;
-        var cls = new StringBuilder(64);
-        GetClassName(hWnd, cls, cls.Capacity);
-        if (cls.ToString() == "#32768") {
-            found = hWnd;
-            return false;
+        public static IntPtr FindPopupMenu(uint targetPid) {
+            IntPtr found = IntPtr.Zero;
+            EnumWindows((hWnd, lParam) => {
+                uint pid = 0;
+                GetWindowThreadProcessId(hWnd, out pid);
+                if (pid != targetPid || !IsWindowVisible(hWnd)) return true;
+                var cls = new StringBuilder(64);
+                GetClassName(hWnd, cls, cls.Capacity);
+                if (cls.ToString() == "#32768") {
+                    found = hWnd;
+                    return false;
+                }
+                return true;
+            }, IntPtr.Zero);
+            return found;
         }
-        return true;
-    }, IntPtr.Zero);
-    return found;
-}
 
-public static string[] ReadMenuLabels(IntPtr hMenu) {
-    int count = GetMenuItemCount(hMenu);
-    if (count < 0) return new string[0];
-    var labels = new List<string>(count);
-    for (int i = 0; i < count; i++) {
-        var sb = new StringBuilder(256);
-        GetMenuString(hMenu, (uint)i, sb, sb.Capacity, 0x00000400); // MF_BYPOSITION
-        labels.Add(sb.ToString());
+        public static string[] ReadMenuLabels(IntPtr hMenu) {
+            int count = GetMenuItemCount(hMenu);
+            if (count < 0) return new string[0];
+            var labels = new List<string>(count);
+            for (int i = 0; i < count; i++) {
+                var sb = new StringBuilder(256);
+                GetMenuString(hMenu, (uint)i, sb, sb.Capacity, 0x00000400); // MF_BYPOSITION
+                labels.Add(sb.ToString());
+            }
+            return labels.ToArray();
+        }
     }
-    return labels.ToArray();
 }
 '@
 
