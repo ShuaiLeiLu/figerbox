@@ -30,7 +30,7 @@ func launchPlatformUpdater(stagedPath, kind, installDir, exePath string, pid int
 
 	relaunch := os.Getenv("FINGERBOX_UPDATE_NO_RELAUNCH") != "1"
 	ps := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-	relaunchBlock := fmt.Sprintf("Start-Process -FilePath %s", ps(exePath))
+	relaunchBlock := fmt.Sprintf("[void][System.Diagnostics.Process]::Start(%s)", ps(exePath))
 	if !relaunch {
 		relaunchBlock = "# relaunch suppressed by FINGERBOX_UPDATE_NO_RELAUNCH"
 	}
@@ -47,7 +47,16 @@ while ((Get-Date) -lt $deadline) {
 }
 try {
     # NSIS requires /D as the last argument without quotes even when paths contain spaces.
-    $p = Start-Process -FilePath $installer -ArgumentList "/S /D=$installDir" -WindowStyle Hidden -Wait -PassThru
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $installer
+    $psi.Arguments = "/S /D=$installDir"
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    if ($null -eq $p) {
+        throw '无法启动更新安装程序'
+    }
+    $p.WaitForExit()
     if ($p.ExitCode -ne 0) {
         [IO.File]::WriteAllText($errLog, "安装程序返回错误码 $($p.ExitCode)", [Text.UTF8Encoding]::new($false))
         exit $p.ExitCode
@@ -82,10 +91,26 @@ try {
 		powershell = "powershell.exe"
 	}
 	cmd := exec.Command(powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x00000008 /* DETACHED_PROCESS */}
+	// CREATE_NO_WINDOW (0x08000000) | CREATE_NEW_PROCESS_GROUP (0x00000200)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000200}
+	var logFile *os.File
+	if errLogPath != "" {
+		logPath := filepath.Join(filepath.Dir(errLogPath), "updater-helper.log")
+		if lf, lfErr := os.Create(logPath); lfErr == nil {
+			logFile = lf
+			cmd.Stdout = lf
+			cmd.Stderr = lf
+		}
+	}
 	if err := cmd.Start(); err != nil {
+		if logFile != nil {
+			_ = logFile.Close()
+		}
 		_ = os.Remove(scriptPath)
 		return err
+	}
+	if logFile != nil {
+		_ = logFile.Close()
 	}
 	return cmd.Process.Release()
 }

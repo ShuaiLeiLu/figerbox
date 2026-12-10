@@ -286,8 +286,9 @@ try {
   }
   if (observedVersion !== newVersion) {
     const errLog = await fs.readFile(path.join(userDataDir, 'updates', 'last-install-error.txt'), 'utf8').catch(() => '');
+    const helperLog = await fs.readFile(path.join(userDataDir, 'updates', 'updater-helper.log'), 'utf8').catch(() => '');
     const probe = await runInstalled('--version').catch(() => ({ stdout: '', stderr: '' }));
-    assert.equal(observedVersion, newVersion, `Installed app did not upgrade from ${oldVersion} to ${newVersion} (lastProbe=${probe.stdout} errLog=${errLog.trim()})`);
+    assert.equal(observedVersion, newVersion, `Installed app did not upgrade from ${oldVersion} to ${newVersion} (lastProbe=${probe.stdout} errLog=${errLog.trim()} helperLog=${helperLog.trim()})`);
   }
 
   // Verify persistent user data (profiles, bookmarks, preferences, window settings, kernel cache) untouched!
