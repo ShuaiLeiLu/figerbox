@@ -49,12 +49,12 @@ try {
     # NSIS requires /D as the last argument without quotes even when paths contain spaces.
     $p = Start-Process -FilePath $installer -ArgumentList "/S /D=$installDir" -WindowStyle Hidden -Wait -PassThru
     if ($p.ExitCode -ne 0) {
-        [IO.File]::WriteAllText($errLog, "安装程序返回错误码 $($p.ExitCode)")
+        [IO.File]::WriteAllText($errLog, "安装程序返回错误码 $($p.ExitCode)", [Text.UTF8Encoding]::new($false))
         exit $p.ExitCode
     }
     %s
 } catch {
-    [IO.File]::WriteAllText($errLog, $_.Exception.Message)
+    [IO.File]::WriteAllText($errLog, $_.Exception.Message, [Text.UTF8Encoding]::new($false))
     exit 1
 } finally {
     Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
@@ -66,7 +66,8 @@ try {
 		return err
 	}
 	scriptPath := f.Name()
-	if _, err := f.WriteString(script); err != nil {
+	// Windows PowerShell 5.1 requires a UTF-8 BOM to parse UTF-8 paths and Chinese text safely.
+	if _, err := f.WriteString("\xef\xbb\xbf" + script); err != nil {
 		_ = f.Close()
 		_ = os.Remove(scriptPath)
 		return err

@@ -285,7 +285,7 @@ try {
     await delay(process.platform === 'win32' ? 1500 : 300);
   }
   if (observedVersion !== newVersion) {
-    const errLog = await fs.readFile(path.join(userDataDir, 'updates', 'last-error.txt'), 'utf8').catch(() => '');
+    const errLog = await fs.readFile(path.join(userDataDir, 'updates', 'last-install-error.txt'), 'utf8').catch(() => '');
     const probe = await runInstalled('--version').catch(() => ({ stdout: '', stderr: '' }));
     assert.equal(observedVersion, newVersion, `Installed app did not upgrade from ${oldVersion} to ${newVersion} (lastProbe=${probe.stdout} errLog=${errLog.trim()})`);
   }
