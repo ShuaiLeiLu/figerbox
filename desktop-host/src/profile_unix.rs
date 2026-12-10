@@ -2,7 +2,9 @@
 use crate::linux_window as desktop_window;
 #[cfg(target_os = "macos")]
 use crate::macos_window as desktop_window;
-use crate::profile_paths_unix::{child, directory, ensure_idle, LegacyProfile};
+use crate::profile_paths_unix::{
+    child, directory, ensure_idle, remove_stale_singleton_files, LegacyProfile,
+};
 #[path = "tab_registration/mod.rs"]
 mod tab_registration;
 use fingerbox_host::{
@@ -362,6 +364,7 @@ impl ProfileProcess {
             None => open_or_create_profile(&parent, id)?,
         };
         ensure_idle(&profile)?;
+        remove_stale_singleton_files(&profile, None);
         let default = child(&profile, OsStr::new("Default"), libc::O_DIRECTORY)?;
         let minimum = fingerbox_host::profile_version::minimum_major(|name| regular(&profile, name))?;
         fingerbox_host::profile_version::require_compatible(minimum, major)?;
@@ -608,23 +611,39 @@ impl ProfileProcess {
     }
 
     pub(super) fn close(&mut self) -> io::Result<()> {
+        let pid = self.child.id();
         if !self.running()? {
+            remove_stale_singleton_files(&self.profile, Some(pid));
             return Ok(());
         }
-        // The unreaped child handle pins the PID until try_wait confirms exit.
-        if unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM) } != 0 {
-            let err = io::Error::last_os_error();
-            if err.raw_os_error() != Some(libc::ESRCH) {
-                return Err(err);
+        let send_signal = |sig: libc::c_int| -> io::Result<()> {
+            // The unreaped child handle pins the PID until try_wait confirms exit.
+            if unsafe { libc::kill(pid as libc::pid_t, sig) } != 0 {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() != Some(libc::ESRCH) {
+                    return Err(err);
+                }
             }
-        }
+            Ok(())
+        };
+        // Chromium flushes cookies/preferences and cleans SingletonLock on graceful SIGINT;
+        // fall back to SIGTERM if the process ignores SIGINT or needs a second nudge.
+        send_signal(libc::SIGINT)?;
+        let fallback_at = Instant::now() + Duration::from_secs(5);
         let until = Instant::now() + Duration::from_secs(12);
+        let mut sent_term = false;
         while self.running()? {
-            if Instant::now() >= until {
+            let now = Instant::now();
+            if now >= until {
                 return Err(io::Error::other("窗口尚未退出，请检查浏览器提示后重试"));
+            }
+            if !sent_term && now >= fallback_at {
+                sent_term = true;
+                send_signal(libc::SIGTERM)?;
             }
             thread::sleep(Duration::from_millis(50));
         }
+        remove_stale_singleton_files(&self.profile, Some(pid));
         Ok(())
     }
 }

@@ -9,7 +9,6 @@ pub(crate) use local_profile::{
     LocalProfilePatch, LocalProfileProxyPatch, LocalProfileRecord, LocalProfileWriteError,
 };
 mod native_windows;
-pub use native_windows::NativeWindowRegistration;
 pub(crate) use native_windows::NativeWindowRegistrationConflict;
 mod recycle;
 mod team;

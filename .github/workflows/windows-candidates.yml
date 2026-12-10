@@ -25,6 +25,7 @@ jobs:
       - run: node --test scripts/verify-delete-compat.mjs
       - run: node --test scripts/verify-cache-cleanup.cjs
       - run: node --test scripts/verify-window-close.cjs
+      - run: node --test scripts/verify-sync-rpa-extension.mjs
       - run: node scripts/verify-renderer-loading.cjs
       - run: cargo test --locked --all-targets --manifest-path desktop-host/Cargo.toml
       - run: node --test scripts/verify-kernel-delivery.cjs
@@ -50,6 +51,22 @@ jobs:
       - run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           ./scripts/verify-nsis-installed-upgrade.ps1 -FullInstaller "release/FingerBox-Setup-$version-x64.exe" -OnlineInstaller "release/online/FingerBox-Online-$version-x64.exe" -VerifyMyGoDiscovery
+      - name: Verify real NSIS historical Electron v1.0.37 -> MyGo -> Electron rollback
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $legacyDir = Join-Path $env:RUNNER_TEMP 'fingerbox-legacy-win'
+          New-Item -ItemType Directory -Path $legacyDir -Force | Out-Null
+          $legacyName = 'FingerBox-Setup-1.0.37-x64.exe'
+          gh release download v1.0.37 --repo ShuaiLeiLu/figerbox --pattern $legacyName --pattern 'SHA256SUMS.txt' --dir $legacyDir
+          if ($LASTEXITCODE) { throw 'Failed to download historical v1.0.37 Windows installer' }
+          $expectedLine = Get-Content (Join-Path $legacyDir 'SHA256SUMS.txt') | Where-Object { $_ -match [regex]::Escape($legacyName) } | Select-Object -First 1
+          if (!$expectedLine) { throw "SHA256SUMS.txt missing $legacyName" }
+          $expectedHash = ($expectedLine -split '\s+')[0].ToLowerInvariant()
+          $actualHash = (Get-FileHash -LiteralPath (Join-Path $legacyDir $legacyName) -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $expectedHash) { throw "Legacy installer SHA-256 mismatch: $actualHash vs $expectedHash" }
+          $mygoInstaller = (Get-ChildItem 'release/mygo/windows-amd64' -Filter '*setup*.exe' -File | Select-Object -First 1).FullName
+          ./scripts/verify-mygo-windows-installed-upgrade.ps1 -LegacyElectronInstaller (Join-Path $legacyDir $legacyName) -MyGoInstaller $mygoInstaller
       - run: npm run dist:win:mygo:offline
       - run: node scripts/verify-mygo-windows.mjs --offline --verify-built-host
       - uses: actions/upload-artifact@v7

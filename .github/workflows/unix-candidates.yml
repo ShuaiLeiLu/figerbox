@@ -30,6 +30,7 @@ jobs:
           go-version-file: go.mod
       - run: npm ci
       - run: node --test scripts/verify-window-close.cjs
+      - run: node --test scripts/verify-sync-rpa-extension.mjs
       - name: Verify Rust service and PostgreSQL compatibility
         if: runner.os == 'Linux'
         shell: pwsh
@@ -48,6 +49,37 @@ jobs:
           dbus-run-session -- xvfb-run -a bash scripts/verify-mygo-unix.sh release/mygo/linux-amd64 --window
       - if: runner.os == 'macOS'
         run: bash scripts/verify-mygo-unix.sh release/mygo/"$(go env GOOS)-$(go env GOARCH)"
+      - name: Verify macOS Apple Silicon legacy Electron v1.0.37 DMG discovery, launch and rollback
+        if: matrix.runner == 'macos-15'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/fingerbox-legacy-mac"
+          legacy=FingerBox-1.0.37-mac-arm64.dmg
+          gh release download v1.0.37 --repo ShuaiLeiLu/figerbox --pattern "$legacy" --pattern "SHA256SUMS.txt" --dir "$RUNNER_TEMP/fingerbox-legacy-mac"
+          expected=$(grep -F "$legacy" "$RUNNER_TEMP/fingerbox-legacy-mac/SHA256SUMS.txt" | awk '{print $1}')
+          test -n "$expected"
+          actual=$(shasum -a 256 "$RUNNER_TEMP/fingerbox-legacy-mac/$legacy" | awk '{print $1}')
+          test "$actual" = "$expected"
+          bash scripts/verify-mygo-macos-rollback.sh "$RUNNER_TEMP/fingerbox-legacy-mac/$legacy" "release/mygo/darwin-arm64"
+      - name: Verify macOS Intel native app bundle launch and shutdown
+        if: matrix.runner == 'macos-15-intel'
+        run: |
+          work=$(mktemp -d)
+          trap 'hdiutil detach "$work/mnt" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+          dmg=$(node -e 'const fs=require("fs"),p=require("path");const m=JSON.parse(fs.readFileSync("release/mygo/darwin-amd64/installer.json","utf8"));console.log(p.join("release/mygo/darwin-amd64",m.file));')
+          mkdir -p "$work/mnt" "$work/Applications"
+          hdiutil attach -readonly -nobrowse -mountpoint "$work/mnt" "$dmg" >/dev/null
+          src=$(find "$work/mnt" -maxdepth 1 -name '*.app' -type d | head -n 1)
+          ditto "$src" "$work/Applications/$(basename "$src")"
+          bin=$(find "$work/Applications/$(basename "$src")/Contents/MacOS" -type f -perm -111 | head -n 1)
+          HOME="$work" FINGERBOX_LOCAL_API_PORT=0 "$bin" >"$work/app.log" 2>&1 &
+          pid=$!
+          sleep 3
+          if ! kill -0 "$pid" 2>/dev/null; then cat "$work/app.log" >&2 || true; exit 1; fi
+          kill "$pid" 2>/dev/null || true
+          wait "$pid" 2>/dev/null || true
+          echo "PASS: macOS Intel MyGo native app bundle launched and exited cleanly"
       - name: Test Debian candidate alongside the released Electron package
         if: runner.os == 'Linux'
         env:
