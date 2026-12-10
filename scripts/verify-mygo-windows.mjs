@@ -14,7 +14,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 // Exercise the packaged shell, its bundled Web UI and the private Rust pipe together.
-const root = await fs.mkdtemp(path.join(os.tmpdir(), 'fingerbox-mygo-smoke-'));
+const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'fingerbox-mygo-smoke-')));
 const appData = path.join(root, 'roaming');
 const offline = process.argv.includes('--offline');
 const legacy = process.argv.includes('--legacy');
