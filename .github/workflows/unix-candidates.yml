@@ -1,0 +1,113 @@
+name: Linux and macOS desktop candidates
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            offline: true
+          - runner: macos-15
+            offline: true
+          - runner: macos-15-intel
+            offline: false
+    runs-on: ${{ matrix.runner }}
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: npm ci
+      - run: node --test scripts/verify-window-close.cjs
+      - name: Verify Rust service and PostgreSQL compatibility
+        if: runner.os == 'Linux'
+        shell: pwsh
+        run: |
+          docker build -t fingerbox-service-qa:local ./backend
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/verify-mygo-login.ps1 -Image fingerbox-service-qa:local -ServiceOnly
+          ./scripts/verify-mygo-login.ps1 -Image fingerbox-service-qa:local -ArrangementOnly
+      - run: go test -timeout=45s ./desktop
+      - run: cargo test --locked --all-targets --manifest-path desktop-host/Cargo.toml
+      - run: npm run dist:mygo
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth xdotool dbus-x11 ./release/mygo/linux-amd64/*.deb
+          dbus-run-session -- xvfb-run -a bash scripts/verify-mygo-unix.sh release/mygo/linux-amd64 --window
+      - if: runner.os == 'macOS'
+        run: bash scripts/verify-mygo-unix.sh release/mygo/"$(go env GOOS)-$(go env GOARCH)"
+      - name: Test Debian candidate alongside the released Electron package
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/fingerbox-legacy"
+          legacy=FingerBox-1.0.37-linux-amd64.deb
+          gh release download v1.0.37 --repo ShuaiLeiLu/figerbox --pattern "$legacy" --dir "$RUNNER_TEMP/fingerbox-legacy"
+          (cd "$RUNNER_TEMP/fingerbox-legacy" && echo "a11a81ce7a4c775328715442b26d1a7f098c83a03fb8b1cd6ebeeed9eff3bb4d  $legacy" | sha256sum -c -)
+          docker build -t fingerbox-deb-rollback - <<'DOCKER'
+          FROM debian:bookworm-slim
+          RUN apt-get update -qq && apt-get install -y --no-install-recommends nodejs libgtk-3-0 libnotify4 libnss3 libgbm1 libasound2 libxss1 libxtst6 xdg-utils xz-utils libatspi2.0-0 libuuid1 libsecret-1-0 libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libssl3 && rm -rf /var/lib/apt/lists/*
+          DOCKER
+          deb=(release/mygo/linux-amd64/*.deb)
+          docker run --rm --network none -v "$RUNNER_TEMP/fingerbox-legacy:/legacy:ro" -v "$PWD:/src:ro" \
+            fingerbox-deb-rollback bash /src/scripts/verify-mygo-deb-rollback.sh "/legacy/$legacy" "/src/${deb[0]}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mygo-${{ matrix.runner }}
+          path: |
+            release/mygo/*/*.dmg
+            release/mygo/*/*.deb
+            release/mygo/*/*.tar.gz
+            release/mygo/*/installer.json
+          if-no-files-found: error
+          compression-level: 0
+      - name: Build and verify the Unix offline candidate
+        if: matrix.offline
+        shell: bash
+        run: |
+          metadata=$(node <<'JS'
+          const key = {
+            'linux:x64': 'linux-x86_64',
+            'darwin:arm64': 'macos-aarch64',
+          }[`${process.platform}:${process.arch}`];
+          const entry = require('./config/kernel-catalog.json').find(item => item.major === '148');
+          const archive = entry?.unixArchives?.[key];
+          if (!archive || !Number.isSafeInteger(archive.bytes) || archive.bytes <= 0) {
+            throw new Error('No verified offline kernel for this platform and architecture');
+          }
+          console.log(new URL(archive.url).href, archive.bytes);
+          JS
+          )
+          read -r url bytes <<< "$metadata"
+          archive=$(mktemp "$RUNNER_TEMP/fingerbox-148.XXXXXXXX")
+          trap 'rm -f -- "$archive"' EXIT
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 3 --connect-timeout 15 --max-time 300 --max-filesize "$bytes" \
+            --output "$archive" "$url"
+          # The build stages the archive through Rust, verifying size, SHA-256 and architecture.
+          FINGERBOX_KERNEL_ARCHIVE="$archive" npm run dist:mygo:offline
+          bash scripts/verify-mygo-unix.sh "release/mygo-offline/$(go env GOOS)-$(go env GOARCH)" --offline
+      - uses: actions/upload-artifact@v7
+        if: matrix.offline
+        with:
+          name: mygo-offline-${{ matrix.runner }}
+          path: |
+            release/mygo-offline/*/*.dmg
+            release/mygo-offline/*/*.deb
+            release/mygo-offline/*/*.tar.gz
+            release/mygo-offline/*/installer.json
+          if-no-files-found: error
+          compression-level: 0

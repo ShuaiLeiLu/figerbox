@@ -2,33 +2,8 @@ use crate::models::{BrowserFingerPrint, BrowserProfile, IpGeoResult, WindowBound
 use rand::seq::SliceRandom;
 use rand::Rng;
 use serde_json::{json, Value};
-use std::path::Path;
 
-pub fn country_code_to_lang(code: &str) -> (&'static str, &'static str) {
-    match code.to_uppercase().as_str() {
-        "CN" => ("zh-CN", "zh-CN,zh,en"),
-        "TW" => ("zh-TW", "zh-TW,zh,en"),
-        "HK" => ("zh-HK", "zh-HK,zh-TW,en"),
-        "JP" => ("ja-JP", "ja-JP,ja,en-US"),
-        "KR" => ("ko-KR", "ko-KR,ko,en-US"),
-        "GB" => ("en-GB", "en-GB,en"),
-        "DE" => ("de-DE", "de-DE,de,en"),
-        "FR" => ("fr-FR", "fr-FR,fr,en"),
-        "ES" => ("es-ES", "es-ES,es,en"),
-        "IT" => ("it-IT", "it-IT,it,en"),
-        "RU" => ("ru-RU", "ru-RU,ru,en"),
-        "BR" => ("pt-BR", "pt-BR,pt,en"),
-        "VN" => ("vi-VN", "vi-VN,vi,en"),
-        "TH" => ("th-TH", "th-TH,th,en"),
-        "ID" => ("id-ID", "id-ID,id,en"),
-        "SG" => ("en-SG", "en-SG,en,zh-CN"),
-        "MY" => ("ms-MY", "ms-MY,ms,en"),
-        "PH" => ("en-PH", "en-PH,en"),
-        "AU" => ("en-AU", "en-AU,en"),
-        "CA" => ("en-CA", "en-CA,en,fr-CA"),
-        _ => ("en-US", "en-US,en"),
-    }
-}
+use crate::proxy::geo::country_code_to_lang;
 
 /// Generate a coherent, realistic fingerprint matching BitBrowser's schema & C++ fingerprint-chromium capabilities.
 pub fn generate_random_fingerprint(preferred_os: Option<&str>) -> BrowserFingerPrint {
@@ -193,29 +168,6 @@ pub fn generate_random_fingerprint(preferred_os: Option<&str>) -> BrowserFingerP
     }
 }
 
-/// Build Chromium C++ launch arguments for `adryfish/fingerprint-chromium`,
-/// mirroring BitBrowser's `tp()` and `Wa()` anti-detection strategy.
-pub fn build_chromium_args(
-    profile: &BrowserProfile,
-    user_data_dir: &Path,
-    debug_port: u16,
-    proxy_server: Option<&str>,
-    geo: Option<&IpGeoResult>,
-    saved_bounds: Option<&WindowBoundsRecord>,
-    extra_args: &[String],
-) -> Vec<String> {
-    build_chromium_args_str(
-        profile,
-        &user_data_dir.to_string_lossy(),
-        debug_port,
-        proxy_server,
-        geo,
-        saved_bounds,
-        extra_args,
-    )
-}
-
-/// String-path variant so the Linux Docker backend preserves Windows host paths cleanly.
 pub fn build_chromium_args_str(
     profile: &BrowserProfile,
     user_data_dir: &str,
@@ -413,28 +365,6 @@ pub fn build_chromium_args_str(
         }
     }
 
-    // Startup URLs (same order as BitBrowser pp())
-    let mut urls: Vec<String> = Vec::new();
-    if !profile.platform.trim().is_empty() {
-        urls.push(normalize_url(profile.platform.trim()));
-    }
-    let raw_url = profile.url.trim();
-    if !raw_url.is_empty() {
-        let parts: Vec<&str> = if raw_url.starts_with("data:") {
-            vec![raw_url]
-        } else {
-            raw_url.split([',', '\n']).collect()
-        };
-        for u in parts {
-            let trimmed = u.trim();
-            if !trimmed.is_empty() {
-                let nu = normalize_url(trimmed);
-                if !urls.contains(&nu) {
-                    urls.push(nu);
-                }
-            }
-        }
-    }
     // 1:1 BitBrowser preference-driven CLI flags
     if fp.abort_image && fp.abort_image_max_size <= 0 {
         args.push("--blink-settings=imagesEnabled=false".into());
@@ -454,11 +384,68 @@ pub fn build_chromium_args_str(
     }
 
     // URLs to open
-    for u in urls {
+    for u in startup_urls(&profile.platform, &profile.url) {
         args.push(u);
     }
 
     args
+}
+
+pub fn startup_urls(platform: &str, url: &str) -> Vec<String> {
+    // Startup URLs (same order as BitBrowser pp())
+    let mut urls: Vec<String> = Vec::new();
+    if !platform.trim().is_empty() {
+        urls.push(normalize_url(platform.trim()));
+    }
+    let raw_url = url.trim();
+    if !raw_url.is_empty() {
+        let parts: Vec<&str> = if raw_url.starts_with("data:") {
+            vec![raw_url]
+        } else {
+            raw_url.split([',', '\n']).collect()
+        };
+        for u in parts {
+            let trimmed = u.trim();
+            if !trimmed.is_empty() {
+                let nu = normalize_url(trimmed);
+                if !urls.contains(&nu) {
+                    urls.push(nu);
+                }
+            }
+        }
+    }
+    urls
+}
+
+pub fn native_startup_urls(platform: &str, url: &str) -> Vec<String> {
+    // The platform picker stores labels alongside the actual startup URL.
+    // Only interpret this optional field as an address when it looks like one.
+    let value = platform.trim();
+    let address = url::Url::parse(&normalize_url(value)).ok();
+    let address_like = value.contains("://")
+        || value.split(['/', '?', '#']).next().is_some_and(|host| {
+            host.contains('.') || host.starts_with('[') || host == "localhost" || host.starts_with("localhost:")
+        });
+    let include = value == "about:blank" || (address_like && address.is_some_and(|address| {
+        matches!(address.scheme(), "http" | "https") && address.host().is_some()
+    }));
+    startup_urls(if include { value } else { "" }, url)
+}
+
+#[cfg(test)]
+mod native_startup_tests {
+    use super::native_startup_urls;
+
+    #[test]
+    fn platform_labels_keep_the_configured_startup_url() {
+        for label in ["X / Twitter", "Amazon", "1688"] {
+            assert_eq!(native_startup_urls(label, "example.test/login"), ["https://example.test/login"]);
+        }
+        assert_eq!(
+            native_startup_urls("internal.example.test", "https://portal.example.test"),
+            ["https://internal.example.test", "https://portal.example.test"]
+        );
+    }
 }
 
 fn normalize_url(raw: &str) -> String {
@@ -509,50 +496,4 @@ pub fn build_profile_preferences_patch(profile: &BrowserProfile) -> Value {
         patch["profile"] = json!({ "default_content_setting_values": Value::Object(cs) });
     }
     patch
-}
-
-/// Write `Default/Preferences` mirroring BitBrowser's `lp()` function
-pub fn prepare_profile_preferences(user_data_dir: &Path, profile: &BrowserProfile) -> anyhow::Result<()> {
-    let default_dir = user_data_dir.join("Default");
-    std::fs::create_dir_all(&default_dir)?;
-    let pref_path = default_dir.join("Preferences");
-
-    let mut prefs: Value = if pref_path.exists() {
-        std::fs::read_to_string(&pref_path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(|| json!({}))
-    } else {
-        json!({})
-    };
-
-    let patch = build_profile_preferences_patch(profile);
-    if let (Some(obj), Some(patch_obj)) = (prefs.as_object_mut(), patch.as_object()) {
-        for (k, v) in patch_obj {
-            if k == "profile" {
-                let mut content_settings = obj
-                    .get("profile")
-                    .and_then(|p| p.get("default_content_setting_values"))
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
-                if let (Some(cs), Some(pcs)) = (
-                    content_settings.as_object_mut(),
-                    v.get("default_content_setting_values").and_then(|x| x.as_object()),
-                ) {
-                    for (ck, cv) in pcs {
-                        cs.insert(ck.clone(), cv.clone());
-                    }
-                }
-                let profile_obj = obj.entry("profile").or_insert_with(|| json!({}));
-                if let Some(po) = profile_obj.as_object_mut() {
-                    po.insert("default_content_setting_values".into(), content_settings);
-                }
-            } else {
-                obj.insert(k.clone(), v.clone());
-            }
-        }
-    }
-
-    std::fs::write(&pref_path, serde_json::to_string_pretty(&prefs)?)?;
-    Ok(())
 }

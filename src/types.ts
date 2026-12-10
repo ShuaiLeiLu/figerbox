@@ -88,7 +88,7 @@ export interface BrowserFingerPrint {
   devicePixelRatio: number;
   fontType: string; // '0'=spoof, '1'=real
   canvas: string; // '0'=noise, '1'=real
-  webGL: string; // '0'=noise, '1'=real
+  webGl: string; // Rust serializes web_gl as webGl
   audioContext: string; // '0'=noise, '1'=real
   clientRectNoiseEnabled: boolean;
   hardwareConcurrency: string;
@@ -297,10 +297,12 @@ export interface KernelVersionItem {
   version: string;
   sizeMb: number;
   downloadable: boolean;
+  offlineAvailable?: boolean;
   installed: boolean;
   executablePath: string;
   source: 'bundled' | 'downloaded' | 'custom' | '' | string;
   downloading: boolean;
+  downloadFailed?: boolean;
   downloadPercent: number;
   downloadMessage: string;
 }
@@ -587,120 +589,122 @@ export type NavTab =
   | 'logs'
   | 'settings';
 
+export interface DesktopBridge {
+  getBackendUrl: () => Promise<string>;
+  getBackendPort: () => Promise<number>;
+  setBackendUrl: (url: string) => Promise<string>;
+  setAuthToken: (token: string, switchingAccount?: boolean) => Promise<boolean>;
+  minimize: () => void;
+  toggleMaximize: () => void;
+  close: () => void;
+  selectDirectory: (defaultPath?: string, purpose?: 'cache') => Promise<string | null>;
+  selectFile: (defaultPath?: string) => Promise<string | null>;
+  openBrowser: (id: string, args?: string[]) => Promise<{ id: string; seq: number; pid: number; ws?: string; http?: string }>;
+  batchOpenBrowsers: (ids: string[]) => Promise<unknown>;
+  stopOpeningBrowser: (id: string) => Promise<unknown>;
+  closeBrowser: (id: string) => Promise<unknown>;
+  closeAllBrowsers: () => Promise<unknown>;
+  bringToFront: (id: string) => Promise<boolean>;
+  clearCache: (ids: string[], exceptExtensions?: boolean) => Promise<string[]>;
+  clearCookies: (ids: string[]) => Promise<string[]>;
+  arrangeFlexable: (seqlist?: number[], orderBy?: string) => Promise<{ arranged: number }>;
+  arrangeCustom: (payload: Record<string, unknown>) => Promise<{ arranged: number }>;
+  kernelStatus: () => Promise<KernelStatus>;
+  setKernelPath: (path: string) => Promise<KernelStatus>;
+  downloadKernel: (version?: string) => Promise<{ started: boolean; major?: string }>;
+  deleteKernel: (version: string) => Promise<KernelStatus>;
+  inspectExtensionDir: (dirPath: string) => Promise<{
+    name: string;
+    version: string;
+    description: string;
+    iconData: string;
+    sourceType: string;
+    localPath: string;
+    chromeExtId: string;
+    packageBase64: string;
+  }>;
+  fetchStoreExtension: (url: string) => Promise<{
+    name: string;
+    version: string;
+    description: string;
+    iconData: string;
+    sourceType: string;
+    storeUrl: string;
+    chromeExtId: string;
+    localPath: string;
+    packageBase64: string;
+  }>;
+  applyAppSettings: (cfg: { openAtLogin?: boolean; closeAction?: string; softwareLaunch?: string }) => Promise<boolean>;
+  clearAllLocalCache: () => Promise<{ cleared: number }>;
+  autoCleanOldCache: (days: number) => Promise<{ cleared: number }>;
+  syncOpenedWindows: () => Promise<{ id: string; seq: number; pid: number; http: string; ws: string }[]>;
+  syncStatus: () => Promise<{
+    active: boolean;
+    paused: boolean;
+    masterId: string;
+    followerIds: string[];
+    clickDelayMin: number;
+    clickDelayMax: number;
+    typingDelayMs: number;
+  }>;
+  syncStart: (opts: {
+    masterId: string;
+    followerIds: string[];
+    clickDelayMin?: number;
+    clickDelayMax?: number;
+    typingDelayMs?: number;
+    autoArrange?: boolean;
+  }) => Promise<unknown>;
+  syncStop: () => Promise<unknown>;
+  syncPause: (paused: boolean) => Promise<unknown>;
+  syncInputText: (opts: {
+    mode: 'unified' | 'diff';
+    text?: string;
+    lines?: string[];
+    clearBefore?: boolean;
+  }) => Promise<{ count: number }>;
+  syncTabsAction: (opts: {
+    action: 'sync_from_master' | 'open_urls' | 'close_others' | 'close_blank' | 'activate_all';
+    urls?: string[];
+    openFirstInCurrent?: boolean;
+  }) => Promise<unknown>;
+  runRpaTask: (task: RpaTask) => Promise<{ taskId: string; total: number }>;
+  stopRpaTask: (taskId: string) => Promise<{ stopped: boolean }>;
+  cloudSyncPush: (profileId: string) => Promise<{ profileId: string; sizeBytes: number; updatedTime: string }>;
+  cloudSyncPull: (profileId: string) => Promise<{ restored: number; updatedTime?: string }>;
+  checkAgent: (payload: {
+    proxyType: string;
+    host: string;
+    port: number;
+    proxyUserName?: string;
+    proxyPassword?: string;
+  }) => Promise<IpGeoResult>;
+  checkProxyById: (id: string) => Promise<ProxyItem>;
+  detectExternalBrowsers: () => Promise<ExternalBrowserDetection>;
+  fetchExternalLocalApi: (opts: {
+    provider: string;
+    baseUrl: string;
+    apiKey?: string;
+    method?: string;
+    maxCount?: number;
+  }) => Promise<NormalizedExternalProfile[]>;
+  deepCaptureExternalProfiles: (opts: {
+    provider: string;
+    baseUrl: string;
+    apiKey?: string;
+    items: NormalizedExternalProfile[];
+  }) => Promise<NormalizedExternalProfile[]>;
+  saveLocalProfileCookie: (id: string, cookieStr: string) => Promise<boolean>;
+  getLocalProfileCookie: (id: string) => Promise<string>;
+  backupLocalProfileCookie: (id: string, cookieStr: string) => Promise<{ id: string; createdTime: string }>;
+  restoreLocalProfileCookie: (id: string) => Promise<{ cookiesJson: string; createdTime: string }>;
+  getLocalApiStatus?: () => Promise<{ port: number; listening: boolean; error: string }>;
+  getAppMeta?: () => Promise<AppMeta>;
+  openExternal?: (url: string) => Promise<boolean>;
+}
+
 declare global {
   interface Window {
-    bitElectron?: {
-      getBackendUrl: () => Promise<string>;
-      getBackendPort: () => Promise<number>;
-      setBackendUrl: (url: string) => Promise<string>;
-      setAuthToken: (token: string) => Promise<boolean>;
-      minimize: () => void;
-      toggleMaximize: () => void;
-      close: () => void;
-      selectDirectory: (defaultPath?: string) => Promise<string | null>;
-      selectFile: (defaultPath?: string) => Promise<string | null>;
-      openBrowser: (id: string, args?: string[]) => Promise<{ id: string; seq: number; pid: number; ws: string; http: string }>;
-      batchOpenBrowsers: (ids: string[]) => Promise<unknown>;
-      stopOpeningBrowser: (id: string) => Promise<unknown>;
-      closeBrowser: (id: string) => Promise<unknown>;
-      closeAllBrowsers: () => Promise<unknown>;
-      bringToFront: (id: string) => Promise<boolean>;
-      clearCache: (ids: string[], exceptExtensions?: boolean) => Promise<string[]>;
-      clearCookies: (ids: string[]) => Promise<string[]>;
-      arrangeFlexable: (seqlist?: number[], orderBy?: string) => Promise<{ arranged: number }>;
-      arrangeCustom: (payload: Record<string, unknown>) => Promise<{ arranged: number }>;
-      kernelStatus: () => Promise<KernelStatus>;
-      setKernelPath: (path: string) => Promise<KernelStatus>;
-      downloadKernel: (version?: string) => Promise<{ started: boolean; major?: string }>;
-      deleteKernel: (version: string) => Promise<KernelStatus>;
-      inspectExtensionDir: (dirPath: string) => Promise<{
-        name: string;
-        version: string;
-        description: string;
-        iconData: string;
-        sourceType: string;
-        localPath: string;
-        chromeExtId: string;
-        packageBase64: string;
-      }>;
-      fetchStoreExtension: (url: string) => Promise<{
-        name: string;
-        version: string;
-        description: string;
-        iconData: string;
-        sourceType: string;
-        storeUrl: string;
-        chromeExtId: string;
-        localPath: string;
-        packageBase64: string;
-      }>;
-      applyAppSettings: (cfg: { openAtLogin?: boolean; closeAction?: string }) => Promise<boolean>;
-      clearAllLocalCache: () => Promise<{ cleared: number }>;
-      autoCleanOldCache: (days: number) => Promise<{ cleared: number }>;
-      syncOpenedWindows: () => Promise<{ id: string; seq: number; pid: number; http: string; ws: string }[]>;
-      syncStatus: () => Promise<{
-        active: boolean;
-        paused: boolean;
-        masterId: string;
-        followerIds: string[];
-        clickDelayMin: number;
-        clickDelayMax: number;
-        typingDelayMs: number;
-      }>;
-      syncStart: (opts: {
-        masterId: string;
-        followerIds: string[];
-        clickDelayMin?: number;
-        clickDelayMax?: number;
-        typingDelayMs?: number;
-        autoArrange?: boolean;
-      }) => Promise<unknown>;
-      syncStop: () => Promise<unknown>;
-      syncPause: (paused: boolean) => Promise<unknown>;
-      syncInputText: (opts: {
-        mode: 'unified' | 'diff';
-        text?: string;
-        lines?: string[];
-        clearBefore?: boolean;
-      }) => Promise<{ count: number }>;
-      syncTabsAction: (opts: {
-        action: 'sync_from_master' | 'open_urls' | 'close_others' | 'close_blank' | 'activate_all';
-        urls?: string[];
-        openFirstInCurrent?: boolean;
-      }) => Promise<unknown>;
-      runRpaTask: (task: RpaTask) => Promise<{ taskId: string; total: number }>;
-      stopRpaTask: (taskId: string) => Promise<{ stopped: boolean }>;
-      cloudSyncPush: (profileId: string) => Promise<{ profileId: string; sizeBytes: number; updatedTime: string }>;
-      cloudSyncPull: (profileId: string) => Promise<{ restored: number; updatedTime?: string }>;
-      checkAgent: (payload: {
-        proxyType: string;
-        host: string;
-        port: number;
-        proxyUserName?: string;
-        proxyPassword?: string;
-      }) => Promise<IpGeoResult>;
-      checkProxyById: (id: string) => Promise<ProxyItem>;
-      detectExternalBrowsers: () => Promise<ExternalBrowserDetection>;
-      fetchExternalLocalApi: (opts: {
-        provider: string;
-        baseUrl: string;
-        apiKey?: string;
-        method?: string;
-        maxCount?: number;
-      }) => Promise<NormalizedExternalProfile[]>;
-      deepCaptureExternalProfiles: (opts: {
-        provider: string;
-        baseUrl: string;
-        apiKey?: string;
-        items: NormalizedExternalProfile[];
-      }) => Promise<NormalizedExternalProfile[]>;
-      saveLocalProfileCookie: (id: string, cookieStr: string) => Promise<boolean>;
-      getLocalProfileCookie: (id: string) => Promise<string>;
-      backupLocalProfileCookie: (id: string, cookieStr: string) => Promise<{ id: string; createdTime: string }>;
-      restoreLocalProfileCookie: (id: string) => Promise<{ cookiesJson: string; createdTime: string }>;
-      getLocalApiStatus?: () => Promise<{ port: number; listening: boolean; error: string }>;
-      getAppMeta?: () => Promise<AppMeta>;
-      openExternal?: (url: string) => Promise<boolean>;
-    };
+    bitElectron?: DesktopBridge;
   }
 }

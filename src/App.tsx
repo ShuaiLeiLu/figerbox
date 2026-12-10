@@ -1,10 +1,13 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { desktopHost, type BatchOpeningResult } from './desktopHost';
+import { forgetAccount, rememberAccount, savedAccounts } from './savedAccounts';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2 } from 'lucide-react';
 import {
   api,
   getAuthToken,
   getBackendUrl,
   initBackendUrl,
+  isRememberedLogin,
   setAuthToken,
   setOnUnauthorized,
 } from './api';
@@ -14,18 +17,37 @@ import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
 import { KernelModal } from './components/KernelModal';
 import { FeedbackModal } from './components/FeedbackModal';
-import { DashboardPage } from './pages/DashboardPage';
-import { BrowserWindowsPage } from './pages/BrowserWindowsPage';
-import { SynchronizerPage } from './pages/SynchronizerPage';
-import { RpaPage } from './pages/RpaPage';
-import { GroupsPage } from './pages/GroupsPage';
-import { ProxiesPage } from './pages/ProxiesPage';
-import { ExtensionsPage } from './pages/ExtensionsPage';
-import { EmployeesPage } from './pages/EmployeesPage';
-import { RecyclePage } from './pages/RecyclePage';
-import { LogsPage } from './pages/LogsPage';
-import { SettingsPage } from './pages/SettingsPage';
 import { LoginPage } from './pages/LoginPage';
+
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then(m => ({ default: m.DashboardPage })));
+const BrowserWindowsPage = lazy(() => import('./pages/BrowserWindowsPage').then(m => ({ default: m.BrowserWindowsPage })));
+const SynchronizerPage = lazy(() => import('./pages/SynchronizerPage').then(m => ({ default: m.SynchronizerPage })));
+const RpaPage = lazy(() => import('./pages/RpaPage').then(m => ({ default: m.RpaPage })));
+const GroupsPage = lazy(() => import('./pages/GroupsPage').then(m => ({ default: m.GroupsPage })));
+const ProxiesPage = lazy(() => import('./pages/ProxiesPage').then(m => ({ default: m.ProxiesPage })));
+const ExtensionsPage = lazy(() => import('./pages/ExtensionsPage').then(m => ({ default: m.ExtensionsPage })));
+const EmployeesPage = lazy(() => import('./pages/EmployeesPage').then(m => ({ default: m.EmployeesPage })));
+const RecyclePage = lazy(() => import('./pages/RecyclePage').then(m => ({ default: m.RecyclePage })));
+const LogsPage = lazy(() => import('./pages/LogsPage').then(m => ({ default: m.LogsPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
+
+class PageBoundary extends React.Component<React.PropsWithChildren, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() { return { failed: true }; }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <div role="alert" className="flex items-center gap-3 p-6 text-caption">
+          <span>页面加载失败，请重新加载后重试。</span>
+          <button type="button" className="btn btn-pearl" onClick={() => window.location.reload()}>重新加载</button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 interface ToastItem {
   id: number;
@@ -35,7 +57,10 @@ interface ToastItem {
 
 export const App: React.FC = () => {
   const [booting, setBooting] = useState(true);
+  const [bootError, setBootError] = useState('');
+  const [bootAttempt, setBootAttempt] = useState(0);
   const [user, setUser] = useState<UserAccount | null>(null);
+  const leavingAccount = useRef(false);
   const [activeTab, setActiveTab] = useState<NavTab>('browsers');
   const [jumpGroupId, setJumpGroupId] = useState('');
   const [jumpOwnerId, setJumpOwnerId] = useState('');
@@ -78,31 +103,58 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    let active = true;
     setOnUnauthorized(() => {
       setUser(null);
       notify('登录已失效，请重新登录', 'info');
     });
+    setBooting(true);
+    setBootError('');
     initBackendUrl().then(async () => {
-      window.bitElectron?.getAppMeta?.().then(setAppMeta).catch(() => {});
+      if (!active) return;
+      desktopHost?.getAppMeta?.().then(meta => { if (active) setAppMeta(meta); }).catch(() => {});
       if (getAuthToken()) {
-        try {
-          const me = await api.me();
-          setUser(me);
-        } catch {
-          await setAuthToken('');
-          setUser(null);
+        const me = await api.me();
+        if (!active) return;
+        if (isRememberedLogin()) {
+          const server = getBackendUrl();
+          try {
+            if (!(await savedAccounts(server)).some(account => account.id === me.id && !account.requiresLogin)) {
+              await rememberAccount(server, me, getAuthToken());
+            }
+          } catch {
+            notify('本机未能保存账号，下次切换时需要重新登录', 'error');
+          }
         }
+        if (active) setUser(me);
       }
-      setBooting(false);
+    }).catch((err: Error) => {
+      if (active && getAuthToken()) setBootError(err.message || '服务端暂时不可用');
+    }).finally(() => {
+      if (active) setBooting(false);
     });
-    return () => setOnUnauthorized(null);
-  }, [notify]);
+    return () => { active = false; setOnUnauthorized(null); };
+  }, [notify, bootAttempt]);
 
   useEffect(() => {
     if (!user) return;
     let es: EventSource | null = null;
     loadMeta();
 
+    const onNativeOpenError = (event: Event) => notify((event as CustomEvent<string>).detail, 'error');
+    const onBatchResult = (event: Event) => {
+      const { opened, failures, cancelled } = (event as CustomEvent<BatchOpeningResult>).detail;
+      const parts = [`已打开 ${opened} 个窗口`];
+      if (cancelled) parts.push(`已取消 ${cancelled} 个`);
+      if (failures.length) {
+        parts.push(`失败 ${failures.length} 个。窗口 ${failures[0].id}：${failures[0].message}`);
+      }
+      notify(parts.join('，'), failures.length ? 'error' : cancelled ? 'info' : 'success');
+      setRefreshToken(n => n + 1);
+      loadMeta();
+    };
+    window.addEventListener('native-opening-error', onNativeOpenError);
+    window.addEventListener('native-batch-opening-result', onBatchResult);
     const token = getAuthToken();
     es = new EventSource(`${getBackendUrl()}/sse?token=${encodeURIComponent(token)}`);
     es.addEventListener('open', () => setRefreshToken((n) => n + 1));
@@ -149,6 +201,8 @@ export const App: React.FC = () => {
     });
 
     return () => {
+      window.removeEventListener('native-opening-error', onNativeOpenError);
+      window.removeEventListener('native-batch-opening-result', onBatchResult);
       es && es.close();
     };
   }, [user, loadMeta, notify]);
@@ -167,11 +221,25 @@ export const App: React.FC = () => {
     notify('数据已刷新', 'info');
   };
 
-  const handleLogout = async () => {
-    await api.logout().catch(() => { });
-    await setAuthToken('');
-    setUser(null);
-    setActiveTab('browsers');
+  const leaveAccount = async (logout: boolean) => {
+    if (!user || leavingAccount.current) return;
+    leavingAccount.current = true;
+    try {
+      if (logout) {
+        const [local, remote] = await Promise.allSettled([
+          forgetAccount(getBackendUrl(), user.id),
+          api.logout(),
+        ]);
+        if (local.status === 'rejected' && remote.status === 'rejected') {
+          throw new Error('退出登录失败，请重试');
+        }
+      }
+      await setAuthToken('', { switchingAccount: !logout });
+      window.location.reload();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '未能切换登录会话', 'error');
+      leavingAccount.current = false;
+    }
   };
 
   if (booting) {
@@ -182,16 +250,24 @@ export const App: React.FC = () => {
     );
   }
 
-  if (!user) {
+  if (bootError) {
     return (
-      <LoginPage
-        onSuccess={(u) => {
-          setUser(u);
-          setActiveTab('browsers');
-          notify(`欢迎回来，${u.name || u.username}`, 'success');
-        }}
-      />
+      <div className="w-full h-full flex flex-col items-center justify-center gap-4 bg-parchment text-ink">
+        <h1 className="text-lead font-semibold">暂时无法验证登录会话</h1>
+        <p role="alert" className="text-caption">{bootError}</p>
+        <div className="flex gap-2">
+          <button className="btn btn-primary" onClick={() => setBootAttempt(n => n + 1)}>重新连接</button>
+          <button className="btn btn-pearl" onClick={async () => {
+            await setAuthToken('');
+            setUser(null);
+            setBootError('');
+          }}>返回登录</button>
+        </div>
+      </div>
     );
+  }
+  if (!user) {
+    return <LoginPage onSuccess={() => window.location.reload()} />;
   }
 
   return (
@@ -203,7 +279,8 @@ export const App: React.FC = () => {
         onRefreshAll={handleRefreshAll}
         onOpenKernelModal={() => setKernelModalOpen(true)}
         onOpenFeedback={() => setFeedbackModalOpen(true)}
-        onLogout={handleLogout}
+        onSwitchAccount={() => leaveAccount(false)}
+        onLogout={() => leaveAccount(true)}
         onNotify={notify}
       />
 
@@ -211,87 +288,91 @@ export const App: React.FC = () => {
         <Sidebar activeTab={activeTab} onSelectTab={setActiveTab} user={user} />
 
         <main className="flex-1 min-w-0 overflow-hidden">
-          {activeTab === 'dashboard' && (
-            <DashboardPage
-              currentUser={user}
-              onNavigate={setActiveTab}
-              refreshToken={refreshToken}
-              onNotify={notify}
-            />
-          )}
-          {activeTab === 'browsers' && (
-            <BrowserWindowsPage
-              currentUser={user}
-              teamUsers={teamUsers}
-              groups={groups}
-              proxies={proxies}
-              initialGroupFilter={jumpGroupId}
-              initialOwnerFilter={jumpOwnerId}
-              refreshToken={refreshToken}
-              openingMessages={openingMessages}
-              onOpenRecycle={() => setActiveTab('recycle')}
-              onStatsChange={loadMeta}
-              onNotify={notify}
-            />
-          )}
-          {activeTab === 'synchronizer' && <SynchronizerPage onNotify={notify} />}
-          {activeTab === 'rpa' && <RpaPage onNotify={notify} />}
-          {activeTab === 'groups' && (
-            <GroupsPage
-              refreshToken={refreshToken}
-              onJumpToGroup={(gid) => {
-                setJumpGroupId(gid);
-                setActiveTab('browsers');
-              }}
-              onChanged={() => {
-                loadMeta();
-                setRefreshToken((n) => n + 1);
-              }}
-              onNotify={notify}
-            />
-          )}
-          {activeTab === 'proxies' && (
-            <ProxiesPage
-              refreshToken={refreshToken}
-              onChanged={() => {
-                loadMeta();
-                setRefreshToken((n) => n + 1);
-              }}
-              onNotify={notify}
-            />
-          )}
-          {activeTab === 'extensions' && (
-            <ExtensionsPage currentUser={user} groups={groups} onNotify={notify} />
-          )}
-          {activeTab === 'employees' && (
-            <EmployeesPage
-              currentUser={user}
-              groups={groups}
-              onJumpToEmployee={(oid) => {
-                setJumpOwnerId(oid);
-                setActiveTab('browsers');
-              }}
-              onNotify={notify}
-            />
-          )}
-          {activeTab === 'recycle' && (
-            <RecyclePage
-              currentUser={user}
-              groups={groups}
-              onJumpToGroups={() => setActiveTab('groups')}
-              onStatsChange={() => {
-                loadMeta();
-                setRefreshToken((n) => n + 1);
-              }}
-              onNotify={notify}
-            />
-          )}
-          {activeTab === 'logs' && (
-            <LogsPage currentUser={user} teamUsers={teamUsers} onNotify={notify} />
-          )}
-          {activeTab === 'settings' && (
-            <SettingsPage currentUser={user} onNotify={notify} />
-          )}
+          <PageBoundary key={activeTab}>
+            <Suspense fallback={<p role="status" className="p-6 text-caption text-ink-60">正在加载页面…</p>}>
+              {activeTab === 'dashboard' && (
+                <DashboardPage
+                  currentUser={user}
+                  onNavigate={setActiveTab}
+                  refreshToken={refreshToken}
+                  onNotify={notify}
+                />
+              )}
+              {activeTab === 'browsers' && (
+                <BrowserWindowsPage
+                  currentUser={user}
+                  teamUsers={teamUsers}
+                  groups={groups}
+                  proxies={proxies}
+                  initialGroupFilter={jumpGroupId}
+                  initialOwnerFilter={jumpOwnerId}
+                  refreshToken={refreshToken}
+                  openingMessages={openingMessages}
+                  onOpenRecycle={() => setActiveTab('recycle')}
+                  onStatsChange={loadMeta}
+                  onNotify={notify}
+                />
+              )}
+              {activeTab === 'synchronizer' && <SynchronizerPage onNotify={notify} />}
+              {activeTab === 'rpa' && <RpaPage onNotify={notify} />}
+              {activeTab === 'groups' && (
+                <GroupsPage
+                  refreshToken={refreshToken}
+                  onJumpToGroup={(gid) => {
+                    setJumpGroupId(gid);
+                    setActiveTab('browsers');
+                  }}
+                  onChanged={() => {
+                    loadMeta();
+                    setRefreshToken((n) => n + 1);
+                  }}
+                  onNotify={notify}
+                />
+              )}
+              {activeTab === 'proxies' && (
+                <ProxiesPage
+                  refreshToken={refreshToken}
+                  onChanged={() => {
+                    loadMeta();
+                    setRefreshToken((n) => n + 1);
+                  }}
+                  onNotify={notify}
+                />
+              )}
+              {activeTab === 'extensions' && (
+                <ExtensionsPage currentUser={user} groups={groups} onNotify={notify} />
+              )}
+              {activeTab === 'employees' && (
+                <EmployeesPage
+                  currentUser={user}
+                  groups={groups}
+                  onJumpToEmployee={(oid) => {
+                    setJumpOwnerId(oid);
+                    setActiveTab('browsers');
+                  }}
+                  onNotify={notify}
+                />
+              )}
+              {activeTab === 'recycle' && (
+                <RecyclePage
+                  currentUser={user}
+                  groups={groups}
+                  onJumpToGroups={() => setActiveTab('groups')}
+                  onStatsChange={() => {
+                    loadMeta();
+                    setRefreshToken((n) => n + 1);
+                  }}
+                  onNotify={notify}
+                />
+              )}
+              {activeTab === 'logs' && (
+                <LogsPage currentUser={user} teamUsers={teamUsers} onNotify={notify} />
+              )}
+              {activeTab === 'settings' && (
+                <SettingsPage currentUser={user} onNotify={notify} />
+              )}
+            </Suspense>
+          </PageBoundary>
         </main>
       </div>
 

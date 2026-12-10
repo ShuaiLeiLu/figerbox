@@ -197,7 +197,7 @@ impl PgConnection {
         Ok(Self { requests })
     }
 
-    fn run<T: Send + 'static>(
+    pub(super) fn run<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&mut Client) -> Result<T> + Send + 'static,
     ) -> Result<T> {
@@ -248,7 +248,7 @@ impl PgConnection {
 
 // Existing query builders append conditions and values in the same order.
 // Number parameter markers after assembling the statement and preserve quoted text.
-fn numbered_parameters(sql: &str) -> String {
+pub(super) fn numbered_parameters(sql: &str) -> String {
     let mut statement = String::with_capacity(sql.len());
     let mut quote = None;
     let mut position = 0;

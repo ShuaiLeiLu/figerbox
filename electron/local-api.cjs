@@ -249,13 +249,46 @@ class DesktopLocalApiServer {
     const incomingAuth = req.headers['authorization'] ? String(req.headers['authorization']) : '';
     const incomingApiKey = req.headers['x-api-key'] ? String(req.headers['x-api-key']) : '';
     const desktopToken = this.hostBrowser.authToken ? `Bearer ${this.hostBrowser.authToken}` : '';
-    const effectiveAuth = incomingAuth || desktopToken;
+    const effectiveAuth = incomingAuth || (incomingApiKey ? '' : desktopToken);
+    if (incomingAuth && incomingApiKey) {
+      return sendJson(res, 400, { success: false, msg: '请只提供一种 Local API 调用凭证' });
+    }
+    if (!incomingAuth && !incomingApiKey) {
+      const host = req.headers.host?.toLowerCase();
+      const localHosts = [`localhost:${this.port}`, `127.0.0.1:${this.port}`];
+      if (!localHosts.includes(host) || (req.headers.origin && req.headers.origin !== `http://${host}`)
+        || req.headers['sec-fetch-site'] === 'cross-site') {
+        return sendJson(res, 403, { success: false, msg: '只有本机同源请求可复用桌面会话' });
+      }
+    }
 
     if (!effectiveAuth && !incomingApiKey) {
       return sendJson(res, 401, {
         success: false,
         msg: '智纹浏览器桌面端尚未登录，请先在桌面端登录账号后再调用本机接口',
       });
+    }
+
+    // A supplied credential must not inherit the authority of the signed-in
+    // desktop. Verify its account before any local process or file operation.
+    if (incomingAuth || incomingApiKey) {
+      if (this._isLoopbackBackend()) {
+        return sendJson(res, 502, { success: false, msg: 'Local API 端口与后端地址冲突' });
+      }
+      const caller = await this._proxyToBackend(
+        { method: 'GET', headers: req.headers }, '/auth/me', '', null, incomingAuth
+      );
+      const identity = parseJsonSafe(caller.body);
+      if (caller.statusCode !== 200 || !identity.success || !identity.data?.id) {
+        return sendJson(res, caller.statusCode >= 500 ? 502 : 401, { success: false, msg: 'Local API 调用凭证无效' });
+      }
+      if (!desktopToken) {
+        return sendJson(res, 401, { success: false, msg: '请先登录桌面客户端' });
+      }
+      const current = incomingAuth === desktopToken ? identity.data : await this.hostBrowser._api('/auth/me', 'GET');
+      if (current?.id !== identity.data.id || this.hostBrowser.authToken !== desktopToken.slice(7)) {
+        return sendJson(res, 403, { success: false, msg: '此凭证与当前桌面账号不匹配' });
+      }
     }
 
     // ---- Host-side BitBrowser-compatible desktop window endpoints ----
@@ -278,13 +311,23 @@ class DesktopLocalApiServer {
     }
 
     if ((pathname === '/browser/close/all' || pathname === '/browser/close/byseqs') && req.method === 'POST') {
-      if (pathname === '/browser/close/byseqs' && Array.isArray(body.seqs)) {
+      if (pathname === '/browser/close/byseqs') {
+        if (!Array.isArray(body.seqs) || body.seqs.some(seq =>
+          !(typeof seq === 'number' || (typeof seq === 'string' && /^[+-]?\d+$/.test(seq.trim()))) ||
+          !Number.isSafeInteger(Number(seq)))) {
+          return sendJson(res, 400, { success: false, msg: '请提供有效的窗口序号数组 seqs' });
+        }
         const seqSet = new Set(body.seqs.map(Number));
         const targets = Array.from(this.hostBrowser.running.values())
           .filter((r) => seqSet.has(Number(r.seq)))
           .map((r) => r.id);
-        await Promise.allSettled(targets.map((id) => this.hostBrowser.closeBrowser(id)));
-        return sendJson(res, 200, { success: true, data: { closed: targets.length } });
+        const reports = await Promise.allSettled(targets.map((id) => this.hostBrowser.closeBrowser(id)));
+        const failed = reports.filter(report => report.status === 'rejected');
+        const closed = reports.length - failed.length;
+        if (failed.length) {
+          return sendJson(res, 409, { success: false, data: { closed }, msg: `已确认关闭 ${closed} 个窗口，${failed.length} 个未确认。${String(failed[0].reason?.message || failed[0].reason)}` });
+        }
+        return sendJson(res, 200, { success: true, data: { closed } });
       }
       const data = await this.hostBrowser.closeAllBrowsers();
       return sendJson(res, 200, { success: true, data });

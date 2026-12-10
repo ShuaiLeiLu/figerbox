@@ -1,10 +1,11 @@
+import { desktopHost, isMyGoDesktop } from '../../desktopHost';
 import React, { useEffect, useRef, useState } from 'react';
-import { AppWindow, Cookie, Fingerprint, MapPin, Shuffle, Star } from 'lucide-react';
+import { AppWindow, Cookie, Fingerprint, MapPin, Monitor, Shuffle, Star } from 'lucide-react';
 import { api } from '../../api';
 import { Modal } from '../ui';
 import type { BrowserFingerPrint, BrowserProfile, Group, IpGeoResult, ProxyItem } from '../../types';
 
-import { DEFAULT_FP } from './profile/constants';
+import { DEFAULT_FP, ORDINARY_WINDOW_FP } from './profile/constants';
 import { parseProxyQuickString } from './profile/parseProxy';
 import { BaseSection } from './profile/BaseSection';
 import { CookieSection } from './profile/CookieSection';
@@ -35,6 +36,42 @@ const NAV_RAIL: {
     { key: 'preference', title: '常用设置', icon: Star },
     { key: 'fingerprint', title: '指纹设置', icon: Fingerprint },
   ];
+const VISIBLE_NAV = isMyGoDesktop
+  ? NAV_RAIL.filter(({ key }) => key !== 'cookie').map((item) => (
+      item.key === 'fingerprint' ? { ...item, title: '内核与窗口', icon: Monitor } : item
+    ))
+  : NAV_RAIL;
+
+const NEW_PROFILE: Partial<BrowserProfile> = {
+  id: '',
+  name: '',
+  tags: '',
+  groupId: '',
+  remark: '',
+  platform: '',
+  username: '',
+  password: '',
+  faSecretKey: '',
+  allowMultiOpen: true,
+  ...(!isMyGoDesktop ? { cookie: '' } : {}),
+  url: '',
+  proxyMethod: 2,
+  proxyId: '',
+  proxyType: 'noproxy',
+  host: '',
+  port: 0,
+  proxyUserName: '',
+  proxyPassword: '',
+  enableSocks5Udp: false,
+  stopWhileNetError: false,
+  stopWhileIpChange: false,
+  stopWhileCountryChange: false,
+  clearCacheFilesBeforeLaunch: false,
+};
+
+function splitStartupUrls(value: string) {
+  return value.split(/[\n,]/).map(part => part.trim()).filter(Boolean);
+}
 
 export const ProfileModal: React.FC<ProfileModalProps> = ({
   open,
@@ -53,6 +90,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [urlDraft, setUrlDraft] = useState('');
   const [extraUrls, setExtraUrls] = useState<string[]>([]);
   const [checkDupByUser, setCheckDupByUser] = useState(false);
+  const cookieEdited = useRef(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const secRefs = useRef<Record<SectionKey, HTMLDivElement | null>>({
@@ -64,45 +102,20 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   });
 
   const [form, setForm] = useState<Partial<BrowserProfile>>({
-    id: '',
-    name: '',
-    tags: '',
-    groupId: '',
-    remark: '',
-    platform: '',
-    username: '',
-    password: '',
-    faSecretKey: '',
-    allowMultiOpen: true,
-    cookie: '',
-    url: '',
-    proxyMethod: 2,
-    proxyId: '',
-    proxyType: 'noproxy',
-    host: '',
-    port: 0,
-    proxyUserName: '',
-    proxyPassword: '',
-    enableSocks5Udp: false,
-    stopWhileNetError: false,
-    stopWhileIpChange: false,
-    stopWhileCountryChange: false,
-    clearCacheFilesBeforeLaunch: false,
-    browserFingerPrint: { ...DEFAULT_FP },
+    ...NEW_PROFILE,
+    browserFingerPrint: { ...(isMyGoDesktop ? ORDINARY_WINDOW_FP : DEFAULT_FP) },
   });
 
   useEffect(() => {
     if (!open) return;
+    let active = true;
+    cookieEdited.current = false;
     setActiveSec('base');
     setCheckRes(null);
     setCheckErr('');
     setUrlDraft('');
     if (editing) {
-      const urls = (editing.url || '')
-        .split(/[\n,]/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      setExtraUrls(urls);
+      setExtraUrls(splitStartupUrls(editing.url || ''));
       setForm({
         ...editing,
         tags: editing.tags || '',
@@ -110,61 +123,47 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         password: editing.password || '',
         faSecretKey: editing.faSecretKey || '',
         allowMultiOpen: editing.allowMultiOpen ?? true,
-        cookie: editing.cookie || '',
+        cookie: isMyGoDesktop ? undefined : editing.cookie || '',
         browserFingerPrint: { ...DEFAULT_FP, ...editing.browserFingerPrint },
       });
       // Load local-only Cookie from this device (never stored on remote server)
-      if (editing.id && window.bitElectron?.getLocalProfileCookie) {
-        window.bitElectron
+      if (!isMyGoDesktop && editing.id && desktopHost?.getLocalProfileCookie) {
+        desktopHost
           .getLocalProfileCookie(editing.id)
           .then((localCk) => {
-            if (localCk) setForm((prev) => ({ ...prev, cookie: localCk }));
+            if (active && !cookieEdited.current && localCk) setForm((prev) => ({ ...prev, cookie: localCk }));
           })
           .catch(() => {});
       }
+    } else if (isMyGoDesktop) {
+      setExtraUrls([]);
+      setForm({
+        ...NEW_PROFILE,
+        groupId: groups[0]?.id || '',
+        browserFingerPrint: { ...ORDINARY_WINDOW_FP },
+      });
     } else {
       setExtraUrls([]);
       api
         .randomFingerprint('Windows')
         .then((fp) => {
+          if (!active) return;
           setForm({
-            id: '',
-            name: '',
-            tags: '',
+            ...NEW_PROFILE,
             groupId: groups[0]?.id || '',
-            remark: '',
-            platform: '',
-            username: '',
-            password: '',
-            faSecretKey: '',
-            allowMultiOpen: true,
-            cookie: '',
-            url: '',
-            proxyMethod: 2,
-            proxyId: '',
-            proxyType: 'noproxy',
-            host: '',
-            port: 0,
-            proxyUserName: '',
-            proxyPassword: '',
-            enableSocks5Udp: false,
-            stopWhileNetError: false,
-            stopWhileIpChange: false,
-            stopWhileCountryChange: false,
-            clearCacheFilesBeforeLaunch: false,
             browserFingerPrint: fp,
           });
         })
         .catch(() => {
-          setForm((prev) => ({
-            ...prev,
-            id: '',
-            name: '',
+          if (!active) return;
+          setForm({
+            ...NEW_PROFILE,
             groupId: groups[0]?.id || '',
             browserFingerPrint: { ...DEFAULT_FP, seed: Math.floor(100_000_000 + Math.random() * 899_999_999) },
-          }));
+          });
         });
     }
+    return () => { active = false; };
   }, [open, editing]);
 
   if (!open) return null;
@@ -189,18 +188,18 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     const container = scrollRef.current;
     if (!container) return;
     const top = container.scrollTop + 40;
-    const order: SectionKey[] = ['base', 'cookie', 'proxy', 'preference', 'fingerprint'];
     let current: SectionKey = 'base';
-    for (const k of order) {
-      const el = secRefs.current[k];
+    for (const { key } of VISIBLE_NAV) {
+      const el = secRefs.current[key];
       if (el && el.offsetTop - container.offsetTop <= top) {
-        current = k;
+        current = key;
       }
     }
     setActiveSec(current);
   };
 
   const handleRandomFp = async (osName?: string) => {
+    if (isMyGoDesktop) return;
     try {
       const newFp = await api.randomFingerprint(osName || fp.osName);
       // Preserve the user's selected real kernel version when randomizing OS/UA/hardware,
@@ -224,10 +223,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   };
 
   const handleAddDraftUrls = () => {
-    const lines = urlDraft
-      .split(/[\n,]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const lines = splitStartupUrls(urlDraft);
     if (!lines.length) return;
     setExtraUrls((prev) => [...prev, ...lines.filter((u) => !prev.includes(u))]);
     setUrlDraft('');
@@ -298,17 +294,26 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         }
       }
       // Combine chip URLs + any pending textarea lines
-      const draftLines = urlDraft
-        .split(/[\n,]/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const draftLines = splitStartupUrls(urlDraft);
       const mergedUrls = [...extraUrls, ...draftLines.filter((u) => !extraUrls.includes(u))];
+      let url = mergedUrls.join('\n');
+      if (isMyGoDesktop && editing) {
+        const original = editing.url || '';
+        const originalUrls = splitStartupUrls(original);
+        if (mergedUrls.length === originalUrls.length && mergedUrls.every((part, index) => part === originalUrls[index])) {
+          // The chip list is a view of the stored value, not a format migration.
+          url = original;
+        }
+      }
       const payload: Partial<BrowserProfile> = {
         ...form,
-        url: mergedUrls.join('\n'),
+        url,
       };
-      await api.saveBrowser(payload);
-      onNotify(editing ? '窗口配置已更新' : '窗口创建成功', 'success');
+      // Editing ordinary metadata must never replace this device's saved
+      // Cookie, including when the current shell cannot read local storage.
+      if (isMyGoDesktop || !cookieEdited.current) delete payload.cookie;
+      const saved = await api.saveBrowser(payload);
+      onNotify(saved.localSaveWarning || (editing ? '窗口配置已更新' : '窗口创建成功'), saved.localSaveWarning ? 'error' : 'success');
       onSaved();
       onClose();
     } catch (err: unknown) {
@@ -330,14 +335,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       onSubmit={handleSubmit}
       bodyClassName="!p-0 flex !overflow-hidden"
       footer={<>
-        <button
+        {!isMyGoDesktop && <button
           type="button"
           onClick={() => handleRandomFp(fp.osName)}
           className="btn btn-pearl rounded-full mr-auto"
         >
           <Shuffle className="w-3.5 h-3.5 text-primary" />
           <span>随机生成指纹</span>
-        </button>
+        </button>}
         <button
           type="button"
           onClick={onClose}
@@ -356,7 +361,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     >
       {/* Left Vertical Icon Rail */}
       <div className="w-[144px] shrink-0 p-3 space-y-1 bg-parchment/85 border-r border-black/[0.06] select-none">
-        {NAV_RAIL.map((item) => {
+        {VISIBLE_NAV.map((item) => {
           const Icon = item.icon;
           const isActive = activeSec === item.key;
           return (
@@ -385,6 +390,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       >
         <div ref={(el) => (secRefs.current.base = el)} className="scroll-mt-4">
           <BaseSection
+            ordinary={isMyGoDesktop}
             form={form}
             setForm={setForm}
             nameLen={nameLen}
@@ -400,14 +406,17 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           />
         </div>
 
-        <div ref={(el) => (secRefs.current.cookie = el)} className="scroll-mt-4">
+        {!isMyGoDesktop && <div ref={(el) => (secRefs.current.cookie = el)} className="scroll-mt-4">
           <CookieSection
-            setForm={setForm}
+            setForm={(update) => {
+              cookieEdited.current = true;
+              setForm(update);
+            }}
             onNotify={onNotify}
             editing={editing}
             form={form}
           />
-        </div>
+        </div>}
 
         <div ref={(el) => (secRefs.current.proxy = el)} className="scroll-mt-4">
           <ProxySection
@@ -424,6 +433,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
         <div ref={(el) => (secRefs.current.preference = el)} className="scroll-mt-4">
           <PreferenceSection
+            ordinary={isMyGoDesktop}
             form={form}
             setForm={setForm}
             fp={fp}
@@ -433,6 +443,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
         <div ref={(el) => (secRefs.current.fingerprint = el)} className="scroll-mt-4">
           <FingerprintSection
+            ordinary={isMyGoDesktop}
             fp={fp}
             handleRandomFp={handleRandomFp}
             updateFp={updateFp}

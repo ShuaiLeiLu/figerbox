@@ -21,6 +21,7 @@ const tls = require('tls');
 const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
+const { pipeline } = require('stream/promises');
 const { pathToFileURL } = require('url');
 const { spawn } = require('child_process');
 let screen = null;
@@ -35,86 +36,7 @@ try {
 const { writeWorkbenchPage } = require('./workbench-page.cjs');
 
 // Official Windows x64 C++ fingerprint-chromium releases (adryfish/fingerprint-chromium)
-const KERNEL_CATALOG = [
-  {
-    major: '150',
-    version: '150.0.7871.186',
-    sizeMb: 184,
-    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/150.0.7871.186/ungoogled-chromium_150.0.7871.186-1.1_windows_x64.zip',
-  },
-  {
-    major: '148',
-    version: '148.0.7778.215',
-    sizeMb: 180,
-    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/148.0.7778.215/ungoogled-chromium_148.0.7778.215-1.1_windows_x64.zip',
-  },
-  {
-    major: '144',
-    version: '144.0.7559.132',
-    sizeMb: 168,
-    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/144.0.7559.132/ungoogled-chromium_144.0.7559.132-1.1_windows_x64.zip',
-  },
-  {
-    major: '142',
-    version: '142.0.7444.175',
-    sizeMb: 391,
-    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/142.0.7444.175/ungoogled-chromium_142.0.7444.175-1.1_windows_x64.zip',
-  },
-  {
-    major: '139',
-    version: '139.0.7258.154',
-    sizeMb: 385,
-    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/139.0.7258.154/ungoogled-chromium_139.0.7258.154-1.1_windows_x64.zip',
-  },
-  {
-    major: '138',
-    version: '138.0.7204.183',
-    sizeMb: 382,
-    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/138.0.7204.183/ungoogled-chromium_138.0.7204.183-1.1_windows_x64.zip',
-  },
-  {
-    major: '136',
-    version: '136.0.7103.113',
-    sizeMb: 376,
-    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/136.0.7103.113/ungoogled-chromium_136.0.7103.113-1.1_windows_x64.zip',
-  },
-  {
-    major: '135',
-    version: '135.0.7049.95',
-    sizeMb: 373,
-    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/135.0.7049.95/ungoogled-chromium_135.0.7049.95-1.1_windows_x64.zip',
-  },
-  {
-    major: '134',
-    version: '134.0.6998.165',
-    sizeMb: 370,
-    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/134.0.6998.165/ungoogled-chromium_134.0.6998.165-1.1_windows_x64.zip',
-  },
-  {
-    major: '133',
-    version: '133.0.6943.126',
-    sizeMb: 370,
-    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/133.0.6943.126/ungoogled-chromium_133.0.6943.126-1.1_windows_x64.zip',
-  },
-  {
-    major: '132',
-    version: '132.0.6834.159',
-    sizeMb: 366,
-    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/132.0.6834.159/ungoogled-chromium_132.0.6834.159-1.1_windows_x64.zip',
-  },
-  {
-    major: '130',
-    version: '130.0.6723.116',
-    sizeMb: 363,
-    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/130.0.6723.116/ungoogled-chromium_130.0.6723.116-1.1_windows_x64.zip',
-  },
-  {
-    major: '129',
-    version: '129.0.6668.100',
-    sizeMb: 356,
-    url: 'https://github.com/adryfish/fingerprint-chromium/releases/download/129.0.6668.100/ungoogled-chromium_129.0.6668.100-1.1_windows_x64.zip',
-  },
-];
+const KERNEL_CATALOG = require('../config/kernel-catalog.json');
 
 const KERNEL_CATALOG_MAP = new Map(KERNEL_CATALOG.map((k) => [k.major, k]));
 
@@ -717,6 +639,8 @@ class HostBrowserManager {
     this.running = new Map(); // id -> { id, seq, pid, debugPort, ws, http, proc, bridgeKey, profileMeta, cookieSyncTimer }
     this.opening = new Map();
     this.closing = new Map();
+    this.pendingCloseReports = new Map();
+    this.sessionGeneration = 0;
     this.stopRequestedIds = new Set();
     this._cookieExtractLocks = new Map(); // id -> Promise<string>
     this._cookieExtractEmptyMtime = new Map(); // id -> dbMtime when extracted cookie jar was empty
@@ -757,8 +681,9 @@ class HostBrowserManager {
     if (this.metaCache[key] && now - this.metaCache[tsKey] < ttlMs) {
       return this.metaCache[key];
     }
+    const generation = this.sessionGeneration;
     const val = await fetcher();
-    if (val !== null && val !== undefined) {
+    if (generation === this.sessionGeneration && val !== null && val !== undefined) {
       this.metaCache[key] = val;
       this.metaCache[tsKey] = Date.now();
     }
@@ -766,12 +691,22 @@ class HostBrowserManager {
   }
 
   setAuthToken(token) {
+    if ((token || '') !== this.authToken) {
+      this.metaCache = {};
+      this.sessionGeneration++;
+      this.pendingCloseReports.clear();
+    }
     this.authToken = token || '';
   }
 
   setBackendUrl(url) {
     if (url && typeof url === 'string') {
-      this.backendUrl = url.replace(/\/+$/, '');
+      const next = url.replace(/\/+$/, '');
+      if (next !== this.backendUrl) {
+        this.sessionGeneration++;
+        this.pendingCloseReports.clear();
+      }
+      this.backendUrl = next;
     }
   }
 
@@ -858,6 +793,7 @@ class HostBrowserManager {
       }
       for (const e of entries) {
         if (!e.isDirectory()) continue;
+        if (e.name.startsWith('.')) continue;
         const dirPath = path.join(root.dir, e.name);
         const exe = this._scanChromeInDir(dirPath);
         if (!exe) continue;
@@ -1000,34 +936,28 @@ class HostBrowserManager {
   }
 
   _downloadFileToPath(urlStr, destPath, onProgress) {
+    const saveResponse = async (res) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        throw new Error(`HTTP ${res.statusCode}`);
+      }
+      const total = Number(res.headers['content-length']) || 0;
+      let received = 0;
+      res.on('data', (chunk) => {
+        received += chunk.length;
+        if (onProgress) onProgress(received, total);
+      });
+      await pipeline(res, fs.createWriteStream(destPath));
+      if (total && received !== total) throw new Error('内核下载中断，请重新下载');
+      return { received, total };
+    };
     // Prefer Electron net.request so Windows system proxy (Clash/V2Ray/WinINET) works automatically
     if (electronNet && typeof electronNet.request === 'function') {
       return new Promise((resolve, reject) => {
         const req = electronNet.request({ url: urlStr, redirect: 'follow' });
         req.setHeader('User-Agent', 'FingerBox/1.0.0');
         req.on('response', (res) => {
-          if (res.statusCode !== 200) {
-            return reject(new Error(`HTTP ${res.statusCode}`));
-          }
-          const rawLen = Array.isArray(res.headers['content-length'])
-            ? res.headers['content-length'][0]
-            : res.headers['content-length'];
-          const total = parseInt(rawLen || '0', 10);
-          let received = 0;
-          const out = fs.createWriteStream(destPath);
-          res.on('data', (chunk) => {
-            received += chunk.length;
-            out.write(chunk);
-            if (onProgress) onProgress(received, total);
-          });
-          res.on('end', () => {
-            out.end(() => resolve({ received, total }));
-          });
-          res.on('error', (err) => {
-            try { out.destroy(); } catch {}
-            reject(err);
-          });
-          out.on('error', reject);
+          saveResponse(res).then(resolve, reject);
         });
         req.on('error', reject);
         req.end();
@@ -1043,22 +973,9 @@ class HostBrowserManager {
           .get(u, { headers: { 'User-Agent': 'FingerBox/1.0.0' } }, (res) => {
             if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
               res.resume();
-              return doNodeGet(res.headers.location, redirects + 1).then(resolve, reject);
+              return doNodeGet(new URL(res.headers.location, u).href, redirects + 1).then(resolve, reject);
             }
-            if (res.statusCode !== 200) {
-              res.resume();
-              return reject(new Error(`HTTP ${res.statusCode}`));
-            }
-            const total = parseInt(res.headers['content-length'] || '0', 10);
-            let received = 0;
-            const out = fs.createWriteStream(destPath);
-            res.on('data', (chunk) => {
-              received += chunk.length;
-              if (onProgress) onProgress(received, total);
-            });
-            res.pipe(out);
-            out.on('finish', () => out.close(() => resolve({ received, total })));
-            out.on('error', reject);
+            saveResponse(res).then(resolve, reject);
           })
           .on('error', reject);
       });
@@ -1194,14 +1111,13 @@ class HostBrowserManager {
       }
     };
 
-    emitProgress(1, state.message);
-
     const dlSpec = this._resolveKernelDownloadSpec(entry);
     const writableBase = path.join(this.userDataDir, 'chrome-bin');
     const targetDir = path.join(writableBase, entry.major);
     const stagingDir = path.join(writableBase, `.staging_${entry.major}_${Date.now()}`);
     const zipPath = path.join(writableBase, `fingerprint-chromium-${entry.major}${dlSpec.ext}`);
     fs.mkdirSync(writableBase, { recursive: true });
+    emitProgress(1, state.message);
 
     state.promise = (async () => {
       try {
@@ -1216,6 +1132,14 @@ class HostBrowserManager {
           emitProgress(pct, msg);
         });
 
+        const expected = entry.sha256?.[process.platform];
+        if (expected) {
+          const hash = crypto.createHash('sha256');
+          for await (const chunk of fs.createReadStream(zipPath)) hash.update(chunk);
+          if (hash.digest('hex') !== expected) {
+            throw new Error('内核安装包 SHA-256 校验失败，请重新下载');
+          }
+        }
         emitProgress(91, `正在解压 Chrome ${entry.major} 内核文件...`);
         await this._extractZipFast(zipPath, stagingDir);
         try { fs.unlinkSync(zipPath); } catch {}
@@ -1310,8 +1234,9 @@ class HostBrowserManager {
     return this.defaultCacheDir;
   }
 
-  async clearCache(ids, exceptExtensions = false) {
-    const cacheRoot = await this.getCacheRoot();
+  async clearCache(ids, exceptExtensions = false, openingId) {
+    const cacheRoot = await this._cacheCleanupRoot();
+    const selected = this._cacheCleanupTargets(cacheRoot, ids, exceptExtensions ? ['Default'] : [], !exceptExtensions, openingId);
     const cleared = [];
     const keepSet = new Set([
       'Extensions',
@@ -1322,17 +1247,11 @@ class HostBrowserManager {
       'Managed Extension Settings',
     ]);
 
-    for (const id of ids) {
-      if (this.running.has(id)) continue;
-      const dir = path.join(cacheRoot, id);
+    for (const { id, dir } of selected) {
       if (!fs.existsSync(dir)) continue;
       if (!exceptExtensions) {
         fs.rmSync(dir, { recursive: true, force: true });
-        const localCookieFile = this._localCookieFile(id);
-      if (fs.existsSync(localCookieFile)) {
-        try { fs.rmSync(localCookieFile, { force: true }); } catch {}
-      }
-      cleared.push(id);
+        fs.rmSync(path.join(this.userDataDir, 'LocalCookies', id + '.json'), { force: true });
       } else {
         for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
           if (e.name !== 'Default') {
@@ -1347,71 +1266,131 @@ class HostBrowserManager {
             }
           }
         }
-        cleared.push(id);
-      }
-    }
-    return cleared;
-  }
-
-  async clearCookies(ids) {
-    const cacheRoot = await this.getCacheRoot();
-    const cleared = [];
-    for (const id of ids) {
-      if (this.running.has(id)) continue;
-      const defDir = path.join(cacheRoot, id, 'Default');
-      const cookieTargets = [
-        path.join(defDir, 'Network', 'Cookies'),
-        path.join(defDir, 'Network', 'Cookies-journal'),
-        path.join(defDir, 'Cookies'),
-        path.join(defDir, 'Cookies-journal'),
-        path.join(cacheRoot, id, '.fingerbox_cookie_hash'),
-      ];
-      for (const target of cookieTargets) {
-        try {
-          if (fs.existsSync(target)) fs.rmSync(target, { force: true });
-        } catch {}
-      }
-      const localCookieFile = this._localCookieFile(id);
-      if (fs.existsSync(localCookieFile)) {
-        try { fs.rmSync(localCookieFile, { force: true }); } catch {}
       }
       cleared.push(id);
     }
     return cleared;
   }
 
-  async clearAllLocalCache() {
-    const cacheRoot = await this.getCacheRoot();
-    if (!fs.existsSync(cacheRoot)) return { cleared: 0 };
-    let cleared = 0;
-    for (const entry of fs.readdirSync(cacheRoot, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      if (this.running.has(entry.name)) continue;
-      try {
-        fs.rmSync(path.join(cacheRoot, entry.name), { recursive: true, force: true });
-        cleared++;
-      } catch {}
+  async clearCookies(ids, openingId) {
+    const cacheRoot = await this._cacheCleanupRoot();
+    const selected = this._cacheCleanupTargets(cacheRoot, ids, ['Default', path.join('Default', 'Network')], true, openingId);
+    const cleared = [];
+    for (const { id, dir } of selected) {
+      const defDir = path.join(dir, 'Default');
+      const cookieTargets = [
+        path.join(defDir, 'Network', 'Cookies'),
+        path.join(defDir, 'Network', 'Cookies-journal'),
+        path.join(defDir, 'Cookies'),
+        path.join(defDir, 'Cookies-journal'),
+        path.join(dir, '.fingerbox_cookie_hash'),
+        path.join(this.userDataDir, 'LocalCookies', id + '.json'),
+      ];
+      for (const target of cookieTargets) {
+        fs.rmSync(target, { force: true });
+      }
+      cleared.push(id);
     }
-    return { cleared };
+    return cleared;
+  }
+
+  async _cacheCleanupRoot() {
+    const session = this.authToken;
+    const server = this.backendUrl;
+    const settings = await this._api('/configs/all', 'GET');
+    if (!settings || typeof settings !== 'object') throw new Error('无法确认本机缓存目录');
+    const root = await this.getCacheRoot(settings);
+    if (session !== this.authToken || server !== this.backendUrl) throw new Error('会话已切换，缓存清理已停止');
+    if (!path.isAbsolute(root)) throw new Error('缓存目录必须是绝对路径');
+    return root;
+  }
+
+  _cacheCleanupTargets(root, ids, subdirectories, touchesSnapshots, openingId) {
+    if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id || /[^a-zA-Z0-9_-]/.test(id))) {
+      throw new Error('无效的窗口 ID');
+    }
+    const checkDirectory = dir => {
+      const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
+      if (stat && (!stat.isDirectory() || stat.isSymbolicLink())) throw new Error('窗口缓存目录无效');
+    };
+    checkDirectory(root);
+    if (touchesSnapshots) checkDirectory(path.join(this.userDataDir, 'LocalCookies'));
+    const selected = [];
+    for (const id of new Set(ids)) {
+      if (this.running.has(id) || this.closing.has(id) || (this.opening.has(id) && id !== openingId)) continue;
+      const dir = path.join(root, id);
+      checkDirectory(dir);
+      for (const subdirectory of subdirectories) checkDirectory(path.join(dir, subdirectory));
+      selected.push({ id, dir });
+    }
+    return selected;
+  }
+
+  clearAllLocalCache() {
+    return this._clearInactiveCache(Infinity);
   }
 
   async autoCleanOldCache(days) {
-    if (!days || days < 1) return { cleared: 0 };
-    const cacheRoot = await this.getCacheRoot();
-    if (!fs.existsSync(cacheRoot)) return { cleared: 0 };
-    const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
-    let cleared = 0;
-    for (const entry of fs.readdirSync(cacheRoot, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      if (this.running.has(entry.name)) continue;
-      const full = path.join(cacheRoot, entry.name);
-      try {
-        const st = fs.statSync(full);
-        if (st.mtimeMs < cutoff) {
-          fs.rmSync(full, { recursive: true, force: true });
-          cleared++;
+    if (!Number.isSafeInteger(days) || days < 1) return { cleared: 0 };
+    return this._clearInactiveCache(Date.now() - days * 86400000);
+  }
+
+  async _clearInactiveCache(cutoff) {
+    const session = this.authToken;
+    const server = this.backendUrl;
+    const user = await this._api('/auth/me', 'GET');
+    if (user?.userType !== 1 && !(Array.isArray(user?.permissions) && user.permissions.includes('browser:clear:cache'))) {
+      throw new Error('当前账号没有清理窗口缓存的权限');
+    }
+    // A failed settings lookup must not redirect deletion to the default root.
+    const root = await this._cacheCleanupRoot();
+    const info = fs.lstatSync(root, { throwIfNoEntry: false });
+    if (!info) return { cleared: 0 };
+    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('缓存根目录无效');
+
+    // The default root is also shared by accounts using the same OS login.
+    const sharedFolder = path.relative(this.defaultCacheDir, root) !== '';
+    const authorized = new Set();
+    const seen = new Set();
+    let expectedTotal;
+    const pageSize = 100;
+    for (let page = 0; ; page++) {
+      const result = await this._api('/browser/list', 'POST', { page, pageSize, forCacheCleanup: true });
+      if (!Array.isArray(result?.list) || !Number.isSafeInteger(result.totalNum) || result.totalNum < 0) {
+        throw new Error('无法确认允许清理的窗口');
+      }
+      expectedTotal ??= result.totalNum;
+      if (result.totalNum !== expectedTotal || result.list.length !== Math.min(pageSize, expectedTotal - seen.size)) {
+        throw new Error('窗口清单不完整或已变更，请重新检测');
+      }
+      for (const profile of result.list) {
+        if (!profile || typeof profile.id !== 'string' || !profile.id || seen.has(profile.id)) {
+          throw new Error('窗口清单不完整或已变更，请重新检测');
         }
-      } catch {}
+        seen.add(profile.id);
+        if (profile.status === 0) authorized.add(profile.id);
+      }
+      if (seen.size === expectedTotal) break;
+    }
+    if (session !== this.authToken || server !== this.backendUrl) throw new Error('会话已切换，缓存清理已停止');
+    const current = fs.lstatSync(root);
+    if (!current.isDirectory() || current.dev !== info.dev || current.ino !== info.ino) {
+      throw new Error('缓存目录已变更，请重试');
+    }
+    let cleared = 0;
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      const id = entry.name;
+      if (!entry.isDirectory() || this.running.has(id) || this.opening.has(id) || this.closing.has(id)) continue;
+      const dir = path.join(root, id);
+      if (!authorized.has(id)) continue;
+      if (sharedFolder && (
+          !fs.lstatSync(path.join(dir, 'Default'), { throwIfNoEntry: false })?.isDirectory() ||
+          !fs.lstatSync(path.join(dir, 'Local State'), { throwIfNoEntry: false })?.isFile())) continue;
+      const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
+      if (stat?.isDirectory() && stat.mtimeMs < cutoff) {
+        fs.rmSync(dir, { recursive: true });
+        cleared++;
+      }
     }
     return { cleared };
   }
@@ -1526,7 +1505,7 @@ class HostBrowserManager {
       }
 
       if (profile.clearCacheFilesBeforeLaunch) {
-        await this.clearCache([id], true);
+        await this.clearCache([id], true, id);
       }
 
       const cacheRoot = await this.getCacheRoot(settings);
@@ -1733,7 +1712,7 @@ class HostBrowserManager {
         // Pre-launch cookie / history cleanup policies
         const fpObj = profile.browserFingerPrint || {};
         if (fpObj.clearCookiesBeforeLaunch) {
-          await this.clearCookies([id]).catch(() => {});
+          await this.clearCookies([id], id).catch(() => {});
         }
         if (fpObj.clearHistoriesBeforeLaunch) {
           const histFile = path.join(userDataDir, 'Default', 'History');
@@ -2014,7 +1993,9 @@ class HostBrowserManager {
       if (info.cookieSyncTimer.unref) info.cookieSyncTimer.unref();
       this.running.set(id, info);
 
-      const registered = this._api('/browser/event/opened', 'POST', this._openResult(info)).catch(() => {});
+      this.pendingCloseReports.delete(id);
+      info.sessionGeneration = this.sessionGeneration;
+      info.registered = this._api('/browser/event/opened', 'POST', this._openResult(info)).catch(() => {});
       child.once('exit', async () => {
         if (info.cookieSyncTimer) {
           clearInterval(info.cookieSyncTimer);
@@ -2024,13 +2005,7 @@ class HostBrowserManager {
         if (this.running.get(id) === info && !this.closing.has(id)) {
           this.running.delete(id);
           this.proxyPool.release(id, info.bridgeKey);
-          await registered;
-          this._api('/browser/event/closed', 'POST', {
-            id,
-            seq: info.seq,
-            pid: info.pid,
-            bounds: null,
-          }).catch(() => {});
+          await this._reportClosed(id, info, null).catch(() => {});
         }
       });
       // Do not block UI button transition on remote /browser/event/opened RTT; Chromium is already live!
@@ -2045,6 +2020,7 @@ class HostBrowserManager {
   }
 
   async batchOpenBrowsers(ids) {
+    const generation = this.sessionGeneration;
     let intervalMs = 1500;
     try {
       const cfg = await this._api('/configs/all', 'GET');
@@ -2054,6 +2030,7 @@ class HostBrowserManager {
     (async () => {
       for (let i = 0; i < ids.length; i++) {
         if (i > 0) await new Promise((r) => setTimeout(r, intervalMs));
+        if (generation !== this.sessionGeneration) return;
         this.openBrowser(ids[i]).catch(() => {});
       }
     })();
@@ -2080,7 +2057,7 @@ class HostBrowserManager {
 
   async _closeBrowser(id) {
     const info = this.running.get(id);
-    if (!info) return {};
+    if (!info) return this._sendPendingClose(id);
 
     if (info.cookieSyncTimer) {
       clearInterval(info.cookieSyncTimer);
@@ -2100,11 +2077,16 @@ class HostBrowserManager {
     await cdpSend(info.ws, 'Browser.close', {}).catch(() => {});
 
     const isRunning = () => info.proc.exitCode === null && info.proc.signalCode === null;
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline && isRunning()) {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    if (isRunning()) {
+    const waitForExit = () => new Promise(resolve => {
+      if (!isRunning()) return resolve(true);
+      const onExit = () => { clearTimeout(timer); resolve(true); };
+      const timer = setTimeout(() => {
+        info.proc.removeListener('exit', onExit);
+        resolve(!isRunning());
+      }, 3000);
+      info.proc.once('exit', onExit);
+    });
+    if (!await waitForExit()) {
       if (process.platform === 'win32') {
         await new Promise((resolve, reject) => {
           const killer = spawn('taskkill', ['/PID', String(info.pid), '/T', '/F'], {
@@ -2118,25 +2100,47 @@ class HostBrowserManager {
           });
         });
       } else {
-        try { info.proc.kill('SIGKILL'); } catch {}
-        try { if (info.pid) process.kill(info.pid, 'SIGKILL'); } catch {}
+        info.proc.kill('SIGKILL');
       }
+      if (!await waitForExit()) throw new Error('未确认窗口进程退出，请检查窗口后重试');
     }
 
     this.running.delete(id);
     this.proxyPool.release(id, info.bridgeKey);
-    await this._api('/browser/event/closed', 'POST', {
-      id,
-      seq: info.seq,
-      pid: info.pid,
-      bounds,
-    });
+    return this._reportClosed(id, info, bounds);
+  }
 
-    return {};
+  async _reportClosed(id, info, bounds) {
+    if (info.sessionGeneration !== this.sessionGeneration) {
+      throw new Error('本机窗口已关闭，会话已切换，请在原账号刷新窗口状态');
+    }
+    this.pendingCloseReports.set(id, {
+      registered: info.registered, body: { id, seq: info.seq, pid: info.pid, bounds }, sending: null,
+    });
+    return this._sendPendingClose(id);
+  }
+
+  async _sendPendingClose(id) {
+    const report = this.pendingCloseReports.get(id);
+    if (!report) return {};
+    if (!report.sending) {
+      report.sending = (async () => {
+        await report.registered;
+        if (this.pendingCloseReports.get(id) !== report) throw new Error('本机窗口已关闭，会话已切换或窗口已重新打开');
+        try {
+          await this._api('/browser/event/closed', 'POST', report.body);
+        } catch (error) {
+          throw new Error('本机窗口已关闭，服务端状态未确认，可重试关闭。' + (error.message || error));
+        }
+        if (this.pendingCloseReports.get(id) === report) this.pendingCloseReports.delete(id);
+        return {};
+      })().finally(() => { report.sending = null; });
+    }
+    return report.sending;
   }
 
   async closeAllBrowsers() {
-    const ids = new Set([...this.running.keys(), ...this.opening.keys()]);
+    const ids = new Set([...this.running.keys(), ...this.opening.keys(), ...this.pendingCloseReports.keys()]);
     for (const id of ids) {
       await this.closeBrowser(id);
     }
@@ -4380,8 +4384,13 @@ class HostBrowserManager {
                       } else {
                         sendCdp('Runtime.runIfWaitingForDebugger', {}, sid);
                       }
+                    } else {
+                      // Chromium 148+ Target.setAutoAttach can stall newly created window.open() popups
+                      // on about:blank even when waitForDebuggerOnStart=false and waitingForDebugger=false.
+                      // Always issue Runtime.runIfWaitingForDebugger (a safe no-op if not paused) so popups navigate normally.
+                      sendCdp('Runtime.runIfWaitingForDebugger', {}, sid);
                     }
-                  } else if (sid && waiting) {
+                  } else if (sid) {
                     sendCdp('Runtime.runIfWaitingForDebugger', {}, sid);
                   }
                 }
@@ -5346,18 +5355,30 @@ class HostBrowserManager {
       return { restored: 0 };
     }
     const parsed = JSON.parse(Buffer.from(res.dataBase64, 'base64').toString('utf8'));
-    const files = (parsed && parsed.files) || {};
+    const files = parsed && parsed.files;
+    if (!files || typeof files !== 'object' || Array.isArray(files) ||
+        Object.keys(files).some(name => name !== 'Bookmarks' && name !== 'Preferences')) {
+      throw new Error('同步包包含无效文件');
+    }
+    const entries = Object.entries(files).map(([name, encoded]) => {
+      if (typeof encoded !== 'string') throw new Error('同步文件内容无效');
+      const bytes = Buffer.from(encoded, 'base64');
+      const doc = JSON.parse(bytes.toString('utf8'));
+      if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw new Error('同步文件格式无效');
+      return [name, bytes];
+    });
     const cacheRoot = await this.getCacheRoot();
     const defDir = path.join(cacheRoot, profileId, 'Default');
     fs.mkdirSync(defDir, { recursive: true });
     let restored = 0;
-    for (const [rel, b64] of Object.entries(files)) {
-      const safeRel = rel.replace(/\.\./g, '');
-      const full = path.join(defDir, ...safeRel.split('/'));
-      fs.mkdirSync(path.dirname(full), { recursive: true });
-      fs.writeFileSync(full, Buffer.from(String(b64), 'base64'));
-      restored++;
-    }
+    const staging = fs.mkdtempSync(path.join(defDir, '.sync-'));
+    try {
+      for (const [name, bytes] of entries) fs.writeFileSync(path.join(staging, name), bytes, { flag: 'wx' });
+      for (const [name] of entries) {
+        fs.renameSync(path.join(staging, name), path.join(defDir, name));
+        restored++;
+      }
+    } finally { fs.rmSync(staging, {recursive:true, force:true}); }
     return { restored, updatedTime: res.updatedTime || '' };
   }
 

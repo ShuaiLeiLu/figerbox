@@ -10,8 +10,9 @@ import {
   Upload,
 } from 'lucide-react';
 import { api } from '../../api';
+import { isMyGoDesktop } from '../../desktopHost';
 import { Field, Modal, Segment, promptDialog } from '../ui';
-import { matchPlatformPreset } from './profile/constants';
+import { matchPlatformPreset, ORDINARY_WINDOW_FP } from './profile/constants';
 import { PlatformPicker } from './profile/PlatformPicker';
 import {
   DELIMITER_OPTIONS,
@@ -400,6 +401,7 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
     let okCount = 0;
     let failCount = 0;
     let cookieSavedCount = 0;
+    let localSaveFailures = 0;
     const credsToSync: AutoFillCredential[] = [];
 
     try {
@@ -434,7 +436,9 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
             `正在创建含 Cookie 窗口 (${i + 1} / ${rowsWithCookie.length})：${item.row.name}`
           );
           try {
-            const fp = await api.randomFingerprint(item.row.osName || 'Windows');
+            const fp = isMyGoDesktop
+              ? ORDINARY_WINDOW_FP
+              : await api.randomFingerprint(item.row.osName || 'Windows');
             const saved = await api.saveBrowser({
               ...item.payload,
               cookie: item.row.cookie,
@@ -442,7 +446,8 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
             });
             okCount++;
             if (saved?.id) {
-              cookieSavedCount++;
+              if (saved.localSaveWarning) localSaveFailures++;
+              else cookieSavedCount++;
               const credUrl = (item.row.url || item.row.platform || '').trim();
               if (syncAutoFill && credUrl && item.row.username) {
                 credsToSync.push({
@@ -491,6 +496,7 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
 
       const extras = [
         cookieSavedCount > 0 ? `含本地 Cookie ${cookieSavedCount} 个` : '',
+        localSaveFailures ? `${localSaveFailures} 个窗口的本机 Cookie 写入未确认` : '',
         syncedCredCount > 0 ? `入自动填充库 ${syncedCredCount} 条` : '',
       ].filter(Boolean);
 
@@ -498,7 +504,7 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
         `批量创建完成：成功 ${okCount} 个窗口${extras.length ? `（${extras.join('，')}）` : ''}${
           failCount > 0 ? `，失败 ${failCount} 个` : ''
         }`,
-        okCount > 0 ? 'success' : 'error'
+        okCount > 0 && !localSaveFailures ? 'success' : 'error'
       );
 
       if (okCount > 0) {
@@ -661,10 +667,12 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
 
               <Field label="操作系统">
                 <select
-                  value={osName}
+                  disabled={isMyGoDesktop}
+                  value={isMyGoDesktop ? 'local' : osName}
                   onChange={(e) => setOsName(e.target.value)}
                   className="field w-full"
                 >
+                  {isMyGoDesktop && <option value="local">使用本机系统</option>}
                   <option value="Windows">Windows</option>
                   <option value="macOS">macOS</option>
                   <option value="Linux">Linux</option>
@@ -756,10 +764,12 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
 
               <Field label="操作系统">
                 <select
-                  value={osName}
+                  disabled={isMyGoDesktop}
+                  value={isMyGoDesktop ? 'local' : osName}
                   onChange={(e) => setOsName(e.target.value)}
                   className="field w-full"
                 >
+                  {isMyGoDesktop && <option value="local">使用本机系统</option>}
                   <option value="Windows">Windows</option>
                   <option value="macOS">macOS</option>
                   <option value="Linux">Linux</option>

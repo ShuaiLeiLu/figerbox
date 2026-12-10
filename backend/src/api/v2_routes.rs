@@ -1,9 +1,14 @@
-use super::{auth_routes::AuthUser, AppState};
+use super::{api_error, auth_routes::AuthUser, ApiError, AppState};
 use crate::auth::totp;
 use crate::models::ApiResponse;
-use axum::{extract::State, Json};
+use axum::{
+    extract::State,
+    http::{header, HeaderMap, StatusCode},
+    Json,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use uuid::Uuid;
 
 // ==================== PERSONAL SECURITY & 2FA ====================
 
@@ -115,6 +120,121 @@ pub async fn rpa_list(State(st): State<AppState>, auth: AuthUser) -> Json<ApiRes
         Ok(list) => Json(ApiResponse::ok(json!(list))),
         Err(e) => Json(ApiResponse::err(e.to_string())),
     }
+}
+
+fn manual_rpa_session(auth: &AuthUser, headers: &HeaderMap) -> Result<(), ApiError> {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer ").or_else(|| value.strip_prefix("bearer ")))
+        .map(str::trim);
+    if auth.is_api_key() || bearer != Some(auth.token.as_str()) {
+        return Err(api_error(StatusCode::UNAUTHORIZED, "请使用有效的桌面登录会话"));
+    }
+    Ok(())
+}
+
+fn manual_rpa_tag(auth: &AuthUser, req: &ManualRpaRunReq) -> Result<String, ApiError> {
+    use hmac::{Hmac, KeyInit, Mac};
+
+    let run_id = Uuid::parse_str(&req.run_id)
+        .ok()
+        .filter(|id| id.get_version() == Some(uuid::Version::Random))
+        .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "无效的手动任务运行编号"))?;
+    if req.manual_revision.len() != 64
+        || !req
+            .manual_revision
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(api_error(StatusCode::BAD_REQUEST, "无效的手动任务修订标识"));
+    }
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(run_id.as_bytes())
+        .expect("HMAC accepts any key length");
+    mac.update(b"manual-rpa-claim-v3");
+    for part in [&auth.user.team_id, &auth.user.id, &req.id, &req.manual_revision] {
+        mac.update(&(part.len() as u64).to_be_bytes());
+        mac.update(part.as_bytes());
+    }
+    Ok(hex::encode(mac.finalize().into_bytes()))
+}
+
+#[derive(Deserialize)]
+pub struct ManualRpaTaskReq {
+    pub id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualRpaRunReq {
+    pub id: String,
+    pub run_id: String,
+    pub manual_revision: String,
+}
+
+pub async fn manual_rpa_task(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Json(req): Json<ManualRpaTaskReq>,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    manual_rpa_session(&auth, &headers)?;
+    if !auth.has_perm("browser:open") {
+        return Err(api_error(StatusCode::FORBIDDEN, "无操作浏览器窗口权限"));
+    }
+    let task = st
+        .db
+        .get_manual_rpa_task(&auth.user, &req.id)
+        .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "暂时无法读取手动任务"))?
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::CONFLICT,
+                "任务不可用。手动任务须绑定 1 至 100 个不重复且有权操作的窗口，并包含 1 至 100 个有效的打开网页、等待、滚动、点击或填写步骤",
+            )
+        })?;
+    Ok(Json(ApiResponse::ok(task)))
+}
+
+pub async fn manual_rpa_claim(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Json(req): Json<ManualRpaRunReq>,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    manual_rpa_session(&auth, &headers)?;
+    if !auth.has_perm("browser:open") {
+        return Err(api_error(StatusCode::FORBIDDEN, "无操作浏览器窗口权限"));
+    }
+    let tag = manual_rpa_tag(&auth, &req)?;
+    let task = st
+        .db
+        .claim_manual_rpa_task(&auth.user, &req.id, &tag, &req.manual_revision)
+        .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "暂时无法领取手动任务"))?
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::CONFLICT,
+                "无法领取手动任务。任务可能正在运行、已更改或已不可用",
+            )
+        })?;
+    Ok(Json(ApiResponse::ok(task)))
+}
+
+pub async fn manual_rpa_finish(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Json(req): Json<ManualRpaRunReq>,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    manual_rpa_session(&auth, &headers)?;
+    let tag = manual_rpa_tag(&auth, &req)?;
+    let finished = st
+        .db
+        .finish_manual_rpa_task(&auth.user.team_id, &req.id, &tag, &req.manual_revision)
+        .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "暂时无法确认手动任务结束"))?;
+    if !finished {
+        return Err(api_error(StatusCode::CONFLICT, "任务已不可用，或运行编号与修订状态不匹配"));
+    }
+    Ok(Json(ApiResponse::ok_empty()))
 }
 
 pub async fn rpa_save(
@@ -247,6 +367,10 @@ pub async fn sync_profile_push(
     auth: AuthUser,
     Json(req): Json<SyncPushReq>,
 ) -> Json<ApiResponse<Value>> {
+    // Older empty bundles can still be read, but cannot replace a saved snapshot.
+    if !crate::profile_snapshot::decode(&req.data_base64).is_ok_and(|files| !files.is_empty()) {
+        return Json(ApiResponse::err("快照缺少有效的书签或偏好设置，已有云端快照已保留"));
+    }
     match st
         .db
         .push_profile_sync_blob(&auth.user, &req.profile_id, &req.data_base64)
@@ -276,7 +400,7 @@ pub async fn sync_profile_clear(
     let req = body.map(|b| b.0).unwrap_or_default();
     match st
         .db
-        .clear_profile_sync_blob(&auth.user.team_id, req.profile_id.as_deref())
+        .clear_profile_sync_blob(&auth.user, req.profile_id.as_deref())
     {
         Ok(cleared) => Json(ApiResponse::ok(json!({ "cleared": cleared }))),
         Err(e) => Json(ApiResponse::err(e.to_string())),

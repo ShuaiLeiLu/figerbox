@@ -1,0 +1,116 @@
+[
+  {
+    "major": "150",
+    "version": "150.0.7871.186",
+    "sizeMb": 184,
+    "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/150.0.7871.186/ungoogled-chromium_150.0.7871.186-1.1_windows_x64.zip",
+    "sha256": {
+      "win32": "4d549c326e51ebbabf562fd365eb5380d9d4a81200da2c60f075c688d9a77e03"
+    }
+  },
+  {
+    "major": "148",
+    "version": "148.0.7778.215",
+    "treeSha256": {
+      "win32": "d0df41dae02208d46487861a7a667f95c68d20c4860ab350a2b77efb0ac17947"
+    },
+    "sha256": {
+      "win32": "9ef3f471b7a6641b4224532522b29141ce3746e27d55788d88e2fd951f362579",
+      "darwin": "b72f091e2e1a7583eed389c4b8e3534ed355e568af8c8bbf8fc30a25e23ca679",
+      "linux": "70d239830332e5820aa34dfcb284161cac0429eee25da642830afe04bda717f4"
+    },
+    "unixArchives": {
+      "linux-x86_64": {
+        "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/148.0.7778.215/ungoogled-chromium-148.0.7778.215-1-x86_64_linux.tar.xz",
+        "bytes": 141269020
+      },
+      "macos-aarch64": {
+        "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/148.0.7778.215/ungoogled-chromium_148.0.7778.215-1.1_macos.dmg",
+        "bytes": 140187500
+      }
+    },
+    "sizeMb": 180,
+    "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/148.0.7778.215/ungoogled-chromium_148.0.7778.215-1.1_windows_x64.zip"
+  },
+  {
+    "major": "144",
+    "version": "144.0.7559.132",
+    "sizeMb": 168,
+    "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/144.0.7559.132/ungoogled-chromium_144.0.7559.132-1.1_windows_x64.zip",
+    "sha256": {
+      "win32": "ab409667ca7ec3d67a060f1ffea8bd3a450b71ed54d17b361024986e7edd0996"
+    }
+  },
+  {
+    "major": "142",
+    "version": "142.0.7444.175",
+    "sizeMb": 391,
+    "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/142.0.7444.175/ungoogled-chromium_142.0.7444.175-1.1_windows_x64.zip",
+    "sha256": {
+      "win32": "c99406fe2822cd6b7281b8eb54469bb59b2f1ec13e8d4d0f1f16e871fa25e7ab"
+    }
+  },
+  {
+    "major": "139",
+    "version": "139.0.7258.154",
+    "sizeMb": 385,
+    "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/139.0.7258.154/ungoogled-chromium_139.0.7258.154-1.1_windows_x64.zip",
+    "sha256": {
+      "win32": "d3991ba80f165936c3a01f2bfbfcbe5d6134fc0c5f2ef317ff3aedfa6b20d7c2"
+    }
+  },
+  {
+    "major": "138",
+    "version": "138.0.7204.183",
+    "sizeMb": 382,
+    "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/138.0.7204.183/ungoogled-chromium_138.0.7204.183-1.1_windows_x64.zip",
+    "sha256": {
+      "win32": "4979a5fad4bbf936096eb7b192486c55de85bd248410fc84f12b18fe82d54ce3"
+    }
+  },
+  {
+    "major": "136",
+    "version": "136.0.7103.113",
+    "sizeMb": 376,
+    "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/136.0.7103.113/ungoogled-chromium_136.0.7103.113-1.1_windows_x64.zip",
+    "sha256": {
+      "win32": "2313c38e1e2d0bca4ed2fc9e4f78c2299601e6f38f9c223cf15bfbeb86f57145"
+    }
+  },
+  {
+    "major": "135",
+    "version": "135.0.7049.95",
+    "sizeMb": 373,
+    "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/135.0.7049.95/ungoogled-chromium_135.0.7049.95-1.1_windows_x64.zip"
+  },
+  {
+    "major": "134",
+    "version": "134.0.6998.165",
+    "sizeMb": 370,
+    "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/134.0.6998.165/ungoogled-chromium_134.0.6998.165-1.1_windows_x64.zip"
+  },
+  {
+    "major": "133",
+    "version": "133.0.6943.126",
+    "sizeMb": 370,
+    "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/133.0.6943.126/ungoogled-chromium_133.0.6943.126-1.1_windows_x64.zip"
+  },
+  {
+    "major": "132",
+    "version": "132.0.6834.159",
+    "sizeMb": 366,
+    "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/132.0.6834.159/ungoogled-chromium_132.0.6834.159-1.1_windows_x64.zip"
+  },
+  {
+    "major": "130",
+    "version": "130.0.6723.116",
+    "sizeMb": 363,
+    "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/130.0.6723.116/ungoogled-chromium_130.0.6723.116-1.1_windows_x64.zip"
+  },
+  {
+    "major": "129",
+    "version": "129.0.6668.100",
+    "sizeMb": 356,
+    "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/129.0.6668.100/ungoogled-chromium_129.0.6668.100-1.1_windows_x64.zip"
+  }
+]

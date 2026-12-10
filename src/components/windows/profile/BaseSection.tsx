@@ -8,6 +8,7 @@ import { PlatformPicker } from './PlatformPicker';
 import { SectionHeading } from './parts';
 
 interface BaseSectionProps {
+  ordinary: boolean;
   form: Partial<BrowserProfile>;
   setForm: React.Dispatch<React.SetStateAction<Partial<BrowserProfile>>>;
   nameLen: number;
@@ -22,7 +23,7 @@ interface BaseSectionProps {
   setExtraUrls: React.Dispatch<React.SetStateAction<string[]>>;
 }
 
-export const BaseSection: React.FC<BaseSectionProps> = ({ form, setForm, nameLen, groups, checkDupByUser, setCheckDupByUser, onNotify, urlDraft, setUrlDraft, handleAddDraftUrls, extraUrls, setExtraUrls }) => {
+export const BaseSection: React.FC<BaseSectionProps> = ({ ordinary, form, setForm, nameLen, groups, checkDupByUser, setCheckDupByUser, onNotify, urlDraft, setUrlDraft, handleAddDraftUrls, extraUrls, setExtraUrls }) => {
   const [showPassword, setShowPassword] = useState(false);
 
   return (
@@ -89,6 +90,7 @@ export const BaseSection: React.FC<BaseSectionProps> = ({ form, setForm, nameLen
         </Field>
       </div>
 
+      {!ordinary && <>
       <div className="grid grid-cols-2 gap-4">
         <Field label="用户名">
           <input
@@ -183,6 +185,7 @@ export const BaseSection: React.FC<BaseSectionProps> = ({ form, setForm, nameLen
           )}
         </div>
       </Field>
+      </>}
 
       <Field label="备注">
         <input
@@ -199,9 +202,9 @@ export const BaseSection: React.FC<BaseSectionProps> = ({ form, setForm, nameLen
             rows={3}
             value={urlDraft}
             onChange={(e) => setUrlDraft(e.target.value)}
-            placeholder={
-              '1.网址前请加http://或https://或chrome-extension://;\n2.输入框中支持输入多行网址，每行填写一条网址;\n3.网址输入后，请点击右侧的"+"按钮。'
-            }
+            placeholder={ordinary
+              ? '每行填写一个 HTTP、HTTPS 网址或 about:blank。'
+              : '1.网址前请加http://或https://或chrome-extension://;\n2.输入框中支持输入多行网址，每行填写一条网址;\n3.网址输入后，请点击右侧的"+"按钮。'}
             className="field flex-1 min-w-0 resize-none"
           />
           <button

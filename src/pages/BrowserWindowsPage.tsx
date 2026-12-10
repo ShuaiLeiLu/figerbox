@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Cookie, Eraser, FolderInput, Globe, Play, Plus, Square, Trash2 } from 'lucide-react';
 import {
   confirmDialog,
@@ -11,7 +11,8 @@ import {
   SelectionBar,
   type MenuEntry,
 } from '../components/ui';
-import { api } from '../api';
+import { api, getAuthToken, getBackendUrl } from '../api';
+import { isMyGoDesktop, openMyGoOrdinaryWindow, pendingNativeWindows } from '../desktopHost';
 import type { BrowserProfile, Group, ProxyItem, UserAccount, WindowTag } from '../types';
 import { ProfileModal } from '../components/windows/ProfileModal';
 import { WindowArrangeModal } from '../components/windows/WindowArrangeModal';
@@ -59,6 +60,13 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
   onNotify,
 }) => {
   const [list, setList] = useState<BrowserProfile[]>([]);
+  const [pendingWindows, setPendingWindows] = useState(pendingNativeWindows);
+  useEffect(() => {
+    const update = () => setPendingWindows(pendingNativeWindows());
+    window.addEventListener('native-opening-changed', update);
+    update();
+    return () => window.removeEventListener('native-opening-changed', update);
+  }, []);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(50);
@@ -73,6 +81,8 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
   const [tags, setTags] = useState<WindowTag[]>([]);
   const [groupId, setGroupId] = useState(initialGroupFilter);
   const [ownerId, setOwnerId] = useState(initialOwnerFilter);
+  const [searchText, setSearchText] = useState('');
+  const searchDraft = useRef('');
   const [keyword, setKeyword] = useState('');
   const [sortBy, setSortBy] = useState<SortColumn>(() => {
     try {
@@ -124,32 +134,51 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
     }
   }, [initialOwnerFilter]);
 
-  const loadList = async () => {
+  const listQuery = useMemo(() => ({
+    page,
+    pageSize,
+    groupId: groupId || undefined,
+    ownerId: ownerId || undefined,
+    scopeTab: filterTab,
+    keyword: keyword || undefined,
+    sortBy,
+    sort: sortDir,
+    opened: filterTab === 'opened',
+  }), [page, pageSize, groupId, ownerId, filterTab, keyword, sortBy, sortDir]);
+  const activeQuery = useRef<typeof listQuery | null>(null);
+  const listRequest = useRef(0);
+
+  useLayoutEffect(() => {
+    activeQuery.current = listQuery;
+    return () => {
+      activeQuery.current = null;
+      listRequest.current += 1;
+    };
+  }, [listQuery, refreshToken, currentUser.id, currentUser.teamId]);
+
+  const loadList = useCallback(async () => {
+    const query = activeQuery.current;
+    if (!query) return;
+    const request = ++listRequest.current;
+    const session = getAuthToken();
+    const backend = getBackendUrl();
+    const isCurrent = () => listRequest.current === request && session === getAuthToken() && backend === getBackendUrl();
     setLoading(true);
     try {
-      const res = await api.listBrowsers({
-        page,
-        pageSize,
-        groupId: groupId || undefined,
-        ownerId: ownerId || undefined,
-        scopeTab: filterTab,
-        keyword: keyword.trim() || undefined,
-        sortBy,
-        sort: sortDir,
-        opened: filterTab === 'opened',
-      });
+      const res = await api.listBrowsers(query);
+      if (!isCurrent()) return;
       setList(res.list || []);
       setTotal(res.totalNum || 0);
     } catch (e: unknown) {
-      onNotify(String((e as Error).message || e), 'error');
+      if (isCurrent()) onNotify(String((e as Error).message || e), 'error');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  };
+  }, [onNotify]);
 
   useEffect(() => {
-    loadList();
-  }, [page, pageSize, groupId, ownerId, filterTab, sortBy, sortDir, refreshToken]);
+    void loadList();
+  }, [listQuery, refreshToken, currentUser.id, currentUser.teamId, loadList]);
 
   const toggleSort = (col: SortColumn) => {
     let nextBy: SortColumn = col;
@@ -176,16 +205,31 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
-  const handleOpenBrowser = async (item: BrowserProfile) => {
-    setList((prev) => prev.map((p) => (p.id === item.id ? { ...p, status: 2 } : p)));
+  const handleOpenBrowser = async (item: BrowserProfile, ordinary = false) => {
+    if (!isMyGoDesktop) {
+      setList((prev) => prev.map((p) => (p.id === item.id ? { ...p, status: 2 } : p)));
+    }
     try {
-      await api.openBrowser(item.id);
+      if (ordinary) await openMyGoOrdinaryWindow(item.id);
+      else await api.openBrowser(item.id);
       onStatsChange();
       await loadList();
     } catch (e: unknown) {
       onNotify(String((e as Error).message || e), 'error');
       await loadList();
     }
+  };
+
+  const handleOpenOrdinary = async (item: BrowserProfile) => {
+    const session = getAuthToken();
+    const server = getBackendUrl();
+    const accepted = await confirmDialog({
+      title: `以普通模式打开「${item.name}」`,
+      message: '本次使用 Chromium 的普通配置，继续使用原资料目录、代理及启动前清理设置。需要原配置时仍可使用正式版打开。',
+      confirmText: '打开',
+    });
+    if (!accepted || session !== getAuthToken() || server !== getBackendUrl()) return;
+    await handleOpenBrowser(item, true);
   };
 
   const handleCloseBrowser = async (item: BrowserProfile) => {
@@ -210,12 +254,19 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
 
   const handleBatchClose = async (targets: string[]) => {
     if (!targets.length) return onNotify('没有正在运行的窗口', 'info');
-    for (const id of targets) {
-      await api.closeBrowser(id).catch(() => { });
+    try {
+      const { confirmed, failed, firstError } = await api.closeSelectedBrowsers(targets);
+      if (failed.length) {
+        onNotify(`已确认关闭 ${confirmed.length} 个窗口，${failed.length} 个未确认关闭。${firstError}`, 'error');
+      } else {
+        onNotify(`已确认关闭 ${confirmed.length} 个窗口`, 'success');
+      }
+    } catch (e) {
+      notifyError(e);
+    } finally {
+      onStatsChange();
+      await loadList();
     }
-    onStatsChange();
-    await loadList();
-    onNotify('已关闭选中窗口', 'success');
   };
 
   const handleBatchClearCache = async (ids: string[]) => {
@@ -241,8 +292,8 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
     });
     if (!ok) return;
     try {
-      await api.clearBrowsersCookies(ids);
-      onNotify('清除窗口Cookie成功', 'success');
+      const result = await api.clearBrowsersCookies(ids);
+      onNotify(`已清理 ${result.count} 个窗口的 Cookie`, result.count ? 'success' : 'info');
     } catch (e: unknown) {
       onNotify(String((e as Error).message || e), 'error');
     }
@@ -284,13 +335,16 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
     });
     if (!ok) return;
     try {
-      await api.deleteBrowsers(ids);
-      setSelectedIds((prev) => prev.filter((x) => !ids.includes(x)));
-      onStatsChange();
-      await loadList();
-      onNotify('删除成功', 'success');
+      const result = await api.deleteBrowsers(ids);
+      const removed = new Set(result?.ids ?? ids);
+      setSelectedIds((prev) => prev.filter((x) => !removed.has(x)));
+      const message = result ? `已删除 ${removed.size} 个窗口` : '删除请求已处理';
+      onNotify(result?.cacheWarning ? message + '。' + result.cacheWarning : message, result?.cacheWarning ? 'error' : 'success');
     } catch (e: unknown) {
       onNotify(String((e as Error).message || e), 'error');
+    } finally {
+      onStatsChange();
+      await loadList();
     }
   };
 
@@ -309,8 +363,15 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
 
   const handleDuplicate = async (item: BrowserProfile) => {
     try {
+      if (isMyGoDesktop) {
+        const result = await api.cloneBrowser(item.id, 1, false);
+        onStatsChange();
+        await loadList();
+        onNotify(`成功复制 ${result.count} 个窗口`, 'success');
+        return;
+      }
       const fp = await api.randomFingerprint(item.browserFingerPrint.osName);
-      await api.saveBrowser({
+      const saved = await api.saveBrowser({
         ...item,
         id: '',
         seq: 0,
@@ -319,7 +380,7 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
       });
       onStatsChange();
       await loadList();
-      onNotify('已复制窗口并重新随机化指纹', 'success');
+      onNotify(saved.localSaveWarning || '已复制窗口并重新随机化指纹', saved.localSaveWarning ? 'error' : 'success');
     } catch (e: unknown) {
       onNotify(String((e as Error).message || e), 'error');
     }
@@ -362,14 +423,18 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
 
   const handleBatchRestart = async () => {
     if (!selectedIds.length) return onNotify('请先勾选窗口', 'info');
-    for (const id of selectedIds) {
-      await api.closeBrowser(id).catch(() => { });
-    }
     try {
-      await api.batchOpenBrowsers(selectedIds);
-      onNotify(`正在批量重启 ${selectedIds.length} 个窗口`, 'info');
+      const { confirmed, failed, firstError } = await api.restartSelectedBrowsers(selectedIds);
+      if (failed.length) {
+        onNotify(`${confirmed.length} 个窗口已加入启动队列，${failed.length} 个未确认关闭。${firstError}`, 'error');
+      } else {
+        onNotify(`已加入启动队列，共 ${confirmed.length} 个窗口`, 'info');
+      }
     } catch (e: unknown) {
       notifyError(e);
+    } finally {
+      onStatsChange();
+      await loadList();
     }
   };
 
@@ -482,8 +547,12 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
   const canRecycle = hasPerm('browser:delete:recycle') || hasPerm('browser:delete:forever');
 
   const rowMenu = (item: BrowserProfile): MenuEntry[] => [
+    isMyGoDesktop && item.status === 0 && hasPerm('browser:open') && {
+      label: '以普通模式打开',
+      onSelect: () => handleOpenOrdinary(item),
+    },
     { label: '编辑窗口', onSelect: () => openEditor(item) },
-    { label: '随机新指纹', onSelect: () => handleRandomFingerprint(item) },
+    !isMyGoDesktop && { label: '随机新指纹', onSelect: () => handleRandomFingerprint(item) },
     { label: '复制窗口', onSelect: () => handleDuplicate(item) },
     { label: '清理缓存', onSelect: () => handleBatchClearCache([item.id]) },
     { label: '清除 Cookie', onSelect: () => handleBatchClearCookies([item.id]) },
@@ -539,11 +608,19 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
       <div className="toolbar">
         <div className="flex items-center gap-2 flex-wrap">
           <SearchBox
-            value={keyword}
-            onChange={setKeyword}
+            value={searchText}
+            onChange={(value) => {
+              searchDraft.current = value;
+              setSearchText(value);
+            }}
             onSearch={() => {
-              setPage(0);
-              loadList();
+              const nextKeyword = searchDraft.current.trim();
+              if (page === 0 && nextKeyword === keyword) {
+                void loadList();
+              } else {
+                setKeyword(nextKeyword);
+                setPage(0);
+              }
             }}
             placeholder="搜索名称、序号、IP 或备注"
             className="w-64 max-lg:w-40"
@@ -602,8 +679,8 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
               hasPerm('recycle:list') && onOpenRecycle && { label: '窗口回收站', onSelect: onOpenRecycle },
               'divider',
               { label: '导出窗口', onSelect: () => setIoMode('export') },
-              { label: '导出 Cookie', onSelect: () => setIoMode('exportCookies') },
-              { label: '更新 Cookie', onSelect: () => setIoMode('importCookies') },
+              !isMyGoDesktop && { label: '导出 Cookie', onSelect: () => setIoMode('exportCookies') },
+              !isMyGoDesktop && { label: '更新 Cookie', onSelect: () => setIoMode('importCookies') },
             ]}
           >
             <span>更多</span>
@@ -614,15 +691,16 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
       </div>
 
       <WindowTable
-        list={list}
+        list={pendingWindows.size ? list.map(item => pendingWindows.has(item.id) && item.status === 0 ? { ...item, status: 2 } : item) : list}
         groups={groups}
         loading={loading}
-        filtered={filterTab !== 'all' || Boolean(groupId || ownerId || keyword.trim())}
+        filtered={filterTab !== 'all' || Boolean(groupId || ownerId || keyword)}
         showOwner={currentUser.userType <= 3}
         selectedIds={selectedIds}
         sortBy={sortBy}
         sortDir={sortDir}
         openingMessages={openingMessages}
+        nativeProgress={pendingWindows}
         onSort={toggleSort}
         onToggleAll={toggleAll}
         onToggleOne={toggleOne}
@@ -634,9 +712,9 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
         onOpen={handleOpenBrowser}
         onClose={handleCloseBrowser}
         onStopOpening={(item) => api.stopOpeningBrowser(item.id).catch(notifyError)}
-        onBringToFront={(item) => api.bringToFront(item.id).catch(() => { })}
+        onBringToFront={(item) => api.bringToFront(item.id).catch(notifyError)}
         onToggleFavorite={(item) => handleSetFavorite([item.id], !item.isFavorite)}
-        onCopyTotp={handleCopyTotp}
+        onCopyTotp={isMyGoDesktop ? undefined : handleCopyTotp}
         rowMenu={rowMenu}
       />
 
@@ -737,7 +815,6 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
       {transferTarget && (
         <TransferDialog
           target={transferTarget}
-          teamUsers={teamUsers}
           groups={groups}
           onClose={() => setTransferTarget(null)}
           onDone={refreshAll}

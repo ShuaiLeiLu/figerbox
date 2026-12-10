@@ -12,6 +12,7 @@ services:
     environment:
       - BIT_BIND_HOST=0.0.0.0
       - BIT_BACKEND_PORT=54545
+      - BIT_NATIVE_WINDOW_PREVIEW=${BIT_NATIVE_WINDOW_PREVIEW:-1}
       - BIT_DATA_DIR=/data
       - TZ=Asia/Shanghai
       - RUST_LOG=info

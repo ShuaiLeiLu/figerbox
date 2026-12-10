@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { access, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { copyVerifiedKernel } from './verified-kernel-tree.mjs';
+
+test('offline packaging verifies every staged file in flat and wrapped runtimes',async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(),'fingerbox-tree-qa-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const source = path.join(root,'source');
+  const nested = path.join(source,'fixture');
+  await mkdir(path.join(nested,'locales'),{recursive:true});
+  const files = [['chrome.dll','dll'],['chrome.exe','exe'],['locales/test.pak','locale'],['resources.pak','resources']];
+  for (const [name,data] of files) await writeFile(path.join(nested,name),data);
+  const sha = input => createHash('sha256').update(input).digest('hex');
+  const entry = {url:'https://example.invalid/fixture.zip',treeSha256:{win32:sha(JSON.stringify(files.map(([name,data])=>[name,sha(data)])))}};
+  const copy = (src,label) => copyVerifiedKernel(src,path.join(root,label),entry);
+  await writeFile(path.join(nested,'debug.log'),'local runtime log fixture');
+  await copy(nested,'flat');
+  await copy(source,'wrapped');
+  await assert.rejects(access(path.join(root,'flat','debug.log')),{code:'ENOENT'});
+  await assert.rejects(access(path.join(root,'wrapped','fixture','debug.log')),{code:'ENOENT'});
+  await access(path.join(nested,'debug.log'));
+  await writeFile(path.join(nested,'locales/test.pak'),'tamper');
+  await assert.rejects(copy(source,'changed'),/不一致/);
+  await rm(path.join(nested,'locales/test.pak'));
+  await assert.rejects(copy(source,'missing'),/不一致/);
+  await writeFile(path.join(nested,'locales/test.pak'),'locale');
+  await writeFile(path.join(source,'unexpected.dll'),'extra');
+  await assert.rejects(copy(source,'extra'),/不一致/);
+  await symlink(path.join(nested,'locales'),path.join(nested,'link'),process.platform==='win32'?'junction':'dir');
+  await assert.rejects(copy(nested,'linked'),/链接/);
+});

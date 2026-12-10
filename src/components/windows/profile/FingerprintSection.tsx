@@ -22,18 +22,64 @@ const FALLBACK_KERNEL_VERSIONS: { major: string; version: string; sizeMb: number
   { major: '129', version: '129.0.6668.100', sizeMb: 356 },
 ];
 
+const STARTUP_OPTIONS = new Map([
+  ['--force-dark-mode', '深色模式'],
+  ['--start-maximized', '以最大化窗口打开'],
+  ['--start-fullscreen', '以全屏打开'],
+  ['--mute-audio', '启动静音'],
+  ['--disable-gpu', '关闭硬件加速'],
+]);
+
+function StartupOptions({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const current = value.split(',').map((flag) => flag.trim()).filter(Boolean);
+  const selected = new Set(current.filter((flag) => STARTUP_OPTIONS.has(flag)));
+  const hasLegacyOptions = current.some((flag) => !STARTUP_OPTIONS.has(flag));
+
+  return (
+    <fieldset className="space-y-2">
+      <legend className="form-label">启动选项</legend>
+      <div className="grid grid-cols-2 gap-2">
+        {Array.from(STARTUP_OPTIONS, ([flag, label]) => (
+          <label key={flag} className="flex items-center gap-1.5 text-fine text-ink-80">
+            <input
+              type="checkbox"
+              checked={selected.has(flag)}
+              onChange={(event) => {
+                if (event.target.checked) selected.add(flag);
+                else selected.delete(flag);
+                onChange([...selected].join(','));
+              }}
+            />
+            {label}
+          </label>
+        ))}
+      </div>
+      {hasLegacyOptions && (
+        <div className="flex flex-wrap items-center gap-2 text-fine text-warning-dark">
+          <span>旧配置含当前客户端不支持的启动参数。修改此处选项时会替换旧参数。</span>
+          <button type="button" className="link" onClick={() => onChange([...selected].join(','))}>
+            清除不支持的参数
+          </button>
+        </div>
+      )}
+    </fieldset>
+  );
+}
+
 interface FingerprintSectionProps {
+  ordinary: boolean;
   fp: BrowserFingerPrint;
   handleRandomFp: (osName?: string) => Promise<void>;
   updateFp: (patch: Partial<BrowserFingerPrint>) => void;
 }
 
-export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, handleRandomFp, updateFp }) => {
+export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ ordinary, fp, handleRandomFp, updateFp }) => {
   const [kernelStatus, setKernelStatus] = useState<KernelStatus | null>(null);
+  const [kernelStatusFailed, setKernelStatusFailed] = useState(false);
   const [dlError, setDlError] = useState('');
 
   useEffect(() => {
-    api.kernelStatus().then(setKernelStatus).catch(() => {});
+    api.kernelStatus().then(setKernelStatus).catch(() => setKernelStatusFailed(true));
   }, []);
 
   useEffect(() => {
@@ -47,7 +93,7 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
   const kernels: KernelVersionItem[] =
     kernelStatus?.kernels && kernelStatus.kernels.length > 0
       ? kernelStatus.kernels
-      : FALLBACK_KERNEL_VERSIONS.map((k) => ({
+      : ordinary ? [] : FALLBACK_KERNEL_VERSIONS.map((k) => ({
           ...k,
           downloadable: true,
           installed: k.major === '148',
@@ -60,9 +106,14 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
 
   const currentMajor = String(fp.coreVersion || '148').trim().split('.')[0] || '148';
   const selectedKernel = kernels.find((k) => k.major === currentMajor) || null;
+  const canInstallSelectedKernel = selectedKernel?.downloadable || (ordinary && selectedKernel?.offlineAvailable);
 
   const handleSelectCoreVersion = (major: string) => {
     setDlError('');
+    if (ordinary) {
+      updateFp({ coreVersion: major });
+      return;
+    }
     const target = kernels.find((k) => k.major === major);
     const fullVer = target?.version || `${major}.0.0.0`;
     const curUa = String(fp.userAgent || '');
@@ -77,7 +128,7 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
   };
 
   const handleDownloadSelectedKernel = async () => {
-    if (!selectedKernel || !selectedKernel.downloadable) return;
+    if (!selectedKernel || !canInstallSelectedKernel) return;
     setDlError('');
     try {
       await api.downloadKernel(selectedKernel.major);
@@ -88,13 +139,34 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
     }
   };
 
+  const windowSizeFields = (
+    <>
+      <Field label="窗口宽度">
+        <input
+          type="number"
+          value={fp.openWidth}
+          onChange={(e) => updateFp({ openWidth: Number(e.target.value) })}
+          className="field w-full"
+        />
+      </Field>
+      <Field label="窗口高度">
+        <input
+          type="number"
+          value={fp.openHeight}
+          onChange={(e) => updateFp({ openHeight: Number(e.target.value) })}
+          className="field w-full"
+        />
+      </Field>
+    </>
+  );
+
   return (
   <>
-    <SectionHeading title="指纹设置" />
+    <SectionHeading title={ordinary ? '内核与窗口' : '指纹设置'} />
     <div className="space-y-4">
       {/* 5.1 浏览器与系统 */}
       <div className="rounded-md border border-black/[0.05] bg-parchment/75 p-4 space-y-3">
-        <div className="text-caption font-semibold text-ink-80">浏览器与系统</div>
+        {!ordinary && <div className="text-caption font-semibold text-ink-80">浏览器与系统</div>}
         <div className="grid grid-cols-3 gap-3">
           <Field label="浏览器内核版本">
             <select
@@ -104,16 +176,17 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
             >
               {!selectedKernel && (
                 <option value={currentMajor}>
-                  Chrome {currentMajor}（无独立内核包 · 建议切换）
+                  Chrome {currentMajor}{ordinary ? '' : '（无独立内核包 · 建议切换）'}
                 </option>
               )}
               {kernels.map((k) => (
-                <option key={k.major} value={k.major}>
+                <option key={k.major} value={k.major} disabled={ordinary && !k.installed && !k.offlineAvailable && !k.downloadable}>
                   Chrome {k.major} {k.installed ? '（已安装）' : `（未安装 · ${k.sizeMb}MB）`}
                 </option>
               ))}
             </select>
           </Field>
+          {ordinary ? windowSizeFields : <>
           <Field label="操作系统">
             <select
               value={fp.osName}
@@ -132,6 +205,7 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
               className="field w-full"
             />
           </Field>
+          </>}
         </div>
 
         {/* Inline Kernel Status / One-Click Auto-Download Banner */}
@@ -142,7 +216,9 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
                 <div className="flex items-center justify-between text-primary font-medium tnum">
                   <span className="inline-flex items-center gap-1.5">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    {selectedKernel.downloadMessage || `正在下载 Chrome ${selectedKernel.major} 真实内核...`}
+                    {selectedKernel.downloadMessage || (ordinary
+                      ? `正在${selectedKernel.offlineAvailable ? '安装' : '下载'} Chrome ${selectedKernel.major} 内核…`
+                      : `正在下载 Chrome ${selectedKernel.major} 真实内核...`)}
                   </span>
                   <span>{Math.round(selectedKernel.downloadPercent)}%</span>
                 </div>
@@ -156,17 +232,22 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
             ) : (
               <>
                 <div className="text-ink-80">
-                  本地尚未安装 <span className="font-semibold text-ink">Chrome {selectedKernel.major}</span>（{selectedKernel.version}），保存后启动窗口也会自动按需下载真实内核。
+                  本地尚未安装 <span className="font-semibold text-ink">Chrome {selectedKernel.major}</span>（{selectedKernel.version}）
+                  {ordinary
+                    ? selectedKernel.offlineAvailable ? '，可从安装包准备内核。' : canInstallSelectedKernel ? '，可下载后使用。' : '，请选用可用内核。'
+                    : '，保存后启动窗口也会自动按需下载真实内核。'}
                   {dlError && <div className="text-danger text-micro mt-0.5">{dlError}</div>}
                 </div>
-                <button
+                {(!ordinary || canInstallSelectedKernel) && <button
                   type="button"
                   onClick={handleDownloadSelectedKernel}
                   className="btn btn-primary !h-7 !px-3 !text-micro shrink-0"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  立即下载 ({selectedKernel.sizeMb}MB)
-                </button>
+                  {ordinary && selectedKernel.offlineAvailable
+                    ? selectedKernel.downloadFailed || dlError ? '重新安装' : '从安装包安装'
+                    : `立即下载 (${selectedKernel.sizeMb}MB)`}
+                </button>}
               </>
             )}
           </div>
@@ -174,10 +255,17 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
         {selectedKernel && selectedKernel.installed && (
           <div className="flex items-center gap-1.5 text-micro text-success-dark">
             <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-            <span>已就绪真实 C++ 指纹内核 Chrome {selectedKernel.version}（非版本伪装）</span>
+            <span>{ordinary ? `Chrome ${selectedKernel.version} 内核已就绪` : `已就绪真实 C++ 指纹内核 Chrome ${selectedKernel.version}（非版本伪装）`}</span>
           </div>
         )}
-        {!selectedKernel && (() => {
+        {ordinary && !selectedKernel && (
+          <p className="text-micro text-ink-60">
+            {kernelStatus
+              ? `未找到 Chrome ${currentMajor} 内核，可选择其他已安装或可安装的版本。`
+              : kernelStatusFailed ? '无法读取本机内核状态。' : '正在读取本机内核状态…'}
+          </p>
+        )}
+        {!ordinary && !selectedKernel && (() => {
           const curNum = Number(currentMajor) || 148;
           const installedKernels = kernels.filter((k) => k.installed);
           const pool = installedKernels.length > 0 ? installedKernels : kernels;
@@ -204,7 +292,7 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
             </div>
           );
         })()}
-        {fp.osName && fp.osName !== 'Windows' && (
+        {!ordinary && fp.osName && fp.osName !== 'Windows' && (
           <div className="flex items-center gap-1.5 text-micro text-warning-dark">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             <span>
@@ -212,7 +300,7 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
             </span>
           </div>
         )}
-        <div>
+        {!ordinary && <div>
           <div className="flex items-center justify-between mb-1">
             <label className="text-fine text-ink-60">User-Agent</label>
             <button
@@ -230,9 +318,13 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
             placeholder="建议自动生成"
             className="field w-full font-mono"
           />
-        </div>
+        </div>}
+        {ordinary && (
+          <StartupOptions value={fp.launchArgs || ''} onChange={(launchArgs) => updateFp({ launchArgs })} />
+        )}
       </div>
 
+      {!ordinary && <>
       {/* 5.2 区域与网络 */}
       <div className="rounded-md border border-black/[0.05] bg-parchment/75 p-4 space-y-3">
         <div className="text-caption font-semibold text-ink-80">区域与网络</div>
@@ -355,22 +447,7 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
       <div className="rounded-md border border-black/[0.05] bg-parchment/75 p-4 space-y-3">
         <div className="text-caption font-semibold text-ink-80">显示与图形</div>
         <div className="grid grid-cols-3 gap-3">
-          <Field label="窗口宽度">
-            <input
-              type="number"
-              value={fp.openWidth}
-              onChange={(e) => updateFp({ openWidth: Number(e.target.value) })}
-              className="field w-full"
-            />
-          </Field>
-          <Field label="窗口高度">
-            <input
-              type="number"
-              value={fp.openHeight}
-              onChange={(e) => updateFp({ openHeight: Number(e.target.value) })}
-              className="field w-full"
-            />
-          </Field>
+          {windowSizeFields}
           <Field label="分辨率">
             <select
               value={fp.resolution}
@@ -398,8 +475,8 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
           </Field>
           <Field label="WebGL 图像">
             <select
-              value={fp.webGL}
-              onChange={(e) => updateFp({ webGL: e.target.value })}
+              value={fp.webGl}
+              onChange={(e) => updateFp({ webGl: e.target.value })}
               className="field w-full"
             >
               <option value="0">随机噪声（C++ 底层）</option>
@@ -605,6 +682,7 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ fp, hand
           />
         </Field>
       </div>
+      </>}
     </div>
   </>
   );

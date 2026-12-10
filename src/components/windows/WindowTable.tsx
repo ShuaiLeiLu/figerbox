@@ -31,6 +31,7 @@ interface WindowTableProps {
   sortBy: SortColumn;
   sortDir: 'asc' | 'desc';
   openingMessages: Record<string, string>;
+  nativeProgress?: ReadonlyMap<string, string>;
   onSort: (col: SortColumn) => void;
   onToggleAll: () => void;
   onToggleOne: (id: string) => void;
@@ -44,7 +45,7 @@ interface WindowTableProps {
   onStopOpening: (item: BrowserProfile) => void;
   onBringToFront: (item: BrowserProfile) => void;
   onToggleFavorite: (item: BrowserProfile) => void;
-  onCopyTotp: (item: BrowserProfile) => void;
+  onCopyTotp?: (item: BrowserProfile) => void;
   rowMenu: (item: BrowserProfile) => MenuEntry[];
 }
 
@@ -213,6 +214,7 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
             list.map((item) => {
               const selected = selectedIds.includes(item.id);
               const openMsg = openingMessages[item.id];
+              const nativeMsg = props.nativeProgress?.get(item.id);
               const fp = item.browserFingerPrint;
               const created = splitDateTime(item.createdTime);
               const lastOpen = formatLastOpen(item.lastOpenTime);
@@ -366,9 +368,9 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
                         运行中
                       </span>
                     ) : item.status === 2 ? (
-                      <span className="tag tag-warning" title={openMsg || '正在启动'}>
+                      <span className="tag tag-warning max-w-full" title={nativeMsg || openMsg || '正在启动'}>
                         <Loader2 className="w-3 h-3 animate-spin" />
-                        启动中
+                        <span className="truncate">{nativeMsg || '启动中'}</span>
                       </span>
                     ) : (
                       <span className="text-fine text-ink-48">未启动</span>
@@ -376,10 +378,10 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
                   </td>
 
                   <td className="!py-3.5 text-center overflow-hidden">
-                    {item.faSecretKey ? (
+                    {item.faSecretKey && props.onCopyTotp ? (
                       <button
                         type="button"
-                        onClick={() => props.onCopyTotp(item)}
+                        onClick={() => props.onCopyTotp?.(item)}
                         title="点击复制当前 2FA 验证码"
                         className="px-2 py-0.5 rounded-xs bg-primary-soft text-primary text-micro font-semibold hover:bg-primary hover:text-white transition-colors"
                       >

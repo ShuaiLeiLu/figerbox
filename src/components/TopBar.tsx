@@ -1,3 +1,4 @@
+import { desktopHost } from '../desktopHost';
 import React, { useState } from 'react';
 import {
   ChevronDown,
@@ -8,6 +9,7 @@ import {
   Minus,
   RefreshCw,
   ShieldCheck,
+  Users,
   Square,
   X,
 } from 'lucide-react';
@@ -23,6 +25,7 @@ interface TopBarProps {
   onRefreshAll: () => void;
   onOpenKernelModal: () => void;
   onOpenFeedback: () => void;
+  onSwitchAccount: () => void;
   onLogout: () => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
@@ -41,6 +44,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onRefreshAll,
   onOpenKernelModal,
   onOpenFeedback,
+  onSwitchAccount,
   onLogout,
   onNotify,
 }) => {
@@ -241,6 +245,10 @@ export const TopBar: React.FC<TopBarProps> = ({
                 onSelect: () => setPwdModalOpen(true),
               },
               {
+                label: <><Users className="w-4 h-4 text-ink-60" /><span>切换账号</span></>,
+                onSelect: onSwitchAccount,
+              },
+              {
                 label: (
                   <>
                     <LogOut className="w-4 h-4" />
@@ -263,7 +271,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <div className="w-px h-4 bg-black/[0.08] mx-1" />
 
           <button
-            onClick={() => window.bitElectron?.minimize()}
+            onClick={() => desktopHost?.minimize()}
             title="最小化"
             aria-label="最小化"
             className="w-8 h-7 flex items-center justify-center rounded-xs text-ink-60 hover:text-ink hover:bg-black/[0.06]"
@@ -271,7 +279,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <Minus className="w-3.5 h-3.5" />
           </button>
           <button
-            onClick={() => window.bitElectron?.toggleMaximize()}
+            onClick={() => desktopHost?.toggleMaximize()}
             title="最大化 / 还原"
             aria-label="最大化或还原"
             className="w-8 h-7 flex items-center justify-center rounded-xs text-ink-60 hover:text-ink hover:bg-black/[0.06]"
@@ -279,7 +287,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <Square className="w-3 h-3" />
           </button>
           <button
-            onClick={() => window.bitElectron?.close()}
+            onClick={() => desktopHost?.close()}
             title="关闭"
             aria-label="关闭"
             className="w-8 h-7 flex items-center justify-center rounded-xs text-ink-60 hover:text-white hover:bg-danger"

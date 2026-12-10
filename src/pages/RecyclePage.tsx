@@ -133,16 +133,15 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
   const handleConfirmDelete = async () => {
     setSubmitting(true);
     try {
-      if (deleteDialog.mode === 'all') {
-        await api.deleteAllRecycleForever();
-      } else {
-        await api.deleteRecycleForever(deleteDialog.ids);
-      }
+      const result = deleteDialog.mode === 'all'
+        ? await api.deleteAllRecycleForever()
+        : await api.deleteRecycleForever(deleteDialog.ids);
       setDeleteDialog({ mode: 'none', ids: [] });
       setSelectedIds([]);
       onStatsChange();
       await loadList();
-      onNotify('删除成功', 'success');
+      if (result.cacheWarning) onNotify('服务端已处理删除请求。' + result.cacheWarning, 'error');
+      else onNotify(`已从回收站删除 ${result.count} 个窗口`, 'success');
     } catch (e: unknown) {
       onNotify(String((e as Error).message || e), 'error');
     } finally {

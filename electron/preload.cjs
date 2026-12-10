@@ -4,7 +4,7 @@ contextBridge.exposeInMainWorld('bitElectron', {
   getBackendUrl: () => ipcRenderer.invoke('get-backend-url'),
   getBackendPort: () => ipcRenderer.invoke('get-backend-port'),
   setBackendUrl: (url) => ipcRenderer.invoke('set-backend-url', url),
-  setAuthToken: (token) => ipcRenderer.invoke('set-auth-token', token),
+  setAuthToken: (token, switchingAccount = false) => ipcRenderer.invoke('set-auth-token', token, switchingAccount),
   minimize: () => ipcRenderer.send('win-minimize'),
   toggleMaximize: () => ipcRenderer.send('win-toggle-maximize'),
   close: () => ipcRenderer.send('win-close'),

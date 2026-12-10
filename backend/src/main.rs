@@ -6,8 +6,10 @@ mod feedback;
 mod fingerprint;
 mod kernel;
 mod models;
+mod native_launch;
 mod proxy;
-mod win32;
+mod profile_cleanup;
+mod profile_snapshot;
 
 use api::{build_router, AppState};
 use anyhow::Context;
@@ -15,12 +17,11 @@ use browser::BrowserManager;
 use db::Database;
 use kernel::KernelManager;
 use models::SseMessage;
-use proxy::ProxyBridgePool;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::broadcast;
-use tracing::{error, info};
+use tracing::info;
 
 fn is_production() -> bool {
     std::env::var("BIT_ENV").as_deref() == Ok("production")
@@ -83,14 +84,8 @@ async fn main() -> anyhow::Result<()> {
 
     let (sse_tx, _) = broadcast::channel::<SseMessage>(256);
     let kernel = KernelManager::new(app_root.clone(), data_dir.clone(), db.clone(), sse_tx.clone());
-    let proxy_pool = ProxyBridgePool::new();
-    let browser = BrowserManager::new(
-        db.clone(),
-        kernel.clone(),
-        proxy_pool.clone(),
-        default_cache_dir.clone(),
-        sse_tx.clone(),
-    );
+    let browser = BrowserManager::new(db.clone(), default_cache_dir.clone(), sse_tx.clone())
+        .context("从 PostgreSQL 恢复原生窗口登记失败")?;
 
     let bind_host = std::env::var("BIT_BIND_HOST").unwrap_or_else(|_| "0.0.0.0".into());
     let bind_ip: [u8; 4] = if bind_host == "127.0.0.1" {
@@ -116,7 +111,7 @@ async fn main() -> anyhow::Result<()> {
 
     let state = AppState {
         db: db.clone(),
-        browser: browser.clone(),
+        browser,
         desktop: Default::default(),
         kernel,
         sse_tx: sse_tx.clone(),
@@ -136,13 +131,9 @@ async fn main() -> anyhow::Result<()> {
     // Print machine-readable ready line for Electron parent process
     println!("BACKEND_READY port={}", port);
 
-    let shutdown_browser = browser.clone();
-    let shutdown_signal = async move {
+    let shutdown_signal = async {
         let _ = tokio::signal::ctrl_c().await;
-        info!("Shutting down Rust backend, closing all browsers...");
-        if let Err(e) = shutdown_browser.close_all().await {
-            error!("Error closing browsers on shutdown: {}", e);
-        }
+        info!("Shutting down Rust service");
     };
 
     axum::serve(listener, router)

@@ -1,15 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import { desktopHost } from '../desktopHost';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Eye, EyeOff, Globe, Loader2, Minus, ShieldCheck, Square, Users, X } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { Segment } from '../components/ui';
-import { api, setAuthToken } from '../api';
-import type { UserAccount } from '../types';
+import { forgetAccount, legacyUsername, markAccountExpired, readSavedToken, rememberAccount, savedAccounts } from '../savedAccounts';
+import { api, ExpiredSessionError, getBackendUrl, setAuthToken } from '../api';
 
 interface LoginPageProps {
-  onSuccess: (user: UserAccount) => void;
+  onSuccess: () => void;
 }
-
-const REMEMBER_KEY = 'fingerbox_remember_creds';
 
 const SLIDES = [
   {
@@ -32,7 +31,8 @@ const SLIDES = [
 export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [slideIdx, setSlideIdx] = useState(0);
-  const [username, setUsername] = useState('');
+  const [username, setUsername] = useState(legacyUsername);
+  const passwordInput = useRef<HTMLInputElement>(null);
   const [password, setPassword] = useState('');
   const [confirmPwd, setConfirmPwd] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -43,18 +43,50 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [accounts, setAccounts] = useState<Awaited<ReturnType<typeof savedAccounts>>>([]);
+  const server = getBackendUrl();
 
   useEffect(() => {
+    let active = true;
+    savedAccounts(server).then(rows => { if (active) setAccounts(rows); })
+      .catch(() => { if (active) setError('无法读取本机账号记录'); });
+    return () => { active = false; };
+  }, [server]);
+
+  const removeAccount = async (id: string) => {
+    await forgetAccount(server, id);
+    setAccounts(rows => rows.filter(row => row.id !== id));
+  };
+
+  const enterAccount = async (account: typeof accounts[number]) => {
+    setError('');
+    setUsername(account.username);
+    setPassword('');
+    setRequire2fa(false);
+    setTotpCode('');
+    if (account.requiresLogin) {
+      passwordInput.current?.focus();
+      return;
+    }
+    setLoading(true);
     try {
-      const saved = localStorage.getItem(REMEMBER_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed.username) setUsername(parsed.username);
-        if (parsed.password) setPassword(parsed.password);
-        setRemember(true);
+      const token = await readSavedToken(server, account.id);
+      if (!token) throw new ExpiredSessionError('账号记录已失效，请重新登录');
+      const user = await api.me(token);
+      if (user.id !== account.id) throw new ExpiredSessionError('账号记录已失效，请重新登录');
+      await setAuthToken(token);
+      onSuccess();
+    } catch (err) {
+      if (err instanceof ExpiredSessionError) {
+        await markAccountExpired(server, account).catch(() => {});
+        setAccounts(rows => rows.map(row => row.id === account.id ? { ...row, requiresLogin: true } : row));
+        passwordInput.current?.focus();
       }
-    } catch { }
-  }, []);
+      setError(err instanceof Error ? err.message : '无法切换账号，请重试');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -65,6 +97,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     setError('');
     if (!username.trim() || !password) {
       setError('请输入用户名和密码');
@@ -98,13 +131,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
         throw new Error('登录返回数据异常');
       }
 
-      await setAuthToken(res.token);
-      if (remember && mode === 'login') {
-        localStorage.setItem(REMEMBER_KEY, JSON.stringify({ username: username.trim(), password }));
-      } else if (!remember) {
-        localStorage.removeItem(REMEMBER_KEY);
+      if (remember) {
+        await rememberAccount(server, res.user, res.token).catch(() => {
+          throw new Error('无法保存本机登录会话，请取消勾选「在本机记住账号」后重试');
+        });
+      } else if (accounts.some(account => account.id === res.user?.id)) {
+        await forgetAccount(server, res.user.id);
       }
-      onSuccess(res.user);
+      await setAuthToken(res.token, { remember });
+      onSuccess();
     } catch (err: unknown) {
       const msg = String((err as Error).message || err);
       setError(msg.includes('Failed to fetch') ? '无法连接到服务，请检查网络后重试' : msg);
@@ -116,7 +151,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
   const activeSlide = SLIDES[slideIdx];
 
   const switchMode = (next: 'login' | 'register') => {
+    if (loading) return;
     setMode(next);
+    setRequire2fa(false);
+    setTotpCode('');
     setError('');
   };
 
@@ -131,7 +169,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
         </div>
         <div className="app-no-drag flex items-center gap-1">
           <button
-            onClick={() => window.bitElectron?.minimize()}
+            onClick={() => desktopHost?.minimize()}
             title="最小化"
             aria-label="最小化"
             className="w-8 h-7 flex items-center justify-center rounded-xs text-ink-60 hover:text-ink hover:bg-black/[0.06]"
@@ -139,7 +177,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
             <Minus className="w-3.5 h-3.5" />
           </button>
           <button
-            onClick={() => window.bitElectron?.toggleMaximize()}
+            onClick={() => desktopHost?.toggleMaximize()}
             title="最大化 / 还原"
             aria-label="最大化或还原"
             className="w-8 h-7 flex items-center justify-center rounded-xs text-ink-60 hover:text-ink hover:bg-black/[0.06]"
@@ -147,7 +185,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
             <Square className="w-3 h-3" />
           </button>
           <button
-            onClick={() => window.bitElectron?.close()}
+            onClick={() => desktopHost?.close()}
             title="关闭"
             aria-label="关闭"
             className="w-8 h-7 flex items-center justify-center rounded-xs text-ink-60 hover:text-white hover:bg-danger"
@@ -229,6 +267,28 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
               />
             </div>
 
+            {mode === 'login' && accounts.length > 0 && (
+              <div className="mt-5">
+                <h2 className="form-label">本机已登录账号</h2>
+                <ul className="max-h-40 overflow-y-auto divide-y divide-black/[0.06]">
+                  {accounts.map(account => (
+                    <li key={account.id} className="flex items-center gap-2 py-1">
+                      <button type="button" disabled={loading} onClick={() => enterAccount(account)}
+                        className="btn btn-pearl flex-1 min-w-0 justify-start" aria-label={`登录 ${account.username}`}>
+                        <Users className="w-4 h-4 shrink-0" />
+                        <span className="truncate">{account.username}</span>
+                        {account.requiresLogin && <span className="ml-auto shrink-0 text-fine text-ink-60">需重新登录</span>}
+                      </button>
+                      <button type="button" disabled={loading} className="btn-icon" title="移除此账号"
+                        aria-label={`移除 ${account.username}`} onClick={() => removeAccount(account.id).catch(() => setError('移除失败，请重试'))}>
+                        <X className="w-4 h-4" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             <form onSubmit={handleSubmit} className="mt-6 space-y-4">
               <div>
                 <label className="form-label" htmlFor="login-username">用户名</label>
@@ -236,7 +296,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
                   id="login-username"
                   autoFocus
                   value={username}
-                  onChange={(e) => setUsername(e.target.value)}
+                  onChange={(e) => { setUsername(e.target.value); setRequire2fa(false); setTotpCode(''); }}
                   placeholder={mode === 'login' ? '请输入用户名' : '3~30位字母、数字或下划线'}
                   className="field field-lg w-full"
                 />
@@ -260,6 +320,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
                 <div className="relative">
                   <input
                     id="login-password"
+                    ref={passwordInput}
                     type={showPwd ? 'text' : 'password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
@@ -311,7 +372,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
                 <div className="flex items-center justify-between gap-2 text-fine">
                   <label className="inline-flex items-center gap-2 text-ink-80 cursor-pointer">
                     <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-                    <span>记住登录密码</span>
+                    <span>在本机记住账号</span>
                   </label>
                   <span className="text-ink-48">忘记密码请联系管理员</span>
                 </div>

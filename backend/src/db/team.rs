@@ -7,6 +7,18 @@ use chrono::{Duration, Local};
 use std::collections::HashSet;
 use uuid::Uuid;
 
+pub struct ProfilePage<'a> {
+    pub page: i64,
+    pub page_size: i64,
+    pub group_id: &'a str,
+    pub owner_filter: &'a str,
+    pub scope_tab: &'a str,
+    pub keyword: &'a str,
+    pub sort_by: &'a str,
+    pub sort_dir: &'a str,
+    pub opened_ids: Option<&'a [String]>,
+}
+
 impl Database {
     pub(super) fn init_team_schema(&self) -> Result<()> {
         self.conn.exec_batch(
@@ -734,35 +746,37 @@ impl Database {
         Some(ids)
     }
 
-    pub fn can_access_profile(&self, user: &UserAccount, profile_id: &str) -> Result<bool> {
-        let Some(row) = self.conn.query_one(
-            "SELECT team_id, owner_id, group_id FROM profiles WHERE id = ?",
-            &[profile_id.into()],
-        )?
-        else {
-            return Ok(false);
-        };
-        if row.get_str(0) != user.team_id {
-            return Ok(false);
-        }
+    pub(super) fn profile_access_scope(user: &UserAccount, params: &mut Vec<SqlVal>) -> String {
+        Self::profile_visibility(user, params, true)
+    }
+
+    pub(super) fn profile_visibility(user: &UserAccount, params: &mut Vec<SqlVal>, include_shares: bool) -> String {
+        params.push(user.team_id.clone().into());
         if user.user_type <= 2 {
-            return Ok(true);
+            return "p.team_id = ?".into();
         }
-        let owner_id = row.get_str(1);
-        let group_id = row.get_str(2);
-        if let Some(vis) = self.get_visible_owner_ids(user) {
-            if vis.contains(&owner_id) {
-                return Ok(true);
-            }
+        let mut access = vec!["p.owner_id = ?".to_string()];
+        params.push(user.id.clone().into());
+        if user.user_type == 3 {
+            access.push("EXISTS (SELECT 1 FROM users u WHERE u.id = p.owner_id AND u.team_id = p.team_id AND u.manager_id = ?)".into());
+            params.push(user.id.clone().into());
         }
-        if !group_id.is_empty() && user.authorized_group_ids.contains(&group_id) {
-            return Ok(true);
+        let groups: Vec<_> = user.authorized_group_ids.iter().filter(|id| !id.is_empty()).collect();
+        if !groups.is_empty() {
+            access.push(format!("p.group_id IN ({})", vec!["?"; groups.len()].join(",")));
+            params.extend(groups.into_iter().map(|id| SqlVal::from(id.as_str())));
         }
-        let shared = self.conn.query_one(
-            "SELECT id FROM profile_shares WHERE profile_id = ? AND shared_with_user_id = ?",
-            &[profile_id.into(), user.id.clone().into()],
-        )?;
-        Ok(shared.is_some())
+        if include_shares {
+            access.push("EXISTS (SELECT 1 FROM profile_shares ps WHERE ps.profile_id = p.id AND ps.shared_with_user_id = ?)".into());
+            params.push(user.id.clone().into());
+        }
+        format!("p.team_id = ? AND ({})", access.join(" OR "))
+    }
+
+    pub fn can_access_profile(&self, user: &UserAccount, profile_id: &str) -> Result<bool> {
+        let mut params = vec![profile_id.into()];
+        let scope = Self::profile_access_scope(user, &mut params);
+        Ok(self.conn.query_one(&format!("SELECT p.id FROM profiles p WHERE p.id = ? AND {scope}"), &params)?.is_some())
     }
 
     pub fn list_profiles_scoped(
@@ -778,31 +792,19 @@ impl Database {
         sort_dir: &str,
         opened_ids: Option<&[String]>,
     ) -> Result<(Vec<BrowserProfile>, i64)> {
-        let mut where_parts = vec!["p.team_id = ?".to_string(), "p.deleted_at = ''".to_string()];
-        let mut params: Vec<SqlVal> = vec![user.team_id.clone().into()];
+        let query = ProfilePage { page, page_size, group_id, owner_filter, scope_tab, keyword, sort_by, sort_dir, opened_ids };
+        self.profile_page(user, &query)
+    }
 
-        // Visibility restriction for Manager(3) & Member(4)
-        if let Some(vis_owners) = self.get_visible_owner_ids(user) {
-            let mut vis_clauses = Vec::new();
-            let ph = vec!["?"; vis_owners.len()].join(",");
-            vis_clauses.push(format!("p.owner_id IN ({})", ph));
-            for oid in vis_owners {
-                params.push(oid.into());
-            }
-            if !user.authorized_group_ids.is_empty() {
-                let gph = vec!["?"; user.authorized_group_ids.len()].join(",");
-                vis_clauses.push(format!("p.group_id IN ({})", gph));
-                for gid in &user.authorized_group_ids {
-                    params.push(gid.clone().into());
-                }
-            }
-            vis_clauses.push(
-                "EXISTS (SELECT 1 FROM profile_shares ps WHERE ps.profile_id = p.id AND ps.shared_with_user_id = ?)"
-                    .to_string(),
-            );
-            params.push(user.id.clone().into());
-            where_parts.push(format!("({})", vis_clauses.join(" OR ")));
-        }
+    pub fn profile_id_page(&self, user: &UserAccount, query: &ProfilePage<'_>) -> Result<(Vec<String>, i64)> {
+        let (rows, total) = self.select_profile_page(user, query, "SELECT p.id FROM profiles p")?;
+        Ok((rows.into_iter().map(|r| r.get_str(0)).collect(), total))
+    }
+
+    fn select_profile_page(&self, user: &UserAccount, query: &ProfilePage<'_>, select: &'static str) -> Result<(Vec<SqlRow>, i64)> {
+        let ProfilePage { page, page_size, group_id, owner_filter, scope_tab, keyword, sort_by, sort_dir, opened_ids } = *query;
+        let mut params = Vec::new();
+        let mut where_parts = vec![Self::profile_access_scope(user, &mut params), "p.deleted_at = ''".to_string()];
 
         if scope_tab == "mine" {
             where_parts.push("p.owner_id = ?".to_string());
@@ -869,33 +871,39 @@ impl Database {
             "DESC"
         };
 
-        let offset = page.max(0) * page_size.max(1);
+        let offset = page.max(0).saturating_mul(page_size.max(1));
         let mut list_params = params;
         list_params.push(page_size.max(1).into());
         list_params.push(offset.into());
 
-        let sql = format!(
+        let sql = format!("{select} WHERE {}
+             ORDER BY {} {}, p.id ASC
+             LIMIT ? OFFSET ?",
+            where_sql, order_col, order_dir
+        );
+        let rows = self.conn.query(&sql, &list_params)?;
+
+        Ok((rows, total))
+    }
+
+    pub fn profile_page(&self, user: &UserAccount, query: &ProfilePage<'_>) -> Result<(Vec<BrowserProfile>, i64)> {
+        let (rows, total) = self.select_profile_page(user, query,
             "SELECT p.id, p.seq, p.group_id, p.name, p.remark, p.platform, p.url, p.proxy_method,
                     p.proxy_id, p.proxy_type, p.host, p.port, p.proxy_user_name, p.proxy_password,
                     p.enable_socks5_udp, p.last_ip, p.last_country, p.last_country_code,
                     p.stop_while_net_error, p.stop_while_ip_change, p.stop_while_country_change,
                     p.clear_cache_files_before_launch, p.fingerprint_json, p.created_time, p.last_open_time,
                     COALESCE(g.group_name, '') AS group_name,
-                    COALESCE(p.extra_json, '{{}}') AS extra_json,
+                    COALESCE(p.extra_json, '{}') AS extra_json,
                     COALESCE(p.owner_id, '') AS owner_id,
                     COALESCE(u.username, '') AS owner_name,
                     COALESCE(p.is_favorite, 0) AS is_favorite,
                     COALESCE(p.sort_num, 0) AS sort_num
              FROM profiles p
-             LEFT JOIN groups g ON p.group_id = g.id
-             LEFT JOIN users u ON p.owner_id = u.id
-             WHERE {}
-             ORDER BY {} {}
-             LIMIT ? OFFSET ?",
-            where_sql, order_col, order_dir
-        );
-        let rows = self.conn.query(&sql, &list_params)?;
-
+             LEFT JOIN groups g ON p.group_id = g.id AND p.team_id = g.team_id
+             LEFT JOIN users u ON p.owner_id = u.id"
+        )?;
+        if rows.is_empty() { return Ok((Vec::new(), total)); }
         // Load shared profile ids for this user to mark `isShared`
         let shared_rows = self.conn.query(
             "SELECT profile_id FROM profile_shares WHERE shared_with_user_id = ?",
@@ -922,39 +930,9 @@ impl Database {
         Ok((list, total))
     }
 
-    pub fn set_profile_owner(&self, profile_id: &str, team_id: &str, owner_id: &str) -> Result<()> {
-        self.conn.execute(
-            "UPDATE profiles SET team_id = ?, owner_id = ? WHERE id = ?",
-            &[team_id.into(), owner_id.into(), profile_id.into()],
-        )?;
-        Ok(())
-    }
-
-    pub fn set_group_owner(&self, group_id: &str, team_id: &str, owner_id: &str) -> Result<()> {
-        self.conn.execute(
-            "UPDATE groups SET team_id = ?, owner_id = ? WHERE id = ?",
-            &[team_id.into(), owner_id.into(), group_id.into()],
-        )?;
-        Ok(())
-    }
-
-    pub fn set_proxy_owner(&self, proxy_id: &str, team_id: &str, owner_id: &str) -> Result<()> {
-        self.conn.execute(
-            "UPDATE proxies SET team_id = ?, owner_id = ? WHERE id = ?",
-            &[team_id.into(), owner_id.into(), proxy_id.into()],
-        )?;
-        Ok(())
-    }
-
-    pub fn list_groups_scoped(
-        &self,
-        user: &UserAccount,
-        page: i64,
-        page_size: i64,
-        keyword: &str,
-    ) -> Result<(Vec<Group>, i64)> {
-        let mut where_parts = vec!["g.team_id = ?".to_string()];
-        let mut params: Vec<SqlVal> = vec![user.team_id.clone().into()];
+    pub(super) fn group_access_scope(user: &UserAccount, params: &mut Vec<SqlVal>) -> String {
+        params.push(user.team_id.clone().into());
+        let mut scope = "g.team_id = ?".to_string();
         if user.user_type >= 4 {
             // Members see groups they own or are authorized to access
             let mut gclauses = vec!["g.owner_id = ?".to_string()];
@@ -966,18 +944,29 @@ impl Database {
                     params.push(gid.clone().into());
                 }
             }
-            where_parts.push(format!("({})", gclauses.join(" OR ")));
+            scope.push_str(&format!(" AND ({})", gclauses.join(" OR ")));
         }
+        scope
+    }
+
+    pub fn list_groups_scoped(
+        &self,
+        user: &UserAccount,
+        page: i64,
+        page_size: i64,
+        keyword: &str,
+    ) -> Result<(Vec<Group>, i64)> {
+        let mut params = Vec::new();
+        let mut scope = Self::group_access_scope(user, &mut params);
         if !keyword.trim().is_empty() {
-            where_parts.push("(g.group_name ILIKE ? OR g.remark ILIKE ?)".to_string());
+            scope.push_str(" AND (g.group_name ILIKE ? OR g.remark ILIKE ?)");
             let kw = format!("%{}%", keyword.trim());
             params.push(kw.clone().into());
             params.push(kw.into());
         }
-        let where_sql = where_parts.join(" AND ");
         let total = self
             .conn
-            .query_one(&format!("SELECT COUNT(*) FROM groups g WHERE {}", where_sql), &params)?
+            .query_one(&format!("SELECT COUNT(*) FROM groups g WHERE {scope}"), &params)?
             .map(|r| r.get_i64(0))
             .unwrap_or(0);
         let offset = page.max(0) * page_size.max(1);
@@ -985,40 +974,30 @@ impl Database {
         qparams.push(page_size.max(1).into());
         qparams.push(offset.into());
         let sql = format!(
-            "SELECT g.id, g.group_name, g.sort_num, g.remark, g.created_time, g.updated_time,
-                    (SELECT COUNT(*) FROM profiles p WHERE p.group_id = g.id AND p.deleted_at = '') AS profile_count
-             FROM groups g
-             WHERE {}
+            "SELECT {} FROM groups g
+             WHERE {scope}
              ORDER BY g.sort_num ASC, g.created_time DESC
              LIMIT ? OFFSET ?",
-            where_sql
+            Self::GROUP_COLUMNS
         );
         let rows = self.conn.query(&sql, &qparams)?;
-        let list = rows
-            .into_iter()
-            .map(|r| Group {
-                id: r.get_str(0),
-                group_name: r.get_str(1),
-                sort_num: r.get_i64(2),
-                remark: r.get_str(3),
-                created_time: r.get_str(4),
-                updated_time: r.get_str(5),
-                profile_count: r.get_i64(6),
-            })
-            .collect();
+        let list = rows.into_iter().map(Self::row_to_group).collect();
         Ok((list, total))
     }
 
-    pub fn list_proxies_scoped(
+    pub fn list_proxies_for_user(
         &self,
-        team_id: &str,
+        user: &UserAccount,
         page: i64,
         page_size: i64,
         keyword: &str,
         proxy_type: &str,
     ) -> Result<(Vec<ProxyItem>, i64)> {
         let mut where_parts = vec!["px.team_id = ?".to_string()];
-        let mut params: Vec<SqlVal> = vec![team_id.into()];
+        let mut params: Vec<SqlVal> = vec![user.team_id.clone().into()];
+        if user.user_type > 2 {
+            where_parts.push("COALESCE(px.is_public, 1) = 1".into());
+        }
         if !proxy_type.trim().is_empty() && proxy_type != "all" {
             where_parts.push("px.proxy_type = ?".to_string());
             params.push(proxy_type.trim().into());
@@ -1039,81 +1018,28 @@ impl Database {
             .query_one(&format!("SELECT COUNT(*) FROM proxies px WHERE {}", where_sql), &params)?
             .map(|r| r.get_i64(0))
             .unwrap_or(0);
-        let offset = page.max(0) * page_size.max(1);
+        let page_size = page_size.clamp(1, 10000);
+        let offset = page.max(0).saturating_mul(page_size);
         let mut qparams = params;
-        qparams.push(page_size.max(1).into());
+        qparams.push(page_size.into());
         qparams.push(offset.into());
         let sql = format!(
             "SELECT px.id, px.name, px.proxy_type, px.host, px.port, px.proxy_user_name, px.proxy_password,
                     px.enable_socks5_udp, px.last_ip, px.country_name, px.country_code, px.city,
                     px.time_zone, px.latitude, px.longitude, px.languages, px.latency_ms, px.status,
                     px.remark, px.checked_time, px.created_time,
-                    (SELECT COUNT(*) FROM profiles p WHERE p.proxy_id = px.id AND p.deleted_at = '') AS bound_count,
+                    (SELECT COUNT(*) FROM profiles p WHERE p.proxy_method=3 AND p.proxy_id = px.id AND p.team_id = px.team_id AND p.deleted_at = '') AS bound_count,
                     COALESCE(px.is_public, 1) AS is_public,
                     COALESCE(px.allow_member_edit, 0) AS allow_member_edit,
                     COALESCE(px.tags, '') AS tags
              FROM proxies px
              WHERE {}
-             ORDER BY px.created_time DESC
+             ORDER BY px.created_time DESC, px.id
              LIMIT ? OFFSET ?",
             where_sql
         );
         let rows = self.conn.query(&sql, &qparams)?;
-        let list = rows
-            .into_iter()
-            .map(|r| ProxyItem {
-                id: r.get_str(0),
-                name: r.get_str(1),
-                proxy_type: r.get_str(2),
-                host: r.get_str(3),
-                port: r.get_i64(4),
-                proxy_user_name: r.get_str(5),
-                proxy_password: r.get_str(6),
-                enable_socks5_udp: r.get_bool(7),
-                last_ip: r.get_str(8),
-                country_name: r.get_str(9),
-                country_code: r.get_str(10),
-                city: r.get_str(11),
-                time_zone: r.get_str(12),
-                latitude: r.get_opt_f64(13),
-                longitude: r.get_opt_f64(14),
-                languages: r.get_str(15),
-                latency_ms: r.get_opt_i64(16),
-                status: r.get_i64(17),
-                remark: r.get_str(18),
-                checked_time: r.get_str(19),
-                created_time: r.get_str(20),
-                bound_count: r.get_i64(21),
-                is_public: r.get_bool(22),
-                allow_member_edit: r.get_bool(23),
-                tags: r.get_str(24),
-            })
-            .collect();
-        Ok((list, total))
-    }
-
-    pub fn list_proxies_for_user(
-        &self,
-        user: &UserAccount,
-        page: i64,
-        page_size: i64,
-        keyword: &str,
-        proxy_type: &str,
-    ) -> Result<(Vec<ProxyItem>, i64)> {
-        let (all, _) = self.list_proxies_scoped(&user.team_id, 0, 10000, keyword, proxy_type)?;
-        let visible: Vec<ProxyItem> = if user.user_type <= 2 {
-            all
-        } else {
-            all.into_iter().filter(|p| p.is_public).collect()
-        };
-        let total = visible.len() as i64;
-        let offset = (page.max(0) * page_size.max(1)) as usize;
-        let slice = visible
-            .into_iter()
-            .skip(offset)
-            .take(page_size.max(1) as usize)
-            .collect();
-        Ok((slice, total))
+        Ok((rows.into_iter().map(Self::row_to_proxy).collect(), total))
     }
 
     pub fn set_proxies_public(
@@ -1352,9 +1278,12 @@ impl Database {
             .collect())
     }
 
-    pub fn remove_profile_share(&self, share_id: &str) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM profile_shares WHERE id = ?", &[share_id.into()])?;
+    pub fn remove_profile_share(&self, user: &UserAccount, share_id: &str) -> Result<()> {
+        let mut params = vec![share_id.into()];
+        let scope = Self::profile_access_scope(user, &mut params);
+        let count = self.conn.execute(&format!("DELETE FROM profile_shares s USING profiles p
+            WHERE s.id = ? AND s.profile_id = p.id AND {scope}"), &params)?;
+        anyhow::ensure!(count == 1, "共享记录不存在或无权操作");
         Ok(())
     }
 

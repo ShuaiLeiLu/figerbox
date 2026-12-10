@@ -5,12 +5,12 @@ import { Field, Modal } from '../ui';
 
 type Notify = (msg: string, type?: 'success' | 'error' | 'info') => void;
 
-const actions = (onClose: () => void, text: string) => (
+const actions = (onClose: () => void, text: string, disabled = false) => (
   <>
     <button type="button" onClick={onClose} className="btn btn-pearl">
       取消
     </button>
-    <button type="submit" className="btn btn-primary">
+    <button type="submit" disabled={disabled} className="btn btn-primary">
       {text}
     </button>
   </>
@@ -210,16 +210,32 @@ export const ShareDialog: React.FC<ShareDialogProps> = ({ target, currentUser, t
 
 interface TransferDialogProps {
   target: BrowserProfile;
-  teamUsers: UserAccount[];
   groups: Group[];
   onClose: () => void;
   onDone: () => void;
   onNotify: Notify;
 }
 
-export const TransferDialog: React.FC<TransferDialogProps> = ({ target, teamUsers, groups, onClose, onDone, onNotify }) => {
+export const TransferDialog: React.FC<TransferDialogProps> = ({ target, groups, onClose, onDone, onNotify }) => {
   const [username, setUsername] = useState('');
   const [groupId, setGroupId] = useState('');
+  const [recipients, setRecipients] = useState<UserAccount[] | null>(null);
+  const [loadError, setLoadError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    api.listUsers().then((users) => {
+      if (active) setRecipients(users.filter((u) => u.status === 1 && u.id !== target.ownerId));
+    }).catch((err: unknown) => {
+      if (active) setLoadError(err instanceof Error ? err.message : String(err));
+    });
+    return () => { active = false; };
+  }, [target.ownerId]);
+
+  let prompt = '请选择目标成员';
+  if (loadError) prompt = '成员列表加载失败';
+  else if (!recipients) prompt = '正在加载团队成员…';
+  else if (!recipients.length) prompt = '没有可接收此窗口的成员';
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!username) return onNotify('请选择目标成员', 'error');
@@ -239,12 +255,12 @@ export const TransferDialog: React.FC<TransferDialogProps> = ({ target, teamUser
       width={440}
       onClose={onClose}
       onSubmit={submit}
-      footer={actions(onClose, '确认转移')}
+      footer={actions(onClose, '确认转移', !username)}
     >
-      <Field label="转移给用户">
-        <select value={username} onChange={(e) => setUsername(e.target.value)} className="field w-full">
-          <option value="">请选择目标成员</option>
-          {teamUsers.map((u) => (
+      <Field label="转移给用户" hint={loadError && `${loadError}。请重新打开弹窗重试。`}>
+        <select value={username} disabled={!recipients?.length} onChange={(e) => setUsername(e.target.value)} className="field w-full">
+          <option value="">{prompt}</option>
+          {recipients?.map((u) => (
             <option key={u.id} value={u.username}>
               {u.username} {u.name ? `(${u.name})` : ''}
             </option>

@@ -11,7 +11,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -149,10 +149,15 @@ pub(super) async fn connect(
     Json(snapshot): Json<DesktopSnapshot>,
 ) -> Result<Response, ApiError> {
     require_session(&auth, &headers)?;
-    let windows = snapshot.windows.into_iter()
-        .filter(|window| st.db.can_access_profile(&auth.user, &window.id).unwrap_or(false))
-        .filter_map(super::EventOpenedReq::into_running)
-        .collect();
+    let mut windows: Vec<_> = snapshot.windows.into_iter()
+        .filter_map(super::EventOpenedReq::into_running).collect();
+    if !windows.is_empty() {
+        let ids = windows.iter().map(|window| window.id.clone()).collect::<Vec<_>>();
+        let visible: HashSet<_> = st.db.visible_profile_ids(&auth.user, &ids, true)
+            .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "无法核对桌面窗口权限，请重试连接"))?
+            .into_iter().collect();
+        windows.retain(|window| visible.contains(&window.id));
+    }
     st.browser.sync_external_windows(&auth.user.id, windows).await;
 
     let id = Uuid::new_v4().simple().to_string();
