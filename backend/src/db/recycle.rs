@@ -2,7 +2,7 @@ use super::{now_str, Database};
 use crate::db::postgres_db::SqlVal;
 use crate::models::{RecycledProfile, UserAccount};
 use anyhow::{anyhow, Result};
-use serde_json::Value;
+use std::collections::HashSet;
 
 /// Parse BitBrowser's exact seq filter syntax: comma-separated numbers and ranges `1-100`.
 fn parse_seq_filter(expr: &str) -> Vec<(i64, i64)> {
@@ -27,50 +27,13 @@ fn parse_seq_filter(expr: &str) -> Vec<(i64, i64)> {
 
 impl Database {
     /// Soft-delete profiles into recycle bin (preserving row & local cache).
-    pub fn soft_delete_profiles(&self, ids: &[String], deleted_by: &str) -> Result<Vec<String>> {
-        let now = now_str();
-        let mut affected = Vec::new();
-        for id in ids {
-            let n = self.conn.execute(
-                "UPDATE profiles SET deleted_at = ?, deleted_by = ? WHERE id = ? AND deleted_at = ''",
-                &[now.clone().into(), deleted_by.into(), id.clone().into()],
-            )?;
-            if n > 0 {
-                affected.push(id.clone());
-            }
-        }
-        Ok(affected)
-    }
-
-    fn build_recycle_scope_clauses(
-        &self,
-        user: &UserAccount,
-        only_self: bool,
-        where_parts: &mut Vec<String>,
-        params: &mut Vec<SqlVal>,
-    ) {
-        where_parts.push("p.team_id = ?".to_string());
-        params.push(user.team_id.clone().into());
-        where_parts.push("p.deleted_at != ''".to_string());
-
-        if only_self {
-            where_parts.push("p.owner_id = ?".to_string());
-            params.push(user.id.clone().into());
-        } else if let Some(vis_owners) = self.get_visible_owner_ids(user) {
-            let ph = vec!["?"; vis_owners.len()].join(",");
-            let mut clauses = vec![format!("p.owner_id IN ({})", ph)];
-            for oid in vis_owners {
-                params.push(oid.into());
-            }
-            if !user.authorized_group_ids.is_empty() {
-                let gph = vec!["?"; user.authorized_group_ids.len()].join(",");
-                clauses.push(format!("p.group_id IN ({})", gph));
-                for gid in &user.authorized_group_ids {
-                    params.push(gid.clone().into());
-                }
-            }
-            where_parts.push(format!("({})", clauses.join(" OR ")));
-        }
+    pub fn soft_delete_profiles(&self, user: &UserAccount, ids: &[String]) -> Result<Vec<String>> {
+        let mut params = vec![now_str().into(), user.id.clone().into(), serde_json::to_string(ids)?.into()];
+        let scope = Self::profile_access_scope(user, &mut params);
+        let sql = format!("UPDATE profiles p SET deleted_at=?, deleted_by=? WHERE p.deleted_at=''
+            AND p.id IN (SELECT jsonb_array_elements_text(?::text::jsonb)) AND {scope} RETURNING p.id");
+        let mut changed: HashSet<_> = self.conn.query(&sql, &params)?.into_iter().map(|r| r.get_str(0)).collect();
+        Ok(ids.iter().filter(|id| changed.remove(*id)).cloned().collect())
     }
 
     pub fn list_recycled_profiles_scoped(
@@ -86,9 +49,12 @@ impl Database {
         date_end: &str,
         only_self: bool,
     ) -> Result<(Vec<RecycledProfile>, i64)> {
-        let mut where_parts = Vec::new();
-        let mut params: Vec<SqlVal> = Vec::new();
-        self.build_recycle_scope_clauses(user, only_self, &mut where_parts, &mut params);
+        let mut params = Vec::new();
+        let mut where_parts = vec![Self::recycled_filter(user, false, None, &mut params)?];
+        if only_self {
+            where_parts.push("p.owner_id = ?".into());
+            params.push(user.id.clone().into());
+        }
 
         if !group_id.trim().is_empty() && group_id != "all" {
             if group_id == "none" {
@@ -167,7 +133,7 @@ impl Database {
                     COALESCE(du.username, '') AS deleted_by_name,
                     p.deleted_at, p.created_time
              FROM profiles p
-             LEFT JOIN groups g ON p.group_id = g.id
+             LEFT JOIN groups g ON p.group_id = g.id AND p.team_id = g.team_id
              LEFT JOIN users ou ON p.owner_id = ou.id
              LEFT JOIN users du ON p.deleted_by = du.id
              WHERE {}
@@ -196,118 +162,104 @@ impl Database {
         Ok((list, total))
     }
 
-    pub fn recover_recycled_profiles(
-        &self,
-        user: &UserAccount,
-        ids: &[String],
-        target_group_id: &str,
-    ) -> Result<Vec<String>> {
-        if target_group_id.trim().is_empty() {
-            return Err(anyhow!("请选择要恢复到的目标分组"));
+    fn recycled_filter(user: &UserAccount, include_shares: bool, ids: Option<&[String]>, params: &mut Vec<SqlVal>) -> Result<String> {
+        let scope = Self::profile_visibility(user, params, include_shares);
+        let mut filter = format!("p.deleted_at != '' AND {scope}");
+        if let Some(ids) = ids {
+            filter.push_str(" AND p.id IN (SELECT jsonb_array_elements_text(?::text::jsonb))");
+            params.push(serde_json::to_string(ids)?.into());
         }
-        // Validate group exists in team
-        let grp = self.conn.query_one(
-            "SELECT id FROM groups WHERE id = ? AND team_id = ?",
-            &[target_group_id.trim().into(), user.team_id.clone().into()],
-        )?;
-        if grp.is_none() {
-            return Err(anyhow!("目标分组不存在，请先前往分组管理创建"));
-        }
-        let mut recovered = Vec::new();
-        for id in ids {
-            if !self.can_access_profile(user, id)? {
-                continue;
-            }
-            let n = self.conn.execute(
-                "UPDATE profiles SET deleted_at = '', deleted_by = '', group_id = ? WHERE id = ? AND deleted_at != ''",
-                &[target_group_id.trim().into(), id.clone().into()],
-            )?;
-            if n > 0 {
-                recovered.push(id.clone());
-            }
-        }
-        Ok(recovered)
+        Ok(filter)
     }
 
-    pub fn recover_all_recycled_profiles(
-        &self,
-        user: &UserAccount,
-        target_group_id: &str,
+    pub fn recover_recycled_profiles(
+        &self, user: &UserAccount, ids: Option<&[String]>, group: &str,
     ) -> Result<Vec<String>> {
-        let (list, _) = self.list_recycled_profiles_scoped(
-            user, 0, 100_000, "", "", "", "", "", "", false,
-        )?;
-        let ids: Vec<String> = list.into_iter().map(|p| p.id).collect();
-        if ids.is_empty() {
-            return Ok(vec![]);
-        }
-        self.recover_recycled_profiles(user, &ids, target_group_id)
+        use super::postgres_db::numbered_parameters;
+        use postgres::types::ToSql;
+
+        let mut filters = Vec::new();
+        let filter = Self::recycled_filter(user, ids.is_some(), ids, &mut filters)?;
+        let group = group.trim().to_owned();
+        let user = user.clone();
+        let all = ids.is_none();
+        let recovered = self.conn.run(move |client| {
+            let mut tx = client.transaction()?;
+            if group.is_empty() || Self::lock_profile_group(&mut tx, &user, &group)?.is_none() {
+                if all {
+                    let exists = numbered_parameters(&format!("SELECT 1 FROM profiles p WHERE {filter} LIMIT 1"));
+                    let bound: Vec<&(dyn ToSql + Sync)> = filters.iter().map(|value| value as _).collect();
+                    if tx.query_opt(&exists, &bound)?.is_none() {
+                        return Ok(Vec::new());
+                    }
+                }
+                if group.is_empty() {
+                    return Err(anyhow!("请选择要恢复到的目标分组"));
+                }
+                return Err(anyhow!("目标分组不存在或无权使用"));
+            }
+            let sql = numbered_parameters(&format!(
+                "UPDATE profiles p SET deleted_at='', deleted_by='', group_id=? WHERE {filter} RETURNING p.id"
+            ));
+            let mut params = vec![group.into()];
+            params.extend(filters);
+            let bound: Vec<&(dyn ToSql + Sync)> = params.iter().map(|value| value as _).collect();
+            let rows = tx.query(&sql, &bound)?;
+            let recovered = rows.into_iter().map(|row| row.get::<_, String>(0)).collect();
+            tx.commit()?;
+            Ok(recovered)
+        })?;
+        Ok(if let Some(ids) = ids {
+            let mut remaining: HashSet<_> = recovered.into_iter().collect();
+            ids.iter().filter(|id| remaining.remove(*id)).cloned().collect()
+        } else {
+            recovered
+        })
+    }
+
+    pub fn recycled_versions(&self, user: &UserAccount, ids: Option<&[String]>) -> Result<std::collections::BTreeMap<String,String>> {
+        let mut params = Vec::new();
+        let filter = Self::recycled_filter(user, ids.is_some(), ids, &mut params)?;
+        let sql = format!("SELECT p.id, p.xmin::text FROM profiles p WHERE {filter}");
+        Ok(self.conn.query(&sql, &params)?.into_iter().map(|r| (r.get_str(0),r.get_str(1))).collect())
     }
 
     pub fn delete_recycled_forever(
-        &self,
-        user: &UserAccount,
-        ids: &[String],
+        &self, user: &UserAccount, ids: Option<&[String]>, include_shares: bool,
     ) -> Result<Vec<String>> {
-        let mut deleted = Vec::new();
-        for id in ids {
-            if !self.can_access_profile(user, id)? {
-                continue;
-            }
-            let row = self.conn.query_one(
-                "SELECT id FROM profiles WHERE id = ? AND deleted_at != ''",
-                &[id.clone().into()],
-            )?;
-            if row.is_none() {
-                continue;
-            }
-            let _ = self
-                .conn
-                .execute("DELETE FROM profile_shares WHERE profile_id = ?", &[id.clone().into()]);
-            let _ = self
-                .conn
-                .execute("DELETE FROM window_bounds WHERE profile_id = ?", &[id.clone().into()]);
-            self.conn
-                .execute("DELETE FROM profiles WHERE id = ? AND deleted_at != ''", &[id.clone().into()])?;
-            deleted.push(id.clone());
-        }
-        Ok(deleted)
+        let mut params = Vec::new();
+        let filter = Self::recycled_filter(user, include_shares, ids, &mut params)?;
+        self.delete_matching_profiles(&filter, &params)
     }
 
-    pub fn delete_all_recycled_forever(&self, user: &UserAccount) -> Result<Vec<String>> {
-        let (list, _) = self.list_recycled_profiles_scoped(
-            user, 0, 100_000, "", "", "", "", "", "", false,
-        )?;
-        let ids: Vec<String> = list.into_iter().map(|p| p.id).collect();
-        if ids.is_empty() {
-            return Ok(vec![]);
-        }
-        self.delete_recycled_forever(user, &ids)
+    pub fn delete_recycled_versions(
+        &self, user: &UserAccount, versions: &std::collections::BTreeMap<String,String>, include_shares: bool,
+    ) -> Result<Vec<String>> {
+        let mut params = Vec::new();
+        let mut filter = Self::recycled_filter(user, include_shares, None, &mut params)?;
+        filter.push_str(" AND (p.id, p.xmin::text) IN (SELECT key, value FROM jsonb_each_text(?::text::jsonb))");
+        params.push(serde_json::to_string(versions)?.into());
+        self.delete_matching_profiles(&filter, &params)
     }
 
     /// Clear persisted cookie text in `extra_json` for the given profile IDs (matches BitBrowser's clearBrowserCookies).
-    pub fn clear_profiles_saved_cookies(&self, ids: &[String]) -> Result<Vec<String>> {
-        let mut cleared = Vec::new();
-        for id in ids {
-            let Some(row) = self.conn.query_one(
-                "SELECT COALESCE(extra_json, '{}') FROM profiles WHERE id = ? AND deleted_at = ''",
-                &[id.clone().into()],
-            )?
-            else {
-                continue;
-            };
-            let raw = row.get_str(0);
-            let mut extra: Value = serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}));
-            if let Some(obj) = extra.as_object_mut() {
-                obj.insert("cookie".into(), Value::String(String::new()));
-            }
-            let new_json = serde_json::to_string(&extra)?;
-            self.conn.execute(
-                "UPDATE profiles SET extra_json = ? WHERE id = ?",
-                &[new_json.into(), id.clone().into()],
-            )?;
-            cleared.push(id.clone());
+    pub fn cleanup_cookie_rows(&self, ids: &[String], plan_only: bool) -> Result<Vec<String>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(cleared)
+        // Update only the requested field, using the version of the row locked
+        // by this statement. A malformed historical record aborts the batch.
+        let statement = if plan_only {
+            "SELECT id FROM profiles WHERE deleted_at = '' AND id IN (SELECT jsonb_array_elements_text(?::text::jsonb))"
+        } else {
+            r#"UPDATE profiles
+               SET extra_json = jsonb_set(COALESCE(NULLIF(extra_json, ''), '{}')::jsonb,
+                                          '{cookie}', '""'::jsonb)::text
+               WHERE deleted_at = '' AND id IN (SELECT jsonb_array_elements_text(?::text::jsonb))
+               RETURNING id"#
+        };
+        let rows = self.conn.query(statement, &[serde_json::to_string(ids)?.into()])?;
+        let mut updated: HashSet<String> = rows.into_iter().map(|r| r.get_str(0)).collect();
+        Ok(ids.iter().filter(|id| updated.remove(id.as_str())).cloned().collect())
     }
 }

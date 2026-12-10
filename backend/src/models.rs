@@ -111,19 +111,7 @@ fn default_proxy_type() -> String {
     "socks5".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IpGeoResult {
-    pub ip: String,
-    pub country_name: String,
-    pub country_code: String,
-    pub city: String,
-    pub time_zone: String,
-    pub latitude: f64,
-    pub longitude: f64,
-    pub languages: String,
-    pub latency_ms: i64,
-}
+pub use crate::proxy::geo::IpGeoResult;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -377,6 +365,53 @@ impl Default for BrowserFingerPrint {
             custom_plugins: String::new(),
             launch_args: String::new(),
         }
+    }
+}
+
+impl BrowserFingerPrint {
+    pub(crate) fn ordinary_window() -> Self {
+        Self {
+            canvas: "1".into(),
+            web_gl: "1".into(),
+            audio_context: "1".into(),
+            font_type: "1".into(),
+            media_device: "1".into(),
+            speech_voices: "1".into(),
+            client_rect_noise_enabled: false,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn ordinary_preferences(&self) -> Value {
+        let mut values = serde_json::json!({
+            "openWidth": self.open_width,
+            "openHeight": self.open_height,
+            "muteAudio": self.mute_audio,
+            "disableGpu": self.disable_gpu,
+            "disableNotifications": self.disable_notifications,
+            "abortImage": self.abort_image,
+            "abortImageMaxSize": self.abort_image_max_size,
+            "abortMedia": self.abort_media,
+            "disableTranslatePopup": self.disable_translate_popup,
+            "credentialsEnableService": self.credentials_enable_service,
+            "disableClipboard": self.disable_clipboard,
+            "memorySaver": self.memory_saver,
+            "enableBackgroundMode": self.enable_background_mode,
+            "clearCookiesBeforeLaunch": self.clear_cookies_before_launch,
+            "clearHistoriesBeforeLaunch": self.clear_histories_before_launch,
+            "position": self.position,
+            "doNotTrack": self.do_not_track,
+        });
+        let core = self.core_version.trim();
+        if core.len() <= 3 && !core.is_empty() && core.bytes().all(|byte| byte.is_ascii_digit()) {
+            values["coreVersion"] = core.into();
+        }
+        if self.launch_args.split(',').map(str::trim).filter(|arg| !arg.is_empty())
+            .all(|arg| crate::native_launch::WindowFlag::try_from(arg.to_owned()).is_ok())
+        {
+            values["launchArgs"] = self.launch_args.clone().into();
+        }
+        values
     }
 }
 

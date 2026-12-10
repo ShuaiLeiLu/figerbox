@@ -225,11 +225,17 @@ impl Database {
 
     pub fn get_extensions_for_profile(
         &self,
-        team_id: &str,
+        user: &UserAccount,
         profile_id: &str,
-        group_id: &str,
     ) -> Result<Vec<ExtensionItem>> {
-        let all_enabled = self.list_extensions_scoped(team_id, "", Some(1))?;
+        let mut params = vec![profile_id.into()];
+        let scope = Self::profile_access_scope(user, &mut params);
+        let profile = self.conn.query_one(
+            &format!("SELECT p.group_id FROM profiles p WHERE p.id=? AND p.deleted_at='' AND {scope}"),
+            &params,
+        )?.ok_or_else(|| anyhow!("窗口不存在或无权使用"))?;
+        let group_id = profile.get_str(0);
+        let all_enabled = self.list_extensions_scoped(&user.team_id, "", Some(1))?;
         let matched = all_enabled
             .into_iter()
             .filter(|ext| {
@@ -239,7 +245,7 @@ impl Database {
                 if ext.target_browser_ids.iter().any(|b| b == profile_id) {
                     return true;
                 }
-                if !group_id.is_empty() && ext.target_group_ids.iter().any(|g| g == group_id) {
+                if !group_id.is_empty() && ext.target_group_ids.contains(&group_id) {
                     return true;
                 }
                 false

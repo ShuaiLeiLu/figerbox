@@ -1,3 +1,4 @@
+import { desktopHost, isMyGoDesktop } from '../desktopHost';
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, Cpu, Download, FolderOpen, HardDrive, Loader2, Trash2 } from 'lucide-react';
 import { api, getBackendUrl } from '../api';
@@ -23,6 +24,8 @@ export const KernelModal: React.FC<KernelModalProps> = ({
   const [liveKernel, setLiveKernel] = useState<KernelStatus | null>(kernel);
   const [saving, setSaving] = useState(false);
   const [deletingMajor, setDeletingMajor] = useState('');
+  const [statusError, setStatusError] = useState('');
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     setLiveKernel(kernel);
@@ -30,39 +33,50 @@ export const KernelModal: React.FC<KernelModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    api.getSettings().then(setSettings).catch(() => {});
-    api.kernelStatus().then(setLiveKernel).catch(() => {});
-  }, [open, kernel?.executablePath]);
+    let active = true;
+    setStatusError('');
+    api.getSettings().then(s => { if (active) setSettings(s); }).catch(() => {});
+    api.kernelStatus().then(s => { if (active) setLiveKernel(s); }).catch((err: Error) => {
+      if (active) setStatusError(err.message || '读取内核状态失败');
+    });
+    return () => { active = false; };
+  }, [open, kernel?.executablePath, retry]);
 
-  // Live poll while any kernel is downloading
+  // Live poll while a kernel is being prepared.
   useEffect(() => {
-    if (!open || !liveKernel?.downloading) return;
+    if (!open || !liveKernel?.downloading || statusError) return;
+    let active = true;
     const iv = setInterval(() => {
       api
         .kernelStatus()
         .then((st) => {
+          if (!active) return;
           setLiveKernel(st);
           if (!st.downloading) {
             onChanged();
           }
         })
-        .catch(() => {});
+        .catch((err: Error) => { if (active) setStatusError(err.message || '读取内核状态失败'); });
     }, 800);
-    return () => clearInterval(iv);
-  }, [open, liveKernel?.downloading, onChanged]);
+    return () => { active = false; clearInterval(iv); };
+  }, [open, liveKernel?.downloading, onChanged, statusError]);
 
   if (!open) return null;
 
   const currentKernel = liveKernel || kernel;
   const kernels: KernelVersionItem[] = currentKernel?.kernels || [];
+  const failedKernels = kernels.filter(item => !item.installed && !item.downloading &&
+    (item.downloadFailed ?? item.downloadMessage?.includes('失败')));
+  const pendingOffline = kernels.some(item => item.offlineAvailable && !item.installed);
+  const installingOffline = kernels.some(item => item.major === currentKernel?.downloadingMajor && item.offlineAvailable);
 
   const handlePickKernel = async () => {
-    const file = await window.bitElectron?.selectFile(settings?.kernelPath);
-    if (!file) return;
     try {
+      const file = await desktopHost?.selectFile(settings?.kernelPath);
+      if (!file) return;
       const st = await api.setKernelPath(file);
       setLiveKernel(st);
-      onNotify('内核路径已更新', 'success');
+      onNotify(isMyGoDesktop ? '本机内核已确认' : '内核路径已更新', 'success');
       onChanged();
       const s = await api.getSettings();
       setSettings(s);
@@ -72,15 +86,20 @@ export const KernelModal: React.FC<KernelModalProps> = ({
   };
 
   const handlePickCacheDir = async () => {
-    const dir = await window.bitElectron?.selectDirectory(settings?.cacheDir);
-    if (!dir || !settings) return;
-    setSettings({ ...settings, cacheDir: dir });
+    try {
+      const dir = await desktopHost?.selectDirectory(settings?.cacheDir, 'cache');
+      if (dir) setSettings(prev => prev && ({ ...prev, cacheDir: dir }));
+    } catch (err) {
+      onNotify(`无法选择本机目录，请重试。\n${err instanceof Error ? err.message : String(err)}`, 'error');
+    }
   };
 
-  const handleDownloadVersion = async (major: string) => {
+  const handleDownloadVersion = async ({ major, offlineAvailable }: KernelVersionItem) => {
     try {
-      await api.downloadKernel(major);
-      onNotify(`已开始后台下载 Chrome ${major} 真实指纹内核`, 'info');
+      const { started } = await api.downloadKernel(major);
+      if (started) {
+        onNotify(offlineAvailable ? `正在从安装包安装 Chrome ${major} 内核` : `已开始后台下载 Chrome ${major} 真实指纹内核`, 'info');
+      }
       const st = await api.kernelStatus();
       setLiveKernel(st);
       onChanged();
@@ -146,13 +165,21 @@ export const KernelModal: React.FC<KernelModalProps> = ({
     >
       {/* Multi-Kernel Manager */}
       <div className="panel space-y-3">
+        {statusError && (
+          <div role="alert" className="flex items-center justify-between gap-3 text-fine text-danger">
+            <span>无法读取内核状态。{statusError}</span>
+            <button type="button" className="btn btn-pearl" onClick={() => setRetry(n => n + 1)}>重试</button>
+          </div>
+        )}
         <div className="flex items-center justify-between gap-2">
           <div>
             <div className="text-caption font-semibold text-ink">
               C++ 真实指纹内核库 (fingerprint-chromium)
             </div>
             <div className="text-fine text-ink-60 mt-0.5">
-              每个窗口严格匹配对应真实 Chromium 内核；选择未安装版本后，启动窗口也会自动按需下载
+              {pendingOffline
+                ? '安装包内的版本首次使用前只需解包一次，安装后保存在本机内核缓存。其他可下载版本仍可按需下载。'
+                : '每个窗口严格匹配对应真实 Chromium 内核；选择未安装版本后，启动窗口也会自动按需下载'}
             </div>
           </div>
           {currentKernel?.ready ? (
@@ -161,15 +188,24 @@ export const KernelModal: React.FC<KernelModalProps> = ({
             </span>
           ) : (
             <span className="tag tag-warning shrink-0">
-              <AlertCircle className="w-3.5 h-3.5" /> 未安装内核
+              <AlertCircle className="w-3.5 h-3.5" /> {pendingOffline ? installingOffline ? '正在安装本机内核' : '本机内核待安装' : '未安装内核'}
             </span>
           )}
         </div>
 
+        {failedKernels.map(item => (
+          <p key={item.major} role="alert" className="text-fine text-danger">
+            {item.downloadMessage || `Chrome ${item.major} ${item.offlineAvailable ? '安装失败' : '下载失败'}`}
+            {item.offlineAvailable && ' 可点击“重新安装”重试。'}
+          </p>
+        ))}
+        {!failedKernels.length && !kernels.some(item => item.downloadFailed !== undefined) && !currentKernel?.downloading && currentKernel?.downloadMessage?.includes('失败') && (
+          <p role="alert" className="text-fine text-danger">{currentKernel.downloadMessage}。可重新点击对应版本的“下载内核”。</p>
+        )}
         {currentKernel?.downloading && (
           <div className="px-3 py-2.5 rounded-sm bg-primary-soft/60 border border-primary/20 space-y-1.5">
             <div className="flex items-center justify-between text-fine text-primary font-medium tnum">
-              <span>{currentKernel.downloadMessage || '正在下载内核...'}</span>
+              <span>{currentKernel.downloadMessage || (installingOffline ? '正在从安装包安装内核…' : '正在下载内核...')}</span>
               <span>{Math.round(currentKernel.downloadPercent)}%</span>
             </div>
             <div className="w-full h-1.5 bg-black/[0.08] rounded-full overflow-hidden">
@@ -201,33 +237,35 @@ export const KernelModal: React.FC<KernelModalProps> = ({
                   {item.downloading ? (
                     <span className="inline-flex items-center gap-1.5 text-micro text-primary font-medium tnum">
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      {Math.round(item.downloadPercent)}%
+                      {item.offlineAvailable && '安装中 '}{Math.round(item.downloadPercent)}%
                     </span>
                   ) : item.installed ? (
                     <>
                       <span className="tag tag-success !py-0.5 !text-micro">
-                        {item.source === 'bundled' ? '已内置' : '已下载'}
+                        {item.source === 'bundled' ? '已内置' : item.offlineAvailable ? '已安装' : '已下载'}
                       </span>
                       {item.source === 'downloaded' && (
                         <button
                           type="button"
                           onClick={() => handleDeleteVersion(item.major)}
                           disabled={deletingMajor === item.major}
-                          title="删除已下载的内核"
+                          title={item.offlineAvailable ? '删除已安装的内核' : '删除已下载的内核'}
                           className="p-1 rounded text-ink-48 hover:text-danger hover:bg-danger/10"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       )}
                     </>
-                  ) : item.downloadable ? (
+                  ) : item.offlineAvailable || item.downloadable ? (
                     <button
                       type="button"
-                      onClick={() => handleDownloadVersion(item.major)}
+                      onClick={() => handleDownloadVersion(item)}
                       className="btn btn-pearl !h-6 !px-2.5 !text-micro"
                     >
-                      <Download className="w-3 h-3" />
-                      下载内核
+                      {item.offlineAvailable ? <HardDrive className="w-3 h-3" /> : <Download className="w-3 h-3" />}
+                      {item.offlineAvailable
+                        ? failedKernels.includes(item) ? '重新安装' : '从安装包安装'
+                        : failedKernels.includes(item) ? '重新下载' : '下载内核'}
                     </button>
                   ) : (
                     <span className="text-micro text-ink-48">自定义</span>
@@ -238,18 +276,18 @@ export const KernelModal: React.FC<KernelModalProps> = ({
           ) : (
             <div className="px-3 py-4 text-center text-fine text-ink-48">
               <HardDrive className="w-4 h-4 mx-auto mb-1 opacity-60" />
-              {currentKernel?.executablePath || '未检测到 chrome.exe，请点击一键下载或手动选择路径'}
+              {currentKernel?.executablePath || '未检测到浏览器内核，请下载或手动选择路径'}
             </div>
           )}
         </div>
 
         <div className="flex items-center justify-between gap-2 pt-0.5">
-          <div className="text-micro text-ink-48 truncate font-mono">
-            默认内核：{currentKernel?.executablePath || '未设置'}
+          <div className="text-micro text-ink-48 truncate font-mono" title={currentKernel?.executablePath}>
+            默认内核{currentKernel?.version ? `（${currentKernel.version}）` : ''}：{currentKernel?.executablePath || '未设置'}
           </div>
           <button onClick={handlePickKernel} className="btn btn-pearl shrink-0">
             <FolderOpen className="w-3.5 h-3.5" />
-            手动指定 chrome.exe
+            {navigator.platform.startsWith('Win') ? '手动指定 chrome.exe' : '选择本机 Chromium 内核'}
           </button>
         </div>
       </div>

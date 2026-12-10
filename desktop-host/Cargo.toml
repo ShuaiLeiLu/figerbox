@@ -1,0 +1,39 @@
+[package]
+name = "fingerbox-host"
+version = "1.0.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1"
+getrandom = "0.4"
+hmac = "0.12"
+percent-encoding = "2.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls", "system-proxy", "socks"] }
+sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+tempfile = "3"
+base64 = "0.22"
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "tokio"] }
+http-body-util = "0.1"
+native-tls = "0.2"
+tokio-native-tls = "0.3"
+tower-service = "0.3"
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "process", "io-util"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["randr", "res"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_DataExchange", "Win32_System_Registry", "Win32_System_RestartManager", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_WindowsAndMessaging"] }
+
+[profile.release]
+strip = true
+lto = "thin"
+opt-level = "s"

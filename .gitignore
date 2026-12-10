@@ -3,6 +3,8 @@
 /release/
 /runtime/
 /backend/target/
+/desktop-host/target/
+/.mygo/
 /BrowserCache/
 
 .env

@@ -12,7 +12,9 @@ const {
   fetchExternalLocalApi,
   deepCaptureExternalProfiles,
 } = require('./external-import.cjs');
-const production = require('../config/production.json');
+const production = app.isPackaged
+  ? require('../dist-renderer/production.json')
+  : require('../config/production.json');
 
 const APP_ROOT = path.resolve(__dirname, '..');
 const BACKEND_URL = (
@@ -164,7 +166,11 @@ function setupIpc() {
     }
     return currentBackendUrl;
   });
-  ipcMain.handle('set-auth-token', (_e, token) => {
+  ipcMain.handle('set-auth-token', (_e, token, switchingAccount) => {
+    const activatingSession = token && token !== hostBrowser?.authToken;
+    if ((switchingAccount || activatingSession) && (hostBrowser?.opening.size || hostBrowser?.running.size || hostBrowser?.closing.size)) {
+      throw new Error('请先关闭本机浏览器窗口，待窗口操作结束后再切换账号');
+    }
     hostBrowser && hostBrowser.setAuthToken(token || '');
     desktopBridge?.update(currentBackendUrl, hostBrowser.authToken);
     return true;

@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { Download, Plus, Trash2, Upload } from 'lucide-react';
 import { api } from '../../api';
+import { isMyGoDesktop } from '../../desktopHost';
 import { Field, Modal } from '../ui';
+import { parseCsvLine, splitCsvRecords } from '../csv';
 import type { BrowserProfile, Group, WindowTag } from '../../types';
 export { BatchCreateModal } from './BatchCreateModal';
 
@@ -81,6 +83,31 @@ function parseCsvRows(text: string): Record<string, string>[] {
   });
 }
 
+const ORDINARY_CSV_FIELDS = new Set([
+  'id', 'name', 'groupId', 'platform', 'url', 'tags', 'remark',
+  'proxyMethod', 'proxyId', 'proxyType', 'host', 'port',
+  'proxyUserName', 'proxyPassword', 'enableSocks5Udp',
+]);
+
+function parseOrdinaryCsvRows(text: string): Record<string, string>[] {
+  const [header, ...records] = splitCsvRecords(text.replace(/^\uFEFF/, '')).filter(line => line.trim());
+  if (!header) return [];
+  const csvHeaders = parseCsvLine(header, ',');
+  const separator = csvHeaders.length === 1 && header.includes('\t') ? '\t' : ',';
+  const headers = separator === ',' ? csvHeaders : parseCsvLine(header, separator);
+  const ordinaryHeaders = headers.filter(field => ORDINARY_CSV_FIELDS.has(field));
+  if (ordinaryHeaders.length === 0) throw new Error('CSV/TSV 表头缺少普通窗口字段');
+  if (new Set(ordinaryHeaders).size !== ordinaryHeaders.length) {
+    throw new Error('CSV/TSV 表头含重复的窗口字段');
+  }
+  return records.map((record) => Object.fromEntries(
+    parseCsvLine(record, separator).flatMap((value, index): [string, string][] => {
+      const field = headers[index];
+      return field && ORDINARY_CSV_FIELDS.has(field) ? [[field, value]] : [];
+    }),
+  )).filter(row => Object.keys(row).length > 0);
+}
+
 // ==================== 1. Batch Create Modal ====================
 // Re-exported from ./BatchCreateModal
 
@@ -134,30 +161,32 @@ export const CloneWindowModal: React.FC<{
           className="field w-full"
         />
       </Field>
-      <Field label="指纹生成方式">
-        <div className="grid grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            onClick={() => setRandomFp(true)}
-            className={`p-3 rounded-md border text-left transition-all ${
-              randomFp ? 'border-primary bg-primary-soft shadow-xs' : 'border-black/[0.08] bg-canvas hover:border-black/[0.15]'
-            }`}
-          >
-            <div className={`font-semibold ${randomFp ? 'text-primary' : 'text-ink'}`}>随机指纹</div>
-            <div className="text-fine text-ink-60 mt-0.5">随机生成全新 UA 与指纹参数</div>
-          </button>
-          <button
-            type="button"
-            onClick={() => setRandomFp(false)}
-            className={`p-3 rounded-md border text-left transition-all ${
-              !randomFp ? 'border-primary bg-primary-soft shadow-xs' : 'border-black/[0.08] bg-canvas hover:border-black/[0.15]'
-            }`}
-          >
-            <div className={`font-semibold ${!randomFp ? 'text-primary' : 'text-ink'}`}>克隆指纹</div>
-            <div className="text-fine text-ink-60 mt-0.5">复制原窗口 UA 与指纹参数</div>
-          </button>
-        </div>
-      </Field>
+      {!isMyGoDesktop && (
+        <Field label="指纹生成方式">
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => setRandomFp(true)}
+              className={`p-3 rounded-md border text-left transition-all ${
+                randomFp ? 'border-primary bg-primary-soft shadow-xs' : 'border-black/[0.08] bg-canvas hover:border-black/[0.15]'
+              }`}
+            >
+              <div className={`font-semibold ${randomFp ? 'text-primary' : 'text-ink'}`}>随机指纹</div>
+              <div className="text-fine text-ink-60 mt-0.5">随机生成全新 UA 与指纹参数</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRandomFp(false)}
+              className={`p-3 rounded-md border text-left transition-all ${
+                !randomFp ? 'border-primary bg-primary-soft shadow-xs' : 'border-black/[0.08] bg-canvas hover:border-black/[0.15]'
+              }`}
+            >
+              <div className={`font-semibold ${!randomFp ? 'text-primary' : 'text-ink'}`}>克隆指纹</div>
+              <div className="text-fine text-ink-60 mt-0.5">复制原窗口 UA 与指纹参数</div>
+            </button>
+          </div>
+        </Field>
+      )}
     </Modal>
   );
 };
@@ -187,13 +216,15 @@ export const BatchConfigModal: React.FC<{
 
   const submit = async () => {
     const patch: Record<string, unknown> = {};
-    if (chkOs) patch.osName = osName;
-    if (chkUa) {
-      patch.uaMode = uaMode;
-      if (uaMode === 'equal') patch.customUa = customUa;
+    if (!isMyGoDesktop) {
+      if (chkOs) patch.osName = osName;
+      if (chkUa) {
+        patch.uaMode = uaMode;
+        if (uaMode === 'equal') patch.customUa = customUa;
+      }
+      if (chkRes) patch.resolution = resolution;
+      if (chkWebrtc) patch.webRTC = webRTC;
     }
-    if (chkRes) patch.resolution = resolution;
-    if (chkWebrtc) patch.webRTC = webRTC;
     if (chkMute) patch.muteAudio = muteAudio;
     if (Object.keys(patch).length === 0) return onNotify('请至少勾选一项要修改的配置', 'info');
     setSubmitting(true);
@@ -225,46 +256,48 @@ export const BatchConfigModal: React.FC<{
       <p className="panel !py-2.5 text-fine text-ink-60">
         需要对哪项进行修改，请勾选该项最左侧的勾选框，届时所有选中窗口的该项配置值将同步更新。
       </p>
-      <div className="flex items-center gap-3">
-        <input type="checkbox" checked={chkOs} onChange={(e) => setChkOs(e.target.checked)} />
-        <span className="w-24 text-ink">操作系统</span>
-        <select disabled={!chkOs} value={osName} onChange={(e) => setOsName(e.target.value)} className="field flex-1">
-          <option value="Windows">Windows</option>
-          <option value="macOS">macOS</option>
-          <option value="Linux">Linux</option>
-        </select>
-      </div>
-      <div className="space-y-2">
+      {!isMyGoDesktop && <>
         <div className="flex items-center gap-3">
-          <input type="checkbox" checked={chkUa} onChange={(e) => setChkUa(e.target.checked)} />
-          <span className="w-24 text-ink">批量改 UA</span>
-          <select disabled={!chkUa} value={uaMode} onChange={(e) => setUaMode(e.target.value as 'random' | 'equal')} className="field flex-1">
-            <option value="random">随机生成新 UA</option>
-            <option value="equal">统一替换为指定 UA</option>
+          <input type="checkbox" checked={chkOs} onChange={(e) => setChkOs(e.target.checked)} />
+          <span className="w-24 text-ink">操作系统</span>
+          <select disabled={!chkOs} value={osName} onChange={(e) => setOsName(e.target.value)} className="field flex-1">
+            <option value="Windows">Windows</option>
+            <option value="macOS">macOS</option>
+            <option value="Linux">Linux</option>
           </select>
         </div>
-        {chkUa && uaMode === 'equal' && (
-          <input value={customUa} onChange={(e) => setCustomUa(e.target.value)} placeholder="输入目标 User-Agent" className="field w-full" />
-        )}
-      </div>
-      <div className="flex items-center gap-3">
-        <input type="checkbox" checked={chkRes} onChange={(e) => setChkRes(e.target.checked)} />
-        <span className="w-24 text-ink">屏幕分辨率</span>
-        <select disabled={!chkRes} value={resolution} onChange={(e) => setResolution(e.target.value)} className="field flex-1">
-          {['1920x1080', '1600x900', '1536x864', '1440x900', '2560x1440', '1366x768'].map((r) => (
-            <option key={r} value={r}>{r}</option>
-          ))}
-        </select>
-      </div>
-      <div className="flex items-center gap-3">
-        <input type="checkbox" checked={chkWebrtc} onChange={(e) => setChkWebrtc(e.target.checked)} />
-        <span className="w-24 text-ink">WebRTC</span>
-        <select disabled={!chkWebrtc} value={webRTC} onChange={(e) => setWebRTC(e.target.value)} className="field flex-1">
-          <option value="3">替换（推荐）</option>
-          <option value="0">允许（真实）</option>
-          <option value="2">禁用</option>
-        </select>
-      </div>
+        <div className="space-y-2">
+          <div className="flex items-center gap-3">
+            <input type="checkbox" checked={chkUa} onChange={(e) => setChkUa(e.target.checked)} />
+            <span className="w-24 text-ink">批量改 UA</span>
+            <select disabled={!chkUa} value={uaMode} onChange={(e) => setUaMode(e.target.value as 'random' | 'equal')} className="field flex-1">
+              <option value="random">随机生成新 UA</option>
+              <option value="equal">统一替换为指定 UA</option>
+            </select>
+          </div>
+          {chkUa && uaMode === 'equal' && (
+            <input value={customUa} onChange={(e) => setCustomUa(e.target.value)} placeholder="输入目标 User-Agent" className="field w-full" />
+          )}
+        </div>
+        <div className="flex items-center gap-3">
+          <input type="checkbox" checked={chkRes} onChange={(e) => setChkRes(e.target.checked)} />
+          <span className="w-24 text-ink">屏幕分辨率</span>
+          <select disabled={!chkRes} value={resolution} onChange={(e) => setResolution(e.target.value)} className="field flex-1">
+            {['1920x1080', '1600x900', '1536x864', '1440x900', '2560x1440', '1366x768'].map((r) => (
+              <option key={r} value={r}>{r}</option>
+            ))}
+          </select>
+        </div>
+        <div className="flex items-center gap-3">
+          <input type="checkbox" checked={chkWebrtc} onChange={(e) => setChkWebrtc(e.target.checked)} />
+          <span className="w-24 text-ink">WebRTC</span>
+          <select disabled={!chkWebrtc} value={webRTC} onChange={(e) => setWebRTC(e.target.value)} className="field flex-1">
+            <option value="3">替换（推荐）</option>
+            <option value="0">允许（真实）</option>
+            <option value="2">禁用</option>
+          </select>
+        </div>
+      </>}
       <div className="flex items-center gap-3">
         <input type="checkbox" checked={chkMute} onChange={(e) => setChkMute(e.target.checked)} />
         <span className="w-24 text-ink">静音模式</span>
@@ -292,11 +325,15 @@ export const ImportExportModal: React.FC<{
   const [groupId, setGroupId] = useState('');
   const [busy, setBusy] = useState(false);
 
-  if (mode === 'none') return null;
+  if (mode === 'none' || (isMyGoDesktop && (mode === 'exportCookies' || mode === 'importCookies'))) return null;
 
   const handleDownloadTemplate = () => {
-    const header = 'id,name,platform,url,username,password,tags,remark,proxyType,host,port,proxyUserName,proxyPassword,cookie';
-    const sample = ',示例窗口1,https://example.com,,user01,pass123,,备注示例,noproxy,,0,,,';
+    const header = isMyGoDesktop
+      ? 'id,name,groupId,platform,url,tags,remark,proxyType,host,port,proxyUserName,proxyPassword'
+      : 'id,name,platform,url,username,password,tags,remark,proxyType,host,port,proxyUserName,proxyPassword,cookie';
+    const sample = isMyGoDesktop
+      ? ',示例窗口1,,https://example.com,,,备注示例,noproxy,,0,,'
+      : ',示例窗口1,https://example.com,,user01,pass123,,备注示例,noproxy,,0,,,';
     downloadTextFile('导入窗口模板.csv', `${header}\n${sample}\n`);
     onNotify('已下载 CSV/Excel 导入模板', 'success');
   };
@@ -307,10 +344,9 @@ export const ImportExportModal: React.FC<{
     setBusy(true);
     try {
       const text = await file.text();
-      const rows = parseCsvRows(text).map((r) => ({
-        ...r,
-        port: r.port ? Number(r.port) || 0 : 0,
-      }));
+      const rows = isMyGoDesktop
+        ? parseOrdinaryCsvRows(text)
+        : parseCsvRows(text).map((row) => ({ ...row, port: Number(row.port) || 0 }));
       if (rows.length === 0) throw new Error('文件为空或格式不正确');
       const res = await api.importBrowsers(rows, mode === 'batchUpdate');
       onNotify(`导入完成：成功 ${res.success} 条，失败 ${res.failed} 条`, 'success');
@@ -335,7 +371,9 @@ export const ImportExportModal: React.FC<{
           minSeq,
           maxSeq,
         });
-        const cols = ['id', 'seq', 'name', 'groupName', 'platform', 'url', 'username', 'password', 'tags', 'remark', 'proxyType', 'host', 'port', 'proxyUserName', 'proxyPassword', 'cookie'];
+        const cols = isMyGoDesktop
+          ? ['id', 'seq', 'name', 'groupId', 'groupName', 'platform', 'url', 'tags', 'remark', 'proxyType', 'host', 'port', 'proxyUserName', 'proxyPassword']
+          : ['id', 'seq', 'name', 'groupName', 'platform', 'url', 'username', 'password', 'tags', 'remark', 'proxyType', 'host', 'port', 'proxyUserName', 'proxyPassword', 'cookie'];
         const lines = [cols.join(',')];
         for (const p of list) {
           const rec = p as unknown as Record<string, unknown>;
@@ -433,7 +471,12 @@ export const ImportExportModal: React.FC<{
             <label className="btn btn-primary cursor-pointer">
               <Upload className="w-3.5 h-3.5" />
               <span>{busy ? '导入中...' : '选择 CSV 文件上传'}</span>
-              <input type="file" accept=".csv,.txt" className="hidden" onChange={handleImportFile} />
+              <input
+                type="file"
+                accept={isMyGoDesktop ? '.csv,.tsv,.txt' : '.csv,.txt'}
+                className="hidden"
+                onChange={handleImportFile}
+              />
             </label>
           </div>
         </>

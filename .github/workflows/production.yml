@@ -121,22 +121,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $asset = 'ungoogled-chromium_148.0.7778.215-1.1_windows_x64.zip'
-          gh release download 148.0.7778.215 --repo adryfish/fingerprint-chromium --pattern $asset --dir $env:RUNNER_TEMP
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $archive = Join-Path $env:RUNNER_TEMP $asset
-          $checksum = '9ef3f471b7a6641b4224532522b29141ce3746e27d55788d88e2fd951f362579'
-          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $checksum) { throw 'Windows Chromium checksum mismatch' }
-          $runtime = 'runtime/chrome-bin/148'
-          New-Item -ItemType Directory -Path $runtime -Force | Out-Null
-          tar.exe -xf $archive -C $runtime
-          if ($LASTEXITCODE -or !(Get-ChildItem $runtime -Recurse -Filter chrome.exe)) { throw 'Windows Chromium runtime is incomplete' }
+          ./scripts/prepare-windows-kernel.ps1
       - name: Build the production Windows installer
         shell: pwsh
         run: |
           npm version $env:RELEASE_VERSION --no-git-tag-version --ignore-scripts
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run dist:win
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/verify-electron-kernel.mjs
       - uses: actions/upload-artifact@v7
         with:
           name: windows-production

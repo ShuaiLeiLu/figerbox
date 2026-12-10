@@ -6,6 +6,7 @@ services:
     restart: unless-stopped
     environment:
       BIT_ENV: production
+      BIT_NATIVE_WINDOW_PREVIEW: ${BIT_NATIVE_WINDOW_PREVIEW:-1}
       BIT_DATABASE_URL_FILE: /run/secrets/database_url
       BIT_GITHUB_REPO: ShuaiLeiLu/figerbox
       BIT_GITHUB_API_BASE: https://api.github.com

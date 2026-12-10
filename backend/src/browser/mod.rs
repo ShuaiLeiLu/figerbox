@@ -1,62 +1,102 @@
 pub mod cdp;
 
-use crate::db::Database;
-use crate::fingerprint::{build_chromium_args, prepare_profile_preferences};
-use crate::kernel::KernelManager;
+use crate::db::{Database, NativeWindowRegistrationConflict};
 use crate::models::*;
-use crate::proxy::{check_proxy_and_geo, ProxyBridgePool, ProxyConfig};
-use crate::win32;
-use anyhow::{anyhow, Result};
+use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::net::TcpListener as StdTcpListener;
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::process::Command;
 use tokio::sync::{broadcast, Mutex};
-use tracing::{error, info, warn};
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct RunningBrowser {
+    pub launch_id: Option<uuid::Uuid>,
     pub id: String,
     pub seq: i64,
     pub pid: u32,
-    pub debug_port: u16,
     pub ws_endpoint: String,
     pub http_endpoint: String,
-    pub proxy_bridge_key: Option<String>,
+}
+
+pub(crate) struct NativeSessionWindow {
+    pub id: String,
+    pub pid: u32,
+    pub launch_id: uuid::Uuid,
+    pub exited: bool,
 }
 
 #[derive(Default)]
 struct BrowserStateStore {
     opening_ids: HashSet<String>,
-    closing_ids: HashSet<String>,
-    stop_requested_ids: HashSet<String>,
     opened: HashMap<String, RunningBrowser>,
-    external_owners: HashMap<String, String>,
+    external_owners: HashMap<String, WindowOwner>,
+}
+
+struct WindowOwner {
+    account_id: String,
+    native_team_id: Option<String>,
+    durable: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct NativeStateWriteFailed;
+
+impl fmt::Display for NativeStateWriteFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("无法保存原生窗口登记状态，请重试")
+    }
+}
+
+impl std::error::Error for NativeStateWriteFailed {}
+
+impl WindowOwner {
+    fn legacy(account_id: &str) -> Self {
+        Self {
+            account_id: account_id.to_owned(),
+            native_team_id: None,
+            durable: false,
+        }
+    }
+
+    fn matches_native(&self, user: &UserAccount) -> bool {
+        self.account_id == user.id && self.native_team_id.as_deref() == Some(user.team_id.as_str())
+    }
+}
+
+impl BrowserStateStore {
+    fn is_active(&self, id: &str) -> bool {
+        self.opening_ids.contains(id) || self.opened.contains_key(id)
+    }
+
+    fn matching_native_window(
+        &self,
+        owner: &UserAccount,
+        id: &str,
+        pid: u32,
+        launch_id: uuid::Uuid,
+    ) -> Option<(i64, bool)> {
+        let window = self.opened.get(id)?;
+        let registered = self.external_owners.get(id)?;
+        (pid != 0
+            && !launch_id.is_nil()
+            && window.id == id
+            && window.pid == pid
+            && window.launch_id == Some(launch_id)
+            && window.ws_endpoint.is_empty()
+            && window.http_endpoint.is_empty()
+            && registered.matches_native(owner))
+        .then_some((window.seq, registered.durable))
+    }
 }
 
 #[derive(Clone)]
 pub struct BrowserManager {
     db: Arc<Database>,
-    kernel: KernelManager,
-    proxy_pool: ProxyBridgePool,
     default_cache_dir: PathBuf,
     sse_tx: broadcast::Sender<SseMessage>,
     state: Arc<Mutex<BrowserStateStore>>,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenBrowserResult {
-    pub id: String,
-    pub seq: i64,
-    pub pid: u32,
-    pub ws: String,
-    pub http: String,
-    pub driver: String,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -100,31 +140,42 @@ fn default_asc() -> String { "asc".into() }
 impl BrowserManager {
     pub fn new(
         db: Arc<Database>,
-        kernel: KernelManager,
-        proxy_pool: ProxyBridgePool,
         default_cache_dir: PathBuf,
         sse_tx: broadcast::Sender<SseMessage>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self> {
+        let mut state = BrowserStateStore::default();
+        for registration in db.load_active_native_windows()? {
+            anyhow::ensure!(
+                !registration.launch_id.is_nil() && registration.pid != 0,
+                "数据库中的原生窗口启动身份无效"
+            );
+            let id = registration.id;
+            state.external_owners.insert(
+                id.clone(),
+                WindowOwner {
+                    account_id: registration.account_id,
+                    native_team_id: Some(registration.team_id),
+                    durable: true,
+                },
+            );
+            state.opened.insert(
+                id.clone(),
+                RunningBrowser {
+                    launch_id: Some(registration.launch_id),
+                    id,
+                    seq: registration.seq,
+                    pid: registration.pid,
+                    ws_endpoint: String::new(),
+                    http_endpoint: String::new(),
+                },
+            );
+        }
+        Ok(Self {
             db,
-            kernel,
-            proxy_pool,
             default_cache_dir,
             sse_tx,
-            state: Arc::new(Mutex::new(BrowserStateStore::default())),
-        }
-    }
-
-    pub fn get_cache_root(&self) -> PathBuf {
-        self.db
-            .get_setting("cache_dir")
-            .filter(|s| !s.trim().is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| self.default_cache_dir.clone())
-    }
-
-    pub fn profile_cache_dir(&self, id: &str) -> PathBuf {
-        self.get_cache_root().join(id)
+            state: Arc::new(Mutex::new(state)),
+        })
     }
 
     fn emit(&self, event: &str, data: Value) {
@@ -157,19 +208,75 @@ impl BrowserManager {
         self.emit_opening_msg(id, msg, msg_type);
     }
 
-    pub async fn record_external_opened(&self, owner: &str, window: RunningBrowser) {
+    pub async fn record_external_opened(&self, owner: &str, window: RunningBrowser) -> Result<()> {
         {
             let mut st = self.state.lock().await;
+            anyhow::ensure!(!st.opened.get(&window.id).is_some_and(|old| old.ws_endpoint.is_empty()), "窗口已由本机客户端打开");
             st.opening_ids.remove(&window.id);
-            st.closing_ids.remove(&window.id);
-            st.external_owners.insert(window.id.clone(), owner.into());
+            st.external_owners.insert(window.id.clone(), WindowOwner::legacy(owner));
             if st.opened.get(&window.id).is_some_and(|old| old.ws_endpoint == window.ws_endpoint) {
-                return;
+                return Ok(());
             }
             st.opened.insert(window.id.clone(), window.clone());
         }
         let _ = self.db.record_profile_open(&window.id);
         self.emit_external_opened(&window);
+        Ok(())
+    }
+
+    pub async fn record_native_opened(
+        &self,
+        owner: &UserAccount,
+        window: RunningBrowser,
+        recovery_receipt: bool,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            window.pid != 0
+                && window.launch_id.is_none_or(|id| !id.is_nil())
+                && window.ws_endpoint.is_empty()
+                && window.http_endpoint.is_empty(),
+            "原生窗口启动身份无效"
+        );
+        let durable_launch = if recovery_receipt {
+            Some(window.launch_id.context("缺少可恢复的窗口启动标识")?)
+        } else {
+            None
+        };
+        let mut state = self.state.lock().await;
+        if let Some(current) = state.opened.get(&window.id) {
+            anyhow::ensure!(
+                current.pid == window.pid
+                    && current.launch_id == window.launch_id
+                    && current.ws_endpoint.is_empty()
+                    && current.http_endpoint.is_empty()
+                    && state.external_owners.get(&window.id)
+                        .is_some_and(|registered| registered.matches_native(owner)),
+                "窗口已由另一个桌面进程打开"
+            );
+            return Ok(());
+        }
+        anyhow::ensure!(!state.opening_ids.contains(&window.id), "窗口正在其他桌面进程中启动");
+        if let Some(launch_id) = durable_launch {
+            if let Err(error) = self.db.store_active_native_window(owner, &window.id, window.pid, launch_id) {
+                if error.is::<NativeWindowRegistrationConflict>() {
+                    return Err(error);
+                }
+                return Err(error.context(NativeStateWriteFailed));
+            }
+        } else {
+            self.db.record_profile_open(&window.id).context(NativeStateWriteFailed)?;
+        }
+        state.external_owners.insert(
+            window.id.clone(),
+            WindowOwner {
+                account_id: owner.id.clone(),
+                native_team_id: Some(owner.team_id.clone()),
+                durable: durable_launch.is_some(),
+            },
+        );
+        state.opened.insert(window.id.clone(), window.clone());
+        self.emit_external_opened(&window);
+        Ok(())
     }
 
     fn emit_external_opened(&self, window: &RunningBrowser) {
@@ -189,7 +296,8 @@ impl BrowserManager {
         let mut state = self.state.lock().await;
         let reported: HashSet<_> = windows.iter().map(|window| window.id.as_str()).collect();
         let closed: Vec<_> = state.external_owners.iter()
-            .filter(|(id, user)| user.as_str() == owner && !reported.contains(id.as_str()))
+            .filter(|(id, user)| user.account_id == owner && !reported.contains(id.as_str())
+                && state.opened.get(*id).is_some_and(|w| !w.ws_endpoint.is_empty()))
             .map(|(id, _)| id.clone())
             .collect();
         for id in closed {
@@ -199,7 +307,10 @@ impl BrowserManager {
             }
         }
         for window in windows {
-            state.external_owners.insert(window.id.clone(), owner.into());
+            if state.opened.get(&window.id).is_some_and(|old| old.ws_endpoint.is_empty()) {
+                continue;
+            }
+            state.external_owners.insert(window.id.clone(), WindowOwner::legacy(owner));
             state.opening_ids.remove(&window.id);
             if !state.opened.get(&window.id).is_some_and(|old| old.ws_endpoint == window.ws_endpoint) {
                 state.opened.insert(window.id.clone(), window.clone());
@@ -210,27 +321,125 @@ impl BrowserManager {
 
     pub async fn record_external_closed(
         &self,
+        owner: &UserAccount,
         id: &str,
         seq: i64,
         pid: Option<u32>,
+        launch_id: Option<uuid::Uuid>,
         bounds: Option<WindowBoundsRecord>,
-    ) {
-        {
-            let mut st = self.state.lock().await;
-            if let (Some(pid), Some(current)) = (pid, st.opened.get(id)) {
-                if pid != current.pid {
-                    return;
+    ) -> Result<bool> {
+        let mut st = self.state.lock().await;
+        let Some(registered_owner) = st.external_owners.get(id) else {
+            if st.is_active(id) {
+                return Ok(false);
+            }
+            if let (Some(launch_id), Some(pid)) = (launch_id, pid) {
+                if !launch_id.is_nil() && pid != 0 {
+                    // An authorized exit can arrive before the corresponding open receipt.
+                    return self.clear_durable_native_window(owner, id, pid, launch_id);
                 }
             }
-            if let Some(bounds) = bounds.filter(|bounds| bounds.profile_id == id) {
-                let _ = self.db.save_window_bounds(&bounds);
-            }
-            st.external_owners.remove(id);
-            st.opened.remove(id);
-            st.opening_ids.remove(id);
-            st.closing_ids.remove(id);
+            return Ok(true);
+        };
+        // PIDs can be recycled, and two machines may use the same PID. A
+        // receipt for a different launch must not unregister its successor.
+        if st.opened.get(id).is_some_and(|w| w.launch_id != launch_id) {
+            return Ok(false);
         }
+        anyhow::ensure!(registered_owner.account_id == owner.id, "窗口由其他账号的桌面客户端打开");
+        if pid.is_none() && st.opened.get(id).is_some_and(|current| current.ws_endpoint.is_empty()) {
+            return Ok(false);
+        }
+        if pid.is_some_and(|pid| st.opened.get(id).is_none_or(|current| pid != current.pid)) {
+            return Ok(false);
+        }
+        let seq = if let (Some(launch_id), Some(pid)) = (launch_id, pid) {
+            let Some((seq, durable)) = st.matching_native_window(owner, id, pid, launch_id) else {
+                return Ok(false);
+            };
+            if durable && !self.clear_durable_native_window(owner, id, pid, launch_id)? {
+                return Ok(false);
+            }
+            seq
+        } else {
+            seq
+        };
+        if let Some(bounds) = bounds.filter(|bounds| bounds.profile_id == id) {
+            let _ = self.db.save_window_bounds(&bounds);
+        }
+        st.opening_ids.remove(id);
+        self.remove_registered_window(&mut st, id, seq);
+        Ok(true)
+    }
+
+    /// Release the caller's own recorded launch after losing profile access.
+    /// Profile data and client-supplied bounds are outside this operation.
+    pub async fn record_owned_native_exit(
+        &self,
+        owner: &UserAccount,
+        id: &str,
+        pid: u32,
+        launch_id: uuid::Uuid,
+    ) -> Result<bool> {
+        let mut state = self.state.lock().await;
+        let Some((seq, durable)) = state.matching_native_window(owner, id, pid, launch_id) else {
+            return Ok(false);
+        };
+        if durable && !self.clear_durable_native_window(owner, id, pid, launch_id)? {
+            return Ok(false);
+        }
+        self.remove_registered_window(&mut state, id, seq);
+        Ok(true)
+    }
+
+    fn clear_durable_native_window(
+        &self,
+        owner: &UserAccount,
+        id: &str,
+        pid: u32,
+        launch_id: uuid::Uuid,
+    ) -> Result<bool> {
+        self.db
+            .clear_active_native_window(owner, id, pid, launch_id)
+            .context(NativeStateWriteFailed)
+    }
+
+    fn remove_registered_window(&self, state: &mut BrowserStateStore, id: &str, seq: i64) {
+        state.external_owners.remove(id);
+        state.opened.remove(id);
         self.emit("browser-closed", json!({ "id": id, "seq": seq }));
+    }
+
+    pub async fn is_window_active(&self, id: &str) -> bool {
+        self.state.lock().await.is_active(id)
+    }
+
+    pub async fn native_recovery_status(&self, id: &str, owner: &UserAccount) -> (bool, bool, Option<uuid::Uuid>) {
+        let state = self.state.lock().await;
+        let opening = state.opening_ids.contains(id);
+        let active = opening || state.opened.contains_key(id);
+        let launch_id = state.opened.get(id)
+            .filter(|window| window.http_endpoint.is_empty() && window.ws_endpoint.is_empty())
+            .filter(|_| state.external_owners.get(id).is_some_and(|recorded| recorded.matches_native(owner)))
+            .and_then(|window| window.launch_id);
+        (active, opening, launch_id)
+    }
+
+    pub(crate) async fn confirm_native_session_windows(
+        &self,
+        owner: &UserAccount,
+        candidates: Vec<NativeSessionWindow>,
+        visible_ids: &HashSet<String>,
+    ) -> Vec<NativeSessionWindow> {
+        let state = self.state.lock().await;
+        candidates
+            .into_iter()
+            .filter(|window| {
+                visible_ids.contains(&window.id)
+                    && (state.matching_native_window(owner, &window.id, window.pid, window.launch_id)
+                        .is_some() || (window.exited && !state.is_active(&window.id)))
+            })
+            .collect()
     }
 
     pub async fn get_opened_ids(&self) -> Vec<String> {
@@ -238,9 +447,14 @@ impl BrowserManager {
         st.opened.keys().cloned().collect()
     }
 
-    pub async fn get_opening_ids(&self) -> Vec<String> {
+    pub async fn window_state_ids(&self) -> (Vec<String>, Vec<String>) {
         let st = self.state.lock().await;
-        st.opening_ids.iter().cloned().collect()
+        (st.opened.keys().cloned().collect(), st.opening_ids.iter().cloned().collect())
+    }
+
+    pub async fn retain_closed_windows(&self, ids: &mut Vec<String>) {
+        let state = self.state.lock().await;
+        ids.retain(|id| !state.is_active(id));
     }
 
     pub async fn get_opened_list(&self) -> Vec<RunningBrowser> {
@@ -248,527 +462,58 @@ impl BrowserManager {
         st.opened.values().cloned().collect()
     }
 
+    pub async fn opened_window_ids(&self, sequences: &[i64]) -> Vec<String> {
+        let sequences: HashSet<_> = sequences.iter().copied().collect();
+        let state = self.state.lock().await;
+        state.opened.values()
+            .filter(|window| sequences.is_empty() || sequences.contains(&window.seq))
+            .map(|window| window.id.clone())
+            .collect()
+    }
+
+    pub async fn retain_opened_windows(&self, ids: &mut Vec<String>) {
+        let state = self.state.lock().await;
+        ids.retain(|id| state.opened.contains_key(id));
+    }
+
     pub async fn get_running(&self, id: &str) -> Option<RunningBrowser> {
         let st = self.state.lock().await;
         st.opened.get(id).cloned()
     }
 
-    pub async fn stop_opening(&self, id: &str) {
-        let mut st = self.state.lock().await;
-        st.stop_requested_ids.insert(id.to_string());
+    pub async fn owner_before_delete(&self, id: &str) -> Result<Option<String>> {
+        let state = self.state.lock().await;
+        if state.opening_ids.contains(id) {
+            anyhow::bail!("窗口正在打开，请先停止打开操作再删除");
+        }
+        Ok(state.external_owners.get(id).map(|owner| owner.account_id.clone()))
     }
 
-    /// Mirror BitBrowser `jc.check()` performance monitor guard.
-    fn check_perf_guard(&self, seq: i64) -> Result<()> {
-        let settings = self
-            .db
-            .get_app_settings(&self.default_cache_dir.to_string_lossy(), "");
-        if !settings.perf_guard_enabled {
-            return Ok(());
+    pub async fn cleanup_cookies_if_closed(&self, ids: &[String], plan_only: bool) -> Result<Vec<String>> {
+        let state = self.state.lock().await;
+        if ids.iter().any(|id| state.is_active(id)) {
+            anyhow::bail!("所选窗口正在打开或已打开，请先关闭窗口后再清理");
         }
-        let mem = win32::get_memory_usage_percent();
-        if mem > settings.max_mem_percent {
-            return Err(anyhow!(
-                "窗口 {} 启动失败，系统内存使用率 ({}%) 超出阈值 {}%",
-                seq,
-                mem,
-                settings.max_mem_percent
-            ));
-        }
-        let cache_root = self.get_cache_root();
-        let _ = std::fs::create_dir_all(&cache_root);
-        if let Some(free_gb) = win32::get_disk_free_gb(&cache_root.to_string_lossy()) {
-            if free_gb < settings.min_free_disk_gb {
-                return Err(anyhow!(
-                    "窗口 {} 启动失败，缓存目录剩余空间 ({:.2}GB) 小于 {:.1}GB",
-                    seq,
-                    free_gb,
-                    settings.min_free_disk_gb
-                ));
-            }
-        }
-        Ok(())
+        self.db.cleanup_cookie_rows(ids, plan_only)
+            .map_err(|_| anyhow::anyhow!("清理失败，请检查窗口资料后重试"))
     }
 
-    /// Open a browser profile (1:1 lifecycle mirror of BitBrowser `Nf` / `Pf` / `Lf`).
-    pub async fn open_browser(&self, id: &str, extra_args: Vec<String>) -> Result<OpenBrowserResult> {
-        // Check already opened -> bring to front & return existing endpoints
-        {
-            let mut st = self.state.lock().await;
-            if let Some(existing) = st.opened.get(id).cloned() {
-                if win32::is_process_alive(existing.pid) {
-                    win32::bring_to_front_by_pid(existing.pid);
-                    return Ok(OpenBrowserResult {
-                        id: existing.id,
-                        seq: existing.seq,
-                        pid: existing.pid,
-                        ws: existing.ws_endpoint,
-                        http: existing.http_endpoint,
-                        driver: String::new(),
-                    });
-                } else {
-                    st.opened.remove(id);
-                }
-            }
-            if st.opening_ids.contains(id) {
-                return Err(anyhow!("浏览器窗口正在启动中，请勿重复打开"));
-            }
-            if st.closing_ids.contains(id) {
-                return Err(anyhow!("浏览器窗口正在关闭中，请稍后重试"));
-            }
-            st.opening_ids.insert(id.to_string());
-            st.stop_requested_ids.remove(id);
+    pub async fn delete_profiles_if_closed(&self, user: &UserAccount, ids: &[String]) -> Result<Vec<String>> {
+        let state = self.state.lock().await;
+        if ids.iter().any(|id| state.is_active(id)) {
+            anyhow::bail!("所选窗口正在打开或已打开，请先关闭窗口后再删除");
         }
-
-        let result = self.open_browser_inner(id, extra_args).await;
-        if let Err(ref e) = result {
-            let mut st = self.state.lock().await;
-            st.opening_ids.remove(id);
-            st.stop_requested_ids.remove(id);
-            self.emit_opening_msg(id, &e.to_string(), "error");
-            self.emit("browser-stop-opening", json!({ "id": id }));
-        }
-        result
+        self.db.delete_profiles(user, ids)
     }
 
-    async fn check_stopped(&self, id: &str) -> Result<()> {
-        let st = self.state.lock().await;
-        if st.stop_requested_ids.contains(id) {
-            return Err(anyhow!("已取消打开窗口"));
+    pub async fn move_to_recycle_if_closed(&self, user: &UserAccount, ids: &[String]) -> Result<Vec<String>> {
+        let allowed = self.db.visible_profile_ids(user, ids, true)?;
+        anyhow::ensure!(!allowed.is_empty(), "无权删除所选窗口");
+        let state = self.state.lock().await;
+        if allowed.iter().any(|id| state.is_active(id)) {
+            anyhow::bail!("所选窗口正在打开或已打开，请先关闭窗口后再移至回收站");
         }
-        Ok(())
-    }
-
-    async fn open_browser_inner(
-        &self,
-        id: &str,
-        extra_args: Vec<String>,
-    ) -> Result<OpenBrowserResult> {
-        let profile = self
-            .db
-            .get_profile(id)?
-            .ok_or_else(|| anyhow!("未找到窗口配置: {}", id))?;
-
-        // Step 1: Performance guard
-        self.check_perf_guard(profile.seq)?;
-
-        // Step 2: Kernel executable check
-        self.emit_opening_msg(id, "检查浏览器内核...", "info");
-        let chrome_exe = self.kernel.find_chrome_executable().ok_or_else(|| {
-            anyhow!("未检测到 C++ 指纹内核 (fingerprint-chromium)，请先在右上角内核设置中一键下载或指定 chrome.exe 路径")
-        })?;
-        self.check_stopped(id).await?;
-
-        // Step 3: Proxy connectivity & IP Geolocation check
-        let proxy_cfg = ProxyConfig {
-            proxy_type: profile.proxy_type.clone(),
-            host: profile.host.clone(),
-            port: profile.port.max(0) as u16,
-            username: profile.proxy_user_name.clone(),
-            password: profile.proxy_password.clone(),
-        };
-
-        let mut geo_result: Option<IpGeoResult> = None;
-        let need_ip_check = !proxy_cfg.is_direct()
-            || profile.browser_finger_print.is_ip_create_time_zone
-            || profile.browser_finger_print.is_ip_create_language
-            || profile.browser_finger_print.is_ip_create_position
-            || profile.stop_while_net_error
-            || profile.stop_while_ip_change
-            || profile.stop_while_country_change;
-
-        if need_ip_check {
-            self.emit_opening_msg(
-                id,
-                if proxy_cfg.is_direct() {
-                    "正在检测当前网络 IP..."
-                } else {
-                    "正在检测代理 IP 连通性..."
-                },
-                "info",
-            );
-            match check_proxy_and_geo(&proxy_cfg).await {
-                Ok(geo) => {
-                    if profile.stop_while_ip_change
-                        && !profile.last_ip.is_empty()
-                        && profile.last_ip != geo.ip
-                    {
-                        return Err(anyhow!(
-                            "IP 已变更（上次: {}，当前: {}），已停止打开",
-                            profile.last_ip,
-                            geo.ip
-                        ));
-                    }
-                    if profile.stop_while_country_change
-                        && !profile.last_country.is_empty()
-                        && profile.last_country != geo.country_name
-                    {
-                        return Err(anyhow!(
-                            "IP 所属国家已变更（上次: {}，当前: {}），已停止打开",
-                            profile.last_country,
-                            geo.country_name
-                        ));
-                    }
-                    let _ = self.db.update_profile_last_ip(
-                        id,
-                        &geo.ip,
-                        &geo.country_name,
-                        &geo.country_code,
-                    );
-                    self.emit(
-                        "sync-last-ip",
-                        json!({
-                            "browserId": id,
-                            "lastIp": geo.ip,
-                            "lastCountry": geo.country_name,
-                            "lastCountryCode": geo.country_code
-                        }),
-                    );
-                    if !proxy_cfg.is_direct() {
-                        self.emit_opening_msg(
-                            id,
-                            &format!("代理连接成功: {} ({})", geo.ip, geo.country_name),
-                            "success",
-                        );
-                    }
-                    geo_result = Some(geo);
-                }
-                Err(e) => {
-                    warn!("Proxy/IP check failed for {}: {}", id, e);
-                    if profile.stop_while_net_error || !proxy_cfg.is_direct() {
-                        return Err(anyhow!("代理/网络检测失败: {}", e));
-                    }
-                }
-            }
-        }
-        self.check_stopped(id).await?;
-
-        // Step 4: Acquire proxy server argument (direct zero-hop for unauth, or Rust bridge for auth/SSH)
-        let mut bridge_key: Option<String> = None;
-        let proxy_server_arg: Option<String> = if proxy_cfg.is_direct() {
-            None
-        } else if proxy_cfg.needs_local_bridge() {
-            let (key, local_url) = self.proxy_pool.acquire(id, &proxy_cfg).await?;
-            bridge_key = Some(key);
-            Some(local_url)
-        } else {
-            Some(proxy_cfg.direct_chrome_proxy_arg())
-        };
-
-        // Step 5: Prepare isolated user-data-dir & Default/Preferences
-        self.emit_opening_msg(id, "正在准备独立缓存目录与指纹参数...", "info");
-        let user_data_dir = self.profile_cache_dir(id);
-        if profile.clear_cache_files_before_launch && user_data_dir.exists() {
-            let _ = std::fs::remove_dir_all(&user_data_dir);
-        }
-        std::fs::create_dir_all(&user_data_dir)?;
-        prepare_profile_preferences(&user_data_dir, &profile)?;
-
-        let saved_bounds = self.db.get_window_bounds(id).ok().flatten();
-        let debug_port = pick_free_port()?;
-        let args = build_chromium_args(
-            &profile,
-            &user_data_dir,
-            debug_port,
-            proxy_server_arg.as_deref(),
-            geo_result.as_ref(),
-            saved_bounds.as_ref(),
-            &extra_args,
-        );
-
-        self.check_stopped(id).await?;
-        self.emit_opening_msg(id, "正在拉起 C++ 指纹浏览器内核...", "info");
-
-        // Step 6: Spawn Chromium kernel directly (zero Node/Puppeteer overhead!)
-        info!(
-            "Launching profile {} (seq={}) via {:?} on CDP port {}",
-            id, profile.seq, chrome_exe, debug_port
-        );
-        let mut cmd = Command::new(&chrome_exe);
-        cmd.args(&args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                if let Some(k) = bridge_key.as_deref() {
-                    self.proxy_pool.release(id, k).await;
-                }
-                return Err(anyhow!("启动 Chromium 内核失败: {}", e));
-            }
-        };
-
-        let pid = child.id().unwrap_or(0);
-
-        // Step 7: Wait for CDP ready
-        let endpoints = match cdp::wait_for_cdp(debug_port, 25_000).await {
-            Ok(ep) => ep,
-            Err(e) => {
-                let _ = child.kill().await;
-                if let Some(k) = bridge_key.as_deref() {
-                    self.proxy_pool.release(id, k).await;
-                }
-                return Err(e);
-            }
-        };
-
-        // Step 8: Apply CDP Geolocation override if configured (position == "1")
-        let fp = &profile.browser_finger_print;
-        if fp.position == "1" {
-            let geo_coords = if fp.is_ip_create_position {
-                geo_result.as_ref().map(|g| (g.latitude, g.longitude))
-            } else {
-                match (fp.lat.parse::<f64>(), fp.lng.parse::<f64>()) {
-                    (Ok(la), Ok(lo)) => Some((la, lo)),
-                    _ => None,
-                }
-            };
-            if let Some((lat, lon)) = geo_coords {
-                let acc = fp.precision_data.parse::<f64>().unwrap_or(100.0);
-                let _ = cdp::set_geolocation_on_pages(&endpoints.http_endpoint, lat, lon, acc).await;
-            }
-        }
-
-        let running = RunningBrowser {
-            id: id.to_string(),
-            seq: profile.seq,
-            pid,
-            debug_port,
-            ws_endpoint: endpoints.ws_endpoint.clone(),
-            http_endpoint: endpoints.http_endpoint.clone(),
-            proxy_bridge_key: bridge_key.clone(),
-        };
-
-        {
-            let mut st = self.state.lock().await;
-            st.opening_ids.remove(id);
-            st.opened.insert(id.to_string(), running.clone());
-        }
-        let _ = self.db.record_profile_open(id);
-
-        self.emit(
-            "browser-opened",
-            json!({
-                "id": id,
-                "seq": profile.seq,
-                "pid": pid,
-                "ws": endpoints.ws_endpoint,
-                "http": endpoints.http_endpoint
-            }),
-        );
-
-        // Step 9: Spawn background watcher for process exit -> save bounds, release proxy bridge, notify UI!
-        let mgr = self.clone();
-        let watch_id = id.to_string();
-        tokio::spawn(async move {
-            let _ = child.wait().await;
-            mgr.handle_process_exited(&watch_id).await;
-        });
-
-        Ok(OpenBrowserResult {
-            id: id.to_string(),
-            seq: profile.seq,
-            pid,
-            ws: endpoints.ws_endpoint,
-            http: endpoints.http_endpoint,
-            driver: String::new(),
-        })
-    }
-
-    async fn handle_process_exited(&self, id: &str) {
-        let removed = {
-            let mut st = self.state.lock().await;
-            st.closing_ids.remove(id);
-            st.opening_ids.remove(id);
-            st.opened.remove(id)
-        };
-        if let Some(info) = removed {
-            if let Some(key) = info.proxy_bridge_key.as_deref() {
-                self.proxy_pool.release(id, key).await;
-            }
-            info!("Browser {} (pid={}) exited cleanly", id, info.pid);
-            self.emit("browser-closed", json!({ "id": id, "seq": info.seq }));
-        }
-    }
-
-    /// Staggered async batch open (mirrors BitBrowser `Eh` iterator + `batchOpenInterval`).
-    pub async fn batch_open(&self, ids: Vec<String>) {
-        let settings = self
-            .db
-            .get_app_settings(&self.default_cache_dir.to_string_lossy(), "");
-        let interval = Duration::from_millis(settings.batch_open_interval_ms.max(200));
-        let mgr = self.clone();
-        tokio::spawn(async move {
-            for (idx, id) in ids.into_iter().enumerate() {
-                if idx > 0 {
-                    tokio::time::sleep(interval).await;
-                }
-                let m = mgr.clone();
-                tokio::spawn(async move {
-                    if let Err(e) = m.open_browser(&id, vec![]).await {
-                        error!("Batch open failed for {}: {}", id, e);
-                    }
-                });
-            }
-        });
-    }
-
-    pub async fn close_browser(&self, id: &str) -> Result<()> {
-        let running = {
-            let mut st = self.state.lock().await;
-            let r = st.opened.get(id).cloned();
-            if r.is_some() {
-                st.closing_ids.insert(id.to_string());
-            }
-            r
-        };
-
-        let Some(info) = running else {
-            return Ok(());
-        };
-
-        // Save last window bounds before closing (mirroring BitBrowser `Vl.Bounds`)
-        if let Ok((left, top, width, height)) =
-            cdp::get_window_bounds(&info.ws_endpoint, &info.http_endpoint).await
-        {
-            let _ = self.db.save_window_bounds(&WindowBoundsRecord {
-                profile_id: id.to_string(),
-                left,
-                top,
-                width,
-                height,
-            });
-        }
-
-        // Graceful close via CDP `Browser.close`
-        let _ = cdp::close_browser_gracefully(&info.ws_endpoint).await;
-
-        // Wait up to 3 seconds for process exit, then force terminate if hung
-        for _ in 0..30 {
-            if !win32::is_process_alive(info.pid) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-
-        if win32::is_process_alive(info.pid) {
-            #[cfg(windows)]
-            {
-                let mut cmd = Command::new("taskkill");
-                cmd.args(["/PID", &info.pid.to_string(), "/T", "/F"])
-                    .creation_flags(0x08000000);
-                let _ = cmd.output().await;
-            }
-        }
-
-        self.handle_process_exited(id).await;
-        Ok(())
-    }
-
-    pub async fn close_all(&self) -> Result<()> {
-        let ids = self.get_opened_ids().await;
-        for id in ids {
-            let _ = self.close_browser(&id).await;
-        }
-        self.proxy_pool.shutdown_all().await;
-        Ok(())
-    }
-
-    pub async fn bring_to_front(&self, id: &str) -> Result<bool> {
-        let running = self
-            .get_running(id)
-            .await
-            .ok_or_else(|| anyhow!("窗口未打开"))?;
-        Ok(win32::bring_to_front_by_pid(running.pid))
-    }
-
-    /// Exact 1:1 port of BitBrowser `au(n)` / `setFlexableBounds` grid auto-tiling algorithm!
-    pub async fn arrange_flexable(&self, seqlist: &[i64], order_by: &str) -> Result<usize> {
-        let mut opened = self.get_opened_list().await;
-        if !seqlist.is_empty() {
-            opened.retain(|b| seqlist.contains(&b.seq));
-        }
-        if opened.is_empty() {
-            return Ok(0);
-        }
-        let (cols, rows) = calc_bitbrowser_grid(opened.len());
-        let wa = win32::get_primary_work_area();
-        let req = WindowBoundsRequest {
-            r#type: "box".into(),
-            start_x: 0,
-            start_y: 0,
-            width: wa.width / cols as i32,
-            height: wa.height / rows as i32,
-            col: cols as i32,
-            space_x: 0,
-            space_y: 0,
-            offset_x: 50,
-            offset_y: 50,
-            ids: vec![],
-            seqlist: seqlist.to_vec(),
-            order_by: order_by.to_string(),
-        };
-        self.arrange_bounds(&req).await
-    }
-
-    /// Exact 1:1 port of BitBrowser `setByBox` & `setByDiagonal`!
-    pub async fn arrange_bounds(&self, req: &WindowBoundsRequest) -> Result<usize> {
-        let mut opened = self.get_opened_list().await;
-        if !req.ids.is_empty() {
-            opened.retain(|b| req.ids.contains(&b.id));
-        } else if !req.seqlist.is_empty() {
-            opened.retain(|b| req.seqlist.contains(&b.seq));
-        }
-        if opened.is_empty() {
-            return Ok(0);
-        }
-
-        if req.order_by.eq_ignore_ascii_case("desc") {
-            opened.sort_by(|a, b| b.seq.cmp(&a.seq));
-        } else {
-            opened.sort_by(|a, b| a.seq.cmp(&b.seq));
-        }
-
-        let wa = win32::get_primary_work_area();
-        let col_limit = req.col.max(1);
-        let mut pids = Vec::with_capacity(opened.len());
-
-        for (i, b) in opened.iter().enumerate() {
-            let (left, top) = if req.r#type == "diagonal" {
-                (
-                    req.start_x + wa.x + (i as i32) * req.offset_x,
-                    req.start_y + wa.y + (i as i32) * req.offset_y,
-                )
-            } else {
-                let row = (i as i32) / col_limit;
-                let col = (i as i32) % col_limit;
-                (
-                    req.start_x + wa.x + col * (req.width + req.space_x),
-                    req.start_y + wa.y + row * (req.height + req.space_y),
-                )
-            };
-
-            let cdp_ok = cdp::set_window_bounds(
-                &b.ws_endpoint,
-                &b.http_endpoint,
-                left,
-                top,
-                req.width,
-                req.height,
-            )
-            .await
-            .is_ok();
-
-            if !cdp_ok {
-                win32::set_window_bounds_by_pid(b.pid, left, top, req.width, req.height);
-            }
-            pids.push(b.pid);
-        }
-
-        win32::bring_to_front_batch(&pids);
-        Ok(opened.len())
+        self.db.soft_delete_profiles(user, &allowed)
     }
 
     pub async fn clear_cache(&self, ids: &[String], keep_extensions: bool) -> Result<Vec<String>> {
@@ -777,50 +522,7 @@ impl BrowserManager {
             if self.get_running(id).await.is_some() {
                 continue;
             }
-            let dir = self.profile_cache_dir(id);
-            if !dir.exists() {
-                continue;
-            }
-            if !keep_extensions {
-                let _ = std::fs::remove_dir_all(&dir);
-                cleared.push(id.clone());
-            } else {
-                // Mirror BitBrowser `Yf`: keep Extensions, Preferences, Secure Preferences, *Extension Settings
-                let keep_set = [
-                    "Extensions",
-                    "Preferences",
-                    "Secure Preferences",
-                    "Local Extension Settings",
-                    "Sync Extension Settings",
-                    "Managed Extension Settings",
-                ];
-                if let Ok(entries) = std::fs::read_dir(&dir) {
-                    for e in entries.flatten() {
-                        if e.file_name() != "Default" {
-                            let p = e.path();
-                            if p.is_dir() {
-                                let _ = std::fs::remove_dir_all(&p);
-                            } else {
-                                let _ = std::fs::remove_file(&p);
-                            }
-                        }
-                    }
-                }
-                let def = dir.join("Default");
-                if let Ok(entries) = std::fs::read_dir(&def) {
-                    for e in entries.flatten() {
-                        let name = e.file_name();
-                        let name_str = name.to_string_lossy();
-                        if !keep_set.iter().any(|k| *k == name_str) {
-                            let p = e.path();
-                            if p.is_dir() {
-                                let _ = std::fs::remove_dir_all(&p);
-                            } else {
-                                let _ = std::fs::remove_file(&p);
-                            }
-                        }
-                    }
-                }
+            if clear_server_cache(&self.default_cache_dir, id, keep_extensions)? {
                 cleared.push(id.clone());
             }
         }
@@ -828,35 +530,83 @@ impl BrowserManager {
     }
 }
 
-/// Exact BitBrowser grid calculation `iu()` / `au(n)` extracted via REA.
-fn calc_bitbrowser_grid(n: usize) -> (usize, usize) {
-    if n <= 1 {
-        return (1, 1);
+// A user's cache setting identifies a directory on the desktop. Legacy HTTP
+// requests may clean only profiles under the deployment-owned BrowserCache.
+fn clear_server_cache(root: &std::path::Path, id: &str, keep_extensions: bool) -> Result<bool> {
+    use std::{ffi::OsStr, fs, io::ErrorKind};
+
+    anyhow::ensure!(
+        !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
+        "无效的窗口 ID"
+    );
+    let dir = root.canonicalize()?.join(id);
+    match fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+        Ok(meta) => anyhow::ensure!(meta.is_dir() && dir.canonicalize()? == dir, "无效的窗口缓存目录"),
     }
-    if n == 2 {
-        return (2, 1);
+    if !keep_extensions {
+        fs::remove_dir_all(dir)?;
+        return Ok(true);
     }
-    let mut table: HashMap<usize, (usize, usize)> = HashMap::new();
-    for k in 2..=32 {
-        table.insert(k * k, (k, k));
-        table.insert(k * (k - 1), (k, k - 1));
-        if k >= 3 {
-            table.insert(k * (k - 2), (k, k - 2));
+    const KEEP: &[&str] = &["Extensions", "Preferences", "Secure Preferences",
+        "Local Extension Settings", "Sync Extension Settings", "Managed Extension Settings"];
+    let default = dir.join("Default");
+    match fs::symlink_metadata(&default) {
+        Ok(meta) => anyhow::ensure!(meta.is_dir() && default.canonicalize()? == default, "无效的 Default 缓存目录"),
+        Err(e) if e.kind() == ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    for (folder, keep) in [(&dir, &["Default"][..]), (&default, KEEP)] {
+        let entries = match fs::read_dir(folder) {
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            other => other?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            if keep.iter().any(|name| entry.file_name() == OsStr::new(name)) {
+                continue;
+            }
+            if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(entry.path())?;
+            } else {
+                fs::remove_file(entry.path())?;
+            }
         }
     }
-    let mut m = n;
-    while m <= 1024 {
-        if let Some(&pair) = table.get(&m) {
-            return pair;
-        }
-        m += 1;
-    }
-    let cols = (n as f64).sqrt().ceil() as usize;
-    let rows = (n + cols - 1) / cols;
-    (cols, rows)
+    Ok(true)
 }
 
-fn pick_free_port() -> Result<u16> {
-    let listener = StdTcpListener::bind("127.0.0.1:0")?;
-    Ok(listener.local_addr()?.port())
+#[cfg(all(test, unix))]
+mod cache_tests {
+    use super::clear_server_cache;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn cleanup_preserves_extensions_and_never_follows_directory_links() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let profile = root.join("test-profile");
+        let default = profile.join("Default");
+        let neighbor = root.join("neighbor");
+        fs::create_dir_all(&neighbor)?;
+        fs::write(neighbor.join("data"), b"keep")?;
+        fs::create_dir(&profile)?;
+        symlink(&neighbor, &default)?;
+        assert!(clear_server_cache(&root, "test-profile", true).is_err());
+        assert!(clear_server_cache(&root, "../neighbor", false).is_err());
+        fs::remove_file(&default)?;
+        fs::create_dir_all(default.join("Extensions"))?;
+        fs::write(default.join("Preferences"), b"keep")?;
+        fs::write(default.join("History"), b"remove")?;
+        symlink(&neighbor, default.join("Cache"))?;
+        assert!(clear_server_cache(&root, "test-profile", true)?);
+        assert!(default.join("Extensions").is_dir());
+        assert!(default.join("Preferences").is_file());
+        assert!(!default.join("History").exists());
+        assert!(clear_server_cache(&root, "test-profile", false)?);
+        assert!(!clear_server_cache(&root, "test-profile", false)?);
+        assert_eq!(fs::read(neighbor.join("data"))?, b"keep");
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
 }

@@ -68,8 +68,13 @@ pub struct ExtIdReq {
 #[serde(rename_all = "camelCase")]
 pub struct ExtForProfileReq {
     pub profile_id: String,
-    #[serde(default)]
-    pub group_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtForProfilePackageReq {
+    pub profile_id: String,
+    pub id: String,
 }
 
 pub async fn extension_list(
@@ -202,11 +207,36 @@ pub async fn extension_for_profile(
     auth: AuthUser,
     Json(req): Json<ExtForProfileReq>,
 ) -> Json<ApiResponse<Vec<ExtensionItem>>> {
+    if !auth.has_perm("browser:open") {
+        return Json(ApiResponse::err("无权读取窗口扩展"));
+    }
     match st
         .db
-        .get_extensions_for_profile(&auth.user.team_id, &req.profile_id, &req.group_id)
+        .get_extensions_for_profile(&auth.user, &req.profile_id)
     {
         Ok(list) => Json(ApiResponse::ok(list)),
+        Err(e) => Json(ApiResponse::err(e.to_string())),
+    }
+}
+
+pub async fn extension_package_for_profile(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<ExtForProfilePackageReq>,
+) -> Json<ApiResponse<Value>> {
+    if auth.is_api_key() || !auth.has_perm("browser:open") {
+        return Json(ApiResponse::err("无权读取窗口扩展包"));
+    }
+    match st.db.get_extensions_for_profile(&auth.user, &req.profile_id) {
+        Ok(items) if items.iter().any(|ext| ext.id == req.id && ext.has_package) => (),
+        Ok(_) => return Json(ApiResponse::err("此窗口未启用该扩展包")),
+        Err(e) => return Json(ApiResponse::err(e.to_string())),
+    }
+    match st.db.get_extension_package(&auth.user.team_id, &req.id) {
+        Ok(Some((_, package))) if !package.is_empty() && package.len() <= 32 * 1024 * 1024 =>
+            Json(ApiResponse::ok(json!({"id": req.id, "packageBase64": package}))),
+        Ok(Some(_)) => Json(ApiResponse::err("扩展包为空或超出大小限制")),
+        Ok(None) => Json(ApiResponse::err("扩展不存在")),
         Err(e) => Json(ApiResponse::err(e.to_string())),
     }
 }

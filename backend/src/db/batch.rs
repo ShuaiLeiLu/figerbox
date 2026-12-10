@@ -1,10 +1,204 @@
-use super::{now_str, Database};
+use super::{now_str, postgres_db::numbered_parameters, Database};
 use crate::fingerprint::generate_random_fingerprint;
-use crate::models::{BrowserProfile, CookieBackupItem, UserAccount, WindowTag};
+use crate::models::{BrowserFingerPrint, BrowserProfile, CookieBackupItem, UserAccount, WindowTag};
 use anyhow::{anyhow, Result};
+use postgres::{types::ToSql, Row, Transaction};
 use rand::seq::SliceRandom;
 use serde_json::{json, Value};
+use std::fmt;
+use url::Url;
 use uuid::Uuid;
+
+#[derive(Debug)]
+pub(crate) enum OrdinaryCloneError {
+    Inaccessible,
+    GroupChanged,
+    Quota,
+    Proxy,
+}
+
+impl fmt::Display for OrdinaryCloneError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Inaccessible => "原窗口不存在或无权克隆",
+            Self::GroupChanged => "原窗口分组已变更，请刷新后重试",
+            Self::Quota => "已超出可创建浏览器窗口额度",
+            Self::Proxy => "原窗口的代理无法用于普通克隆，请先配置可用的代理",
+        })
+    }
+}
+
+impl std::error::Error for OrdinaryCloneError {}
+
+fn clone_web_address(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw == "about:blank" {
+        return Some(raw.to_owned());
+    }
+    if raw.is_empty()
+        || raw.len() > 4096
+        || raw.contains(['"', '\\'])
+        || raw.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let absolute = raw
+        .split_once("://")
+        .filter(|(scheme, _)| !scheme.contains(['/', '?', '#']));
+    let authority = absolute
+        .map_or(raw, |(_, rest)| rest)
+        .split(['/', '?', '#'])
+        .next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let mut url = if absolute.is_some() {
+        Url::parse(raw)
+    } else {
+        Url::parse(&format!("https://{raw}"))
+    }
+    .ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    // Historical startup URLs can carry sign-in material in query/fragment values.
+    url.set_query(None);
+    url.set_fragment(None);
+    let safe = url.to_string().replace(',', "%2C");
+    (safe.len() <= 4096).then_some(safe)
+}
+
+fn clone_startup_urls(raw: &str) -> Vec<String> {
+    if raw
+        .trim_start()
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+    {
+        return Vec::new();
+    }
+    let mut urls = Vec::new();
+    let mut bytes = 0;
+    for url in raw.split([',', '\r', '\n']).filter_map(clone_web_address) {
+        if urls.len() == 32 || bytes + url.len() + 1 > 16 * 1024 {
+            break;
+        }
+        if !urls.contains(&url) {
+            bytes += url.len() + 1;
+            urls.push(url);
+        }
+    }
+    urls
+}
+
+fn clone_platform(raw: &str) -> String {
+    let has_scheme = raw.contains("://")
+        || raw.split_once(':').is_some_and(|(scheme, _)| {
+            ["about", "chrome", "data", "file", "javascript", "blob"]
+                .iter()
+                .any(|candidate| scheme.trim().eq_ignore_ascii_case(candidate))
+        });
+    if has_scheme || !crate::fingerprint::native_startup_urls(raw, "").is_empty() {
+        clone_web_address(raw).unwrap_or_default()
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn clone_window_options(raw: &str) -> BrowserFingerPrint {
+    // Copy only ordinary window preferences into the native defaults.
+    let mut options = BrowserFingerPrint::ordinary_window();
+    if let Ok(old) = serde_json::from_str::<BrowserFingerPrint>(raw) {
+        options.open_width = old.open_width;
+        options.open_height = old.open_height;
+        options.disable_gpu = old.disable_gpu;
+        options.mute_audio = old.mute_audio;
+        options.disable_notifications = old.disable_notifications;
+        options.abort_image = old.abort_image && old.abort_image_max_size <= 0;
+        options.abort_media = old.abort_media;
+        options.disable_translate_popup = old.disable_translate_popup;
+        options.credentials_enable_service = old.credentials_enable_service;
+        options.disable_clipboard = old.disable_clipboard;
+        options.memory_saver = old.memory_saver;
+        options.enable_background_mode = old.enable_background_mode;
+        options.clear_cookies_before_launch = old.clear_cookies_before_launch;
+        options.clear_histories_before_launch = old.clear_histories_before_launch;
+        if matches!(old.position.as_str(), "0" | "1" | "2") {
+            options.position = old.position;
+        }
+        if matches!(old.do_not_track.as_str(), "0" | "1" | "2") {
+            options.do_not_track = old.do_not_track;
+        }
+    }
+    options
+}
+
+struct CloneProxy {
+    method: i64,
+    id: String,
+    kind: String,
+    host: String,
+    port: i64,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct CloneProfileMetadata {
+    #[serde(default)]
+    tags: String,
+}
+
+impl CloneProxy {
+    fn from_source(tx: &mut Transaction<'_>, actor: &UserAccount, source: &Row) -> Result<Self> {
+        let method: i64 = source.try_get("proxy_method")?;
+        let mut id: String = source.try_get("proxy_id")?;
+        let (kind, host, port): (String, String, i64) = if method == 3 {
+            // Copy an allowed pool reference and its public endpoint only. The
+            // normal launch path resolves and authorizes the live binding again.
+            let pool = tx
+                .query_opt(
+                    "SELECT lower(proxy_type), host, port FROM proxies
+                     WHERE id=$1 AND team_id=$2 AND ($3::bigint <= 2 OR is_public=1)",
+                    &[&id, &actor.team_id, &actor.user_type],
+                )?
+                .ok_or(OrdinaryCloneError::Proxy)?;
+            (pool.try_get(0)?, pool.try_get(1)?, pool.try_get(2)?)
+        } else if method == 2 {
+            id.clear();
+            let kind: String = source.try_get("proxy_type")?;
+            if matches!(kind.as_str(), "" | "noproxy") {
+                return Ok(Self {
+                    method,
+                    id,
+                    kind: "noproxy".into(),
+                    host: String::new(),
+                    port: 0,
+                });
+            }
+            if source.try_get::<_, bool>("fixed_proxy_auth")? {
+                return Err(OrdinaryCloneError::Proxy.into());
+            }
+            (kind, source.try_get("host")?, source.try_get("port")?)
+        } else {
+            return Err(OrdinaryCloneError::Proxy.into());
+        };
+        if !matches!(kind.as_str(), "http" | "https" | "socks5" | "ssh")
+            || crate::native_launch::Host::try_from(host.clone()).is_err()
+            || !(1..=65535).contains(&port)
+        {
+            return Err(OrdinaryCloneError::Proxy.into());
+        }
+        Ok(Self {
+            method,
+            id,
+            kind,
+            host,
+            port,
+        })
+    }
+}
 
 impl Database {
     pub(super) fn init_batch_schema(&self) -> Result<()> {
@@ -83,20 +277,12 @@ impl Database {
 
     pub fn set_profiles_favorite(&self, user: &UserAccount, ids: &[String], fav: bool) -> Result<usize> {
         let val = if fav { 1i64 } else { 0i64 };
-        let mut count = 0usize;
-        for id in ids {
-            if !self.can_access_profile(user, id)? {
-                continue;
-            }
-            let n = self.conn.execute(
-                "UPDATE profiles SET is_favorite = ? WHERE id = ? AND deleted_at = ''",
-                &[val.into(), id.clone().into()],
-            )?;
-            if n > 0 {
-                count += 1;
-            }
-        }
-        Ok(count)
+        let mut params = vec![val.into(), serde_json::to_string(ids)?.into()];
+        let scope = Self::profile_access_scope(user, &mut params);
+        let sql = format!("UPDATE profiles p SET is_favorite=?
+            WHERE p.id IN (SELECT jsonb_array_elements_text(?::text::jsonb))
+              AND p.deleted_at='' AND {scope}");
+        Ok(self.conn.execute(&sql, &params)? as usize)
     }
 
     pub fn batch_update_sort(
@@ -135,34 +321,39 @@ impl Database {
         remark: &str,
         append: bool,
     ) -> Result<usize> {
-        let mut count = 0usize;
-        for id in ids {
-            if !self.can_access_profile(user, id)? {
-                continue;
-            }
-            let final_rmk = if append {
-                let existing = self
-                    .conn
-                    .query_one("SELECT remark FROM profiles WHERE id = ?", &[id.clone().into()])?
-                    .map(|r| r.get_str(0))
-                    .unwrap_or_default();
-                if existing.trim().is_empty() {
-                    remark.to_string()
-                } else {
-                    format!("{}\n{}", existing, remark)
-                }
-            } else {
-                remark.to_string()
-            };
-            let n = self.conn.execute(
-                "UPDATE profiles SET remark = ? WHERE id = ? AND deleted_at = ''",
-                &[final_rmk.into(), id.clone().into()],
-            )?;
-            if n > 0 {
-                count += 1;
-            }
-        }
-        Ok(count)
+        self.update_profile_remarks(user, ids, remark, append, false)
+    }
+
+    pub(super) fn update_profile_remarks(
+        &self,
+        actor: &UserAccount,
+        ids: &[String],
+        remark: &str,
+        append: bool,
+        require_all: bool,
+    ) -> Result<usize> {
+        let mut params = vec![serde_json::to_string(ids)?.into()];
+        let scope = Self::profile_access_scope(actor, &mut params);
+        let complete_selection = if require_all {
+            "AND (SELECT COUNT(*) FROM allowed) = (SELECT COUNT(*) FROM requested)"
+        } else {
+            ""
+        };
+        let value = if append {
+            "CASE WHEN p.remark ~ '^[[:space:]]*$' THEN '' ELSE p.remark || chr(10) END || ?::text"
+        } else {
+            "?"
+        };
+        let sql = format!("WITH requested AS (
+                SELECT DISTINCT jsonb_array_elements_text(?::text::jsonb) AS id
+            ), allowed AS (
+                SELECT p.id FROM profiles p JOIN requested r ON r.id=p.id
+                WHERE p.deleted_at='' AND {scope} ORDER BY p.id FOR UPDATE OF p
+            )
+            UPDATE profiles p SET remark={value}
+            WHERE p.id IN (SELECT id FROM allowed) {complete_selection}");
+        params.push(remark.into());
+        Ok(self.conn.execute(&sql, &params)? as usize)
     }
 
     // ==================== BATCH CREATE & CLONE ====================
@@ -180,12 +371,17 @@ impl Database {
         remark: &str,
         tags: &str,
         proxy_mode: &str, // "direct" | "random_pool" | "random_unbound"
+        ordinary_window: bool,
     ) -> Result<Vec<BrowserProfile>> {
         if !(1..=1000).contains(&count) {
             return Err(anyhow!("最多一次可批量创建 1 - 1000 个窗口"));
         }
-        let mut pool_proxies = if proxy_mode == "random_pool" || proxy_mode == "random_unbound" {
-            let (all_p, _) = self.list_proxies_scoped(&user.team_id, 0, 5000, "", "")?;
+        let use_pool = matches!(proxy_mode, "random_pool" | "random_unbound");
+        if ordinary_window && !use_pool && proxy_mode != "direct" {
+            return Err(anyhow!("代理分配方式无效"));
+        }
+        let mut pool_proxies = if use_pool {
+            let (all_p, _) = self.list_proxies_for_user(user, 0, 5000, "", "")?;
             if proxy_mode == "random_unbound" {
                 all_p.into_iter().filter(|p| p.bound_count == 0).collect()
             } else {
@@ -194,6 +390,9 @@ impl Database {
         } else {
             vec![]
         };
+        if ordinary_window && use_pool && pool_proxies.is_empty() {
+            return Err(anyhow!("没有可绑定的代理，请检查代理池后重试"));
+        }
 
         let mut rng = rand::thread_rng();
         pool_proxies.shuffle(&mut rng);
@@ -203,13 +402,15 @@ impl Database {
             name_prefix.trim()
         };
 
-        let mut created = Vec::with_capacity(count as usize);
+        let os_name = os_name.trim();
+        let os_name = (!os_name.is_empty()).then_some(os_name);
+        let mut profiles = Vec::with_capacity(count as usize);
         for i in 0..count {
-            let fp = generate_random_fingerprint(if os_name.trim().is_empty() {
-                None
+            let fp = if ordinary_window {
+                BrowserFingerPrint::ordinary_window()
             } else {
-                Some(os_name.trim())
-            });
+                generate_random_fingerprint(os_name)
+            };
             let mut p = BrowserProfile {
                 id: String::new(),
                 seq: 0,
@@ -263,24 +464,13 @@ impl Database {
                 p.enable_socks5_udp = px.enable_socks5_udp;
             }
 
-            let mut saved = self.save_profile(&p)?;
-            // Rename to prefix + real seq if prefix supplied (mirrors BitBrowser: 批量创建窗口_1234)
-            let seq_name = format!("{}_{}", pref, saved.seq);
-            let _ = self.conn.execute(
-                "UPDATE profiles SET name = ?, team_id = ?, owner_id = ? WHERE id = ?",
-                &[
-                    seq_name.clone().into(),
-                    user.team_id.clone().into(),
-                    user.id.clone().into(),
-                    saved.id.clone().into(),
-                ],
-            );
-            saved.name = seq_name;
-            saved.owner_id = user.id.clone();
-            saved.owner_name = user.username.clone();
-            created.push(saved);
+            profiles.push(p);
         }
-        Ok(created)
+        if ordinary_window {
+            self.create_profiles(profiles, user, Some(pref), proxy_mode == "random_unbound")
+        } else {
+            profiles.iter().map(|p| self.create_profile(p, user, Some(pref))).collect()
+        }
     }
 
     pub fn clone_profile(
@@ -310,14 +500,125 @@ impl Database {
                 copy.browser_finger_print =
                     generate_random_fingerprint(Some(&src.browser_finger_print.os_name));
             }
-            let mut saved = self.save_profile(&copy)?;
-            let _ = self
-                .set_profile_owner(&saved.id, &user.team_id, &user.id);
-            saved.owner_id = user.id.clone();
-            saved.owner_name = user.username.clone();
+            let saved = self.create_profile(&copy, user, None)?;
             cloned.push(saved);
         }
         Ok(cloned)
+    }
+
+    pub(crate) fn clone_ordinary_profiles(
+        &self,
+        actor: &UserAccount,
+        source_id: &str,
+        count: i64,
+    ) -> Result<Vec<Value>> {
+        anyhow::ensure!((1..=100).contains(&count), "单次克隆数量范围为 1 - 100");
+        let actor = actor.clone();
+        let mut params = vec![source_id.into()];
+        let scope = Self::profile_access_scope(&actor, &mut params);
+        let predicate = format!("FROM profiles p WHERE p.id=? AND p.deleted_at='' AND {scope}");
+        let group_query = numbered_parameters(&format!("SELECT p.group_id {predicate}"));
+        let source_query = numbered_parameters(&format!(
+            "SELECT p.group_id,p.name,p.remark,p.platform,p.url,p.extra_json,p.fingerprint_json,
+                    p.proxy_method,p.proxy_id,lower(p.proxy_type) AS proxy_type,p.host,p.port,
+                    (p.proxy_user_name<>'' OR p.proxy_password<>'') AS fixed_proxy_auth,
+                    p.stop_while_net_error,p.stop_while_ip_change,p.stop_while_country_change,
+                    p.clear_cache_files_before_launch {predicate}"
+        ));
+        self.conn.run(move |client| {
+            let mut tx = client
+                .build_transaction()
+                .isolation_level(postgres::IsolationLevel::ReadCommitted)
+                .start()?;
+            let bound: Vec<&(dyn ToSql + Sync)> = params.iter().map(|value| value as _).collect();
+            let source_group: String = tx
+                .query_opt(&group_query, &bound)?
+                .ok_or(OrdinaryCloneError::Inaccessible)?
+                .try_get(0)?;
+            let group = Self::lock_profile_group(&mut tx, &actor, &source_group)?;
+            // Keep group deletion order and serialize allocation with profile creation.
+            tx.batch_execute("LOCK TABLE profiles IN SHARE ROW EXCLUSIVE MODE")?;
+            let source = tx
+                .query_opt(&source_query, &bound)?
+                .ok_or(OrdinaryCloneError::Inaccessible)?;
+            if source.try_get::<_, &str>("group_id")? != source_group {
+                return Err(OrdinaryCloneError::GroupChanged.into());
+            }
+            let (group_id, group_name) = match group {
+                Some(name) => (source_group, name),
+                None => (String::new(), String::new()),
+            };
+            if actor.user_type != 1 && actor.max_browsers > 0 {
+                let owned: i64 = tx
+                    .query_one(
+                        "SELECT COUNT(*) FROM profiles WHERE owner_id=$1 AND deleted_at=''",
+                        &[&actor.id],
+                    )?
+                    .try_get(0)?;
+                if owned.saturating_add(count) > actor.max_browsers {
+                    return Err(OrdinaryCloneError::Quota.into());
+                }
+            }
+            let max_seq: i64 = tx
+                .query_one("SELECT COALESCE(MAX(seq), 0) FROM profiles", &[])?
+                .try_get(0)?;
+            anyhow::ensure!(max_seq.checked_add(count).is_some(), "窗口序号已用完");
+            let proxy = CloneProxy::from_source(&mut tx, &actor, &source)?;
+            let display_name: &str = source.try_get("name")?;
+            let remark: &str = source.try_get("remark")?;
+            let platform = clone_platform(source.try_get("platform")?);
+            let urls = clone_startup_urls(source.try_get("url")?);
+            let url = urls.join("\n");
+            let tags = serde_json::from_str::<CloneProfileMetadata>(source.try_get("extra_json")?)
+                .unwrap_or_default()
+                .tags;
+            let extra = json!({"tags": tags, "allowMultiOpen": true}).to_string();
+            let fingerprint =
+                serde_json::to_string(&clone_window_options(source.try_get("fingerprint_json")?))?;
+            let net_error: i64 = source.try_get("stop_while_net_error")?;
+            let ip_change: i64 = source.try_get("stop_while_ip_change")?;
+            let country_change: i64 = source.try_get("stop_while_country_change")?;
+            let clear_cache: i64 = source.try_get("clear_cache_files_before_launch")?;
+            let created_time = now_str();
+            let insert = tx.prepare(
+                "INSERT INTO profiles (id,seq,group_id,name,remark,platform,url,
+                    proxy_method,proxy_id,proxy_type,host,port,stop_while_net_error,
+                    stop_while_ip_change,stop_while_country_change,clear_cache_files_before_launch,
+                    fingerprint_json,extra_json,created_time,team_id,owner_id)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)",
+            )?;
+            let mut cloned = Vec::with_capacity(count as usize);
+            for offset in 1..=count {
+                let id = Uuid::new_v4().simple().to_string();
+                let seq = max_seq + offset;
+                let name = format!("{display_name}_克隆{offset}");
+                tx.execute(
+                    &insert,
+                    &[
+                        &id, &seq, &group_id, &name, &remark, &platform, &url,
+                        &proxy.method, &proxy.id, &proxy.kind, &proxy.host, &proxy.port,
+                        &net_error, &ip_change, &country_change, &clear_cache, &fingerprint,
+                        &extra, &created_time, &actor.team_id, &actor.id,
+                    ],
+                )?;
+                cloned.push(json!({
+                    "id": id,
+                    "seq": seq,
+                    "name": name,
+                    "remark": remark,
+                    "tags": tags,
+                    "platform": platform,
+                    "groupId": group_id,
+                    "groupName": group_name,
+                    "url": url,
+                    "startUrls": urls,
+                    "createdTime": created_time,
+                    "lastOpenTime": "",
+                }));
+            }
+            tx.commit()?;
+            Ok(cloned)
+        })
     }
 
     // ==================== BATCH PARTIAL CONFIG & UA ====================
@@ -377,7 +678,7 @@ impl Database {
             if let Some(tags) = patch.get("tags").and_then(|x| x.as_str()) {
                 p.tags = tags.to_string();
             }
-            self.save_profile(&p)?;
+            self.save_profile(&p, user)?;
             updated += 1;
         }
         Ok(updated)
@@ -534,21 +835,42 @@ impl Database {
         Ok(())
     }
 
-    pub fn batch_delete_groups(&self, team_id: &str, ids: &[String]) -> Result<usize> {
-        let mut deleted = 0usize;
-        for id in ids {
-            let _ = self.conn.execute(
-                "UPDATE profiles SET group_id = '' WHERE group_id = ? AND team_id = ?",
-                &[id.clone().into(), team_id.into()],
-            );
-            let n = self.conn.execute(
-                "DELETE FROM groups WHERE id = ? AND team_id = ?",
-                &[id.clone().into(), team_id.into()],
-            )?;
-            if n > 0 {
-                deleted += 1;
-            }
+    pub fn batch_delete_groups(&self, user: &UserAccount, ids: &[String]) -> Result<usize> {
+        if ids.is_empty() {
+            return Ok(0);
         }
-        Ok(deleted)
+        let mut params = vec![serde_json::to_string(ids)?.into()];
+        let scope = Self::group_access_scope(user, &mut params);
+        let sql = numbered_parameters(&format!(
+            "SELECT g.id FROM groups g
+             WHERE g.id IN (SELECT jsonb_array_elements_text(?::text::jsonb)) AND {scope}
+             ORDER BY g.id FOR UPDATE OF g"
+        ));
+        let team_id = user.team_id.clone();
+        self.conn.run(move |client| {
+            let mut tx = client.build_transaction()
+                .isolation_level(postgres::IsolationLevel::ReadCommitted)
+                .start()?;
+            let params: Vec<&(dyn postgres::types::ToSql + Sync)> = params.iter().map(|value| value as _).collect();
+            let locked: Vec<String> = tx.query(&sql, &params)?.iter().map(|row| row.get(0)).collect();
+            if locked.is_empty() {
+                tx.commit()?;
+                return Ok(0);
+            }
+            // After waiting for an assignment, a new statement sees the profiles it committed.
+            let locked = serde_json::to_string(&locked)?;
+            tx.execute(
+                "UPDATE profiles SET group_id = ''
+                 WHERE group_id IN (SELECT jsonb_array_elements_text($1::text::jsonb)) AND team_id = $2",
+                &[&locked, &team_id],
+            )?;
+            let deleted = tx.execute(
+                "DELETE FROM groups
+                 WHERE id IN (SELECT jsonb_array_elements_text($1::text::jsonb)) AND team_id = $2",
+                &[&locked, &team_id],
+            )?;
+            tx.commit()?;
+            Ok(deleted as usize)
+        })
     }
 }

@@ -531,7 +531,7 @@ pub async fn browser_share_remove(
     if !auth.has_perm("browser:share") {
         return Json(ApiResponse::err("无操作权限，联系主账号授权！"));
     }
-    match st.db.remove_profile_share(&req.id) {
+    match st.db.remove_profile_share(&auth.user, &req.id) {
         Ok(_) => Json(ApiResponse::ok_empty()),
         Err(e) => Json(ApiResponse::err(e.to_string())),
     }

@@ -35,7 +35,7 @@ export const DEFAULT_FP: BrowserFingerPrint = {
   devicePixelRatio: 1.0,
   fontType: '0',
   canvas: '0',
-  webGL: '0',
+  webGl: '0',
   audioContext: '0',
   clientRectNoiseEnabled: true,
   hardwareConcurrency: '8',
@@ -46,6 +46,18 @@ export const DEFAULT_FP: BrowserFingerPrint = {
   muteAudio: false,
   disableNotifications: false,
   launchArgs: '',
+};
+
+export const ORDINARY_WINDOW_FP: BrowserFingerPrint = {
+  ...DEFAULT_FP,
+  canvas: '1',
+  webGl: '1',
+  audioContext: '1',
+  fontType: '1',
+  mediaDevice: '1',
+  speechVoices: '1',
+  clientRectNoiseEnabled: false,
+  randomFingerprintOnLaunch: false,
 };
 
 export type PlatformCategory =

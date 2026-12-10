@@ -1,0 +1,66 @@
+name: Windows desktop candidates
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  packages:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: npm ci
+      - run: go test -timeout=45s ./desktop
+      - run: ./scripts/verify-mygo-startup.ps1
+      - run: node --test scripts/verify-delete-compat.mjs
+      - run: node --test scripts/verify-cache-cleanup.cjs
+      - run: node --test scripts/verify-window-close.cjs
+      - run: node scripts/verify-renderer-loading.cjs
+      - run: cargo test --locked --all-targets --manifest-path desktop-host/Cargo.toml
+      - run: node --test scripts/verify-kernel-delivery.cjs
+      - run: node --test scripts/verify-kernel-tree.mjs
+      - run: npm run dist:win:online
+      - run: |
+          if (Test-Path 'release/online/win-unpacked/resources/runtime/chrome-bin') { throw 'Online Electron package contains Chromium' }
+      - run: npm run dist:win:mygo
+      - run: node scripts/verify-mygo-windows.mjs
+      - run: node scripts/verify-mygo-windows.mjs --legacy --verify-built-host
+        env:
+          FINGERBOX_VERIFY_DIALOGS: '1'
+          FINGERBOX_VERIFY_WINDOW_CONTROLS: '1'
+      - run: ./scripts/prepare-windows-kernel.ps1
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Verify real Chromium profile lifecycle on Windows
+        run: |
+          $env:FINGERBOX_QA_CHROME = (Get-ChildItem runtime/chrome-bin/148 -File -Recurse -Filter chrome.exe | Select-Object -First 1).FullName
+          cargo test --locked --manifest-path desktop-host/Cargo.toml --test profile_windows -- --ignored
+      - run: npm run dist:win
+      - run: node scripts/verify-electron-kernel.mjs
+      - run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          ./scripts/verify-nsis-installed-upgrade.ps1 -FullInstaller "release/FingerBox-Setup-$version-x64.exe" -OnlineInstaller "release/online/FingerBox-Online-$version-x64.exe" -VerifyMyGoDiscovery
+      - run: npm run dist:win:mygo:offline
+      - run: node scripts/verify-mygo-windows.mjs --offline --verify-built-host
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-candidates
+          path: |
+            release/online/FingerBox-Online-*.exe
+            release/mygo/windows-amd64/*setup*.exe
+            release/mygo/windows-amd64/installer.json
+            release/mygo-offline/windows-amd64/*setup*.exe
+            release/mygo-offline/windows-amd64/MicrosoftEdgeWebView2RuntimeInstallerX64.exe
+            release/mygo-offline/windows-amd64/installer.json
+          if-no-files-found: error
+          compression-level: 0

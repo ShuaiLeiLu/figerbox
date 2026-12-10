@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "智纹浏览器手动标签管理",
+  "version": "1.0.0",
+  "minimum_chrome_version": "105",
+  "incognito": "not_allowed",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAn4mBRRaQAI5ANb7LlRGwX0VSl8sxIct62LB2UOnynKu2nw46QwaI1NwrW+2N4wpdUH/ZsgyoBBENILsyThIgewnOL8+Jgvz3lTj1/G5cxzS1dAPP4tnhUgE0dgEsszahd+S96bLzN3A9dckL69rHTTTCgpFUpky5aVnmlp912075b+Nx7goENmGGMtabO9vJVC6xDtb4GGHbI/zIGEjBgCqQLD0eRAfIedmdK9lkD3k8tIUEKeNXUQRZTbq7JLbef5S1HNLgoKRh2h2yE3qhPFXKhNSa7Z2vuv1o8E66V7NXTxkLEAc6u45vs74p7z239zUXwd+yxvNZTcT/CVRIpQIDAQAB",
+  "permissions": ["nativeMessaging", "activeTab", "scripting"],
+  "optional_permissions": ["tabs"],
+  "background": { "service_worker": "worker.js" },
+  "action": { "default_title": "启用手动标签管理" }
+}

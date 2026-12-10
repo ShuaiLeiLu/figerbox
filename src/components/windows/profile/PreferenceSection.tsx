@@ -3,13 +3,14 @@ import type { BrowserFingerPrint, BrowserProfile } from '../../../types';
 import { SectionHeading, ToggleRow } from './parts';
 
 interface PreferenceSectionProps {
+  ordinary: boolean;
   form: Partial<BrowserProfile>;
   setForm: React.Dispatch<React.SetStateAction<Partial<BrowserProfile>>>;
   fp: BrowserFingerPrint;
   updateFp: (patch: Partial<BrowserFingerPrint>) => void;
 }
 
-export const PreferenceSection: React.FC<PreferenceSectionProps> = ({ form, setForm, fp, updateFp }) => (
+export const PreferenceSection: React.FC<PreferenceSectionProps> = ({ ordinary, form, setForm, fp, updateFp }) => (
   <>
     <SectionHeading title="常用设置" />
     <div className="setting-grid">
@@ -27,7 +28,7 @@ export const PreferenceSection: React.FC<PreferenceSectionProps> = ({ form, setF
       />
       <ToggleRow
         label="IP对应国家/地区变化停止打开"
-        desc="出口国家变化时自动风控拦截"
+        desc={ordinary ? '当前出口国家或地区与上次不一致时停止' : '出口国家变化时自动风控拦截'}
         checked={!!form.stopWhileCountryChange}
         onChange={(v) => setForm({ ...form, stopWhileCountryChange: v })}
       />
@@ -55,21 +56,21 @@ export const PreferenceSection: React.FC<PreferenceSectionProps> = ({ form, setF
         checked={!fp.disableGpu}
         onChange={(v) => updateFp({ disableGpu: !v })}
       />
-      <ToggleRow
+      {!ordinary && <ToggleRow
         label="忽略HTTPS证书错误"
         desc="自签名或异常证书页面直接打开"
         checked={!!fp.ignoreHttpsErrors}
         onChange={(v) => updateFp({ ignoreHttpsErrors: v })}
-      />
+      />}
       <ToggleRow
         label="禁止加载图片"
-        desc="节省代理流量（0KB 表示屏蔽全部图片）"
-        checked={!!fp.abortImage}
-        onChange={(v) => updateFp({ abortImage: v, abortImageMaxSize: v ? (fp.abortImageMaxSize ?? 0) : 10 })}
+        desc={ordinary ? '阻止网页加载图片' : '节省代理流量（0KB 表示屏蔽全部图片）'}
+        checked={!!fp.abortImage && (!ordinary || (fp.abortImageMaxSize ?? 0) <= 0)}
+        onChange={(v) => updateFp({ abortImage: v, abortImageMaxSize: ordinary ? 0 : v ? (fp.abortImageMaxSize ?? 0) : 10 })}
       />
       <ToggleRow
         label="禁止视频自动播放"
-        desc="禁止视频自动播放与预加载"
+        desc={ordinary ? '与网页交互后才允许自动播放' : '禁止视频自动播放与预加载'}
         checked={!!fp.abortMedia}
         onChange={(v) => updateFp({ abortMedia: v })}
       />
@@ -109,6 +110,20 @@ export const PreferenceSection: React.FC<PreferenceSectionProps> = ({ form, setF
         checked={!!fp.clearHistoriesBeforeLaunch}
         onChange={(v) => updateFp({ clearHistoriesBeforeLaunch: v })}
       />
+      {ordinary ? <>
+        <ToggleRow
+          label="禁止网站请求地理位置"
+          desc="关闭后由浏览器询问是否允许网站访问位置"
+          checked={fp.position === '2'}
+          onChange={(v) => updateFp({ position: v ? '2' : '0' })}
+        />
+        <ToggleRow
+          label="发送禁止跟踪请求"
+          desc="随浏览请求向网站发送 Do Not Track 设置"
+          checked={fp.doNotTrack === '1'}
+          onChange={(v) => updateFp({ doNotTrack: v ? '1' : '0' })}
+        />
+      </> : <>
       <ToggleRow
         label="启动时随机指纹"
         desc="每次启动该窗口均重新随机生成指纹"
@@ -121,6 +136,7 @@ export const PreferenceSection: React.FC<PreferenceSectionProps> = ({ form, setF
         checked={!!fp.enableBackgroundMode}
         onChange={(v) => updateFp({ enableBackgroundMode: v })}
       />
+      </>}
     </div>
   </>
 );

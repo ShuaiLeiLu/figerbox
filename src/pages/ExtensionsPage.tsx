@@ -1,3 +1,4 @@
+import { desktopHost } from '../desktopHost';
 import React, { useCallback, useEffect, useState } from 'react';
 import { FolderOpen, Globe, Loader2, Pin, Puzzle } from 'lucide-react';
 import {
@@ -85,14 +86,14 @@ export const ExtensionsPage: React.FC<ExtensionsPageProps> = ({ currentUser, gro
   }, [loadList]);
 
   const handlePickLocalDir = async () => {
-    if (!window.bitElectron?.selectDirectory || !window.bitElectron?.inspectExtensionDir) {
+    if (!desktopHost?.selectDirectory || !desktopHost?.inspectExtensionDir) {
       return onNotify('请在客户端中操作', 'error');
     }
-    const dir = await window.bitElectron.selectDirectory();
-    if (!dir) return;
     setInspectingLocal(true);
     try {
-      const info = await window.bitElectron.inspectExtensionDir(dir);
+      const dir = await desktopHost.selectDirectory();
+      if (!dir) return;
+      const info = await desktopHost.inspectExtensionDir(dir);
       setLocalDir(dir);
       setLocalMeta({
         name: info.name || '',
@@ -125,7 +126,7 @@ export const ExtensionsPage: React.FC<ExtensionsPageProps> = ({ currentUser, gro
       setLocalModalOpen(false);
       setLocalDir('');
       setLocalMeta({ name: '', version: '', description: '', iconData: '', packageBase64: '' });
-      onNotify('上传成功', 'success');
+      onNotify(localMeta.packageBase64 ? '扩展已上传' : '已保存本机扩展目录，扩展包未上传', localMeta.packageBase64 ? 'success' : 'info');
       await loadList();
     } catch (e: unknown) {
       onNotify(String((e as Error).message || e), 'error');
@@ -136,13 +137,13 @@ export const ExtensionsPage: React.FC<ExtensionsPageProps> = ({ currentUser, gro
 
   const handleDetectStore = async () => {
     if (!storeUrl.trim()) return onNotify('请输入Chrome应用商店扩展程序详情页面对应的URL', 'error');
-    if (!window.bitElectron?.fetchStoreExtension) {
+    if (!desktopHost?.fetchStoreExtension) {
       return onNotify('请在客户端中操作', 'error');
     }
     setDetectingStore(true);
     setStoreMeta(null);
     try {
-      const info = await window.bitElectron.fetchStoreExtension(storeUrl.trim());
+      const info = await desktopHost.fetchStoreExtension(storeUrl.trim());
       setStoreMeta(info);
     } catch (e: unknown) {
       onNotify(String((e as Error).message || e), 'error');

@@ -12,7 +12,7 @@
  *   4. Keep window open -> restart production backend -> desktop auto-reconnects -> script reconnects & closes original window
  *
  * Usage:
- *   node scripts/verify-f01-production.mjs [--skip-build] [--image <docker-image>]
+ *   node scripts/verify-f01-production.mjs [--skip-build] [--image <docker-image>] [--desktop-session] [--packaged]
  */
 
 import assert from 'node:assert/strict';
@@ -23,13 +23,15 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 const args = process.argv.slice(2);
+const packaged = args.includes('--packaged');
+const sessionMode = packaged || args.includes('--desktop-session');
 const skipBuild = args.includes('--skip-build');
 const imageArgIdx = args.indexOf('--image');
 const IMAGE = imageArgIdx >= 0 && args[imageArgIdx + 1] ? args[imageArgIdx + 1] : 'fingerbox-f01-backend:test';
@@ -155,9 +157,19 @@ async function getPageWs(httpEndpoint, urlPredicate) {
 }
 
 async function readPageTitleViaCdp(httpEndpoint, expectedTitle) {
+  let launched = false;
   return waitFor(`CDP page title "${expectedTitle}"`, async () => {
-    const pageWs = await getPageWs(httpEndpoint, (t) => String(t.url || '').includes('/f01-test'))
-      || await getPageWs(httpEndpoint);
+    const pageWs = await getPageWs(httpEndpoint, (t) => String(t.url || '').includes('/f01-test'));
+    if (!launched && !pageWs) {
+      const workbench = await getPageWs(httpEndpoint, t => t.url?.startsWith('file:'));
+      if (workbench) {
+        const result = await cdpSend(workbench, 'Runtime.evaluate', {
+          expression: "(() => { const b = document.getElementById('launch-all-btn'); if (!b || b.disabled) return false; b.click(); return true })()",
+          userGesture: true, returnByValue: true,
+        });
+        launched = result.result?.value === true;
+      }
+    }
     if (!pageWs) return false;
     const title = await cdpEval(pageWs, 'document.title', false);
     if (title === expectedTitle) return title;
@@ -199,16 +211,44 @@ async function startTestPageServer(expectedTitle) {
   return { server, url: `http://127.0.0.1:${port}/f01-test` };
 }
 
+function buildPackagedDesktop(userDataDir) {
+  const project = path.join(userDataDir, 'build-project');
+  fs.mkdirSync(project);
+  for (const item of ['build', 'config', 'electron', 'package.json']) {
+    fs.cpSync(path.join(REPO_ROOT, item), path.join(project, item), { recursive: true });
+  }
+  fs.cpSync(path.join(userDataDir, 'renderer'), path.join(project, 'dist-renderer'), { recursive: true });
+  const electronDist = path.join(REPO_ROOT, 'node_modules/electron/dist');
+  const version = JSON.parse(fs.readFileSync(path.join(REPO_ROOT,'node_modules/electron/package.json'),'utf8')).version;
+  execFileSync(process.execPath, [path.join(REPO_ROOT, 'node_modules/electron-builder/cli.js'),
+    '--projectDir', project, '--config', path.join(project,'build/electron-online.cjs'),
+    '--win', 'nsis','--x64','--publish','never', '--config.npmRebuild=false', '--config.electronVersion=' + version,
+    '--config.electronDist=' + electronDist], {cwd:project, stdio:'inherit'});
+  const pkg = JSON.parse(fs.readFileSync(path.join(project,'package.json'),'utf8'));
+  const installer = path.join(project, 'release/online', `FingerBox-Online-${pkg.version}-x64.exe`);
+  const sevenZip = path.join(process.env.ProgramFiles, '7-Zip/7z.exe');
+  const extract = path.join(userDataDir, 'extracted');
+  execFileSync(sevenZip,['x','-y','-bso0','-o'+extract,installer,'$PLUGINSDIR/app-64.7z']);
+  execFileSync(sevenZip,['x','-y','-bso0','-o'+extract,path.join(extract,'$PLUGINSDIR/app-64.7z')]);
+  assert.equal(fs.existsSync(path.join(extract,'resources/runtime/chrome-bin')),false);
+  fs.cpSync(path.join(REPO_ROOT,'runtime/chrome-bin/148'),path.join(userDataDir,'chrome-bin/148'),{recursive:true});
+  return path.join(extract, '智纹浏览器.exe');
+}
+
 async function launchElectronDesktop({ backendUrl, userDataDir, cdpPort }) {
-  const electronExe = path.join(REPO_ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
+  const electronExe = packaged ? buildPackagedDesktop(userDataDir) :
+    path.join(REPO_ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
   assert.ok(fs.existsSync(electronExe), `Electron binary not found at ${electronExe}`);
 
+  const localApiPort = await pickFreePort();
   const child = spawn(
     electronExe,
-    ['.', `--user-data-dir=${userDataDir}`, `--remote-debugging-port=${cdpPort}`],
+    [...(packaged ? [] : ['.']), `--user-data-dir=${userDataDir}`, `--remote-debugging-port=${cdpPort}`],
     {
       cwd: REPO_ROOT,
-      env: { ...process.env, BIT_BACKEND_URL: backendUrl },
+      env: { ...process.env, BIT_BACKEND_URL: backendUrl,
+        VITE_DEV_SERVER_URL: pathToFileURL(path.join(userDataDir, 'renderer/index.html')).href,
+        FINGERBOX_LOCAL_API_PORT: String(localApiPort) },
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: false,
     }
@@ -224,7 +264,7 @@ async function launchElectronDesktop({ backendUrl, userDataDir, cdpPort }) {
     return ws || false;
   }, 25000, 300);
 
-  return { child, cdpHttp, pageWs, logs };
+  return { child, cdpHttp, pageWs, logs, localApiUrl: `http://127.0.0.1:${localApiPort}` };
 }
 
 async function loginInElectronDesktop(pageWs, username, password) {
@@ -245,7 +285,7 @@ async function loginInElectronDesktop(pageWs, username, password) {
         el.dispatchEvent(new Event('change', { bubbles: true }));
       };
       const form = document.querySelector('form');
-      const userInput = form.querySelector('input[type="text"], input:not([type])');
+      const userInput = form.querySelector('#login-username');
       const passInput = form.querySelector('input[type="password"]');
       if (!userInput || !passInput) throw new Error('Login inputs not found');
       setNativeValue(userInput, ${JSON.stringify(username)});
@@ -259,7 +299,7 @@ async function loginInElectronDesktop(pageWs, username, password) {
   await waitFor('Electron main window logged in', async () => {
     return cdpEval(
       pageWs,
-      `Boolean(localStorage.getItem('fingerbox_auth_token')) && !document.querySelector('input[type="password"]')`
+      `Boolean(localStorage.getItem('fingerbox_production_auth_token')) && !document.querySelector('input[type="password"]')`
     );
   }, 20000, 300);
 }
@@ -290,6 +330,8 @@ async function main() {
   const runId = Date.now();
   const containerName = `fingerbox-f01-prod-${runId}`;
   const volumeName = `fingerbox-f01-data-${runId}`;
+  const postgres = `fingerbox-f01-postgres-${runId}`;
+  const network = `fingerbox-f01-net-${runId}`;
   const userDataDir = path.join(os.tmpdir(), `fingerbox-f01-desktop-${runId}`);
   const expectedTitle = `FingerBox F01 Test Page ${runId}`;
 
@@ -306,6 +348,18 @@ async function main() {
 
     backendPort = await pickFreePort();
     const backendUrl = `http://127.0.0.1:${backendPort}`;
+    execFileSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--mode', 'release',
+      '--outDir', path.join(userDataDir, 'renderer')], {
+      cwd: REPO_ROOT, env: { ...process.env, BIT_BACKEND_URL: backendUrl }, stdio: 'inherit',
+    });
+    runDocker(['network', 'create', network]);
+    runDocker(['run', '-d', '--name', postgres, '--network', network, '--network-alias', 'db',
+      '-e', 'POSTGRES_DB=fingerbox', '-e', 'POSTGRES_USER=fingerbox', '-e', 'POSTGRES_PASSWORD=ci-only',
+      'postgres:16-alpine']);
+    await waitFor('isolated PostgreSQL ready', () => {
+      runDocker(['exec', postgres, 'pg_isready', '-h', '127.0.0.1', '-U', 'fingerbox', '-d', 'fingerbox']);
+      return true;
+    });
     testServer = await startTestPageServer(expectedTitle);
     console.log(`[setup] Test page: ${testServer.url}`);
 
@@ -313,6 +367,8 @@ async function main() {
     runDocker([
       'run', '-d',
       '--name', containerName,
+      '--network', network,
+      '-e', 'BIT_DATABASE_URL=postgresql://fingerbox:ci-only@db:5432/fingerbox?sslmode=disable',
       '-e', 'BIT_ENV=production',
       '-e', 'BIT_BIND_HOST=0.0.0.0',
       '-e', 'BIT_BACKEND_PORT=54545',
@@ -380,21 +436,25 @@ async function main() {
     assert.equal(extA0.json?.success, true);
     assert.equal(extA0.json.data.localApiAuthEnabled, false, 'API key auth must default to disabled');
     const keyA1 = extA0.json.data.localApiToken;
-    assert.ok(keyA1 && keyA1.length === 32, 'Owner A should receive a 32-char API key');
+    if (sessionMode) assert.equal(keyA1, '', 'Production sessions must not receive a service API key');
+    else assert.ok(keyA1 && keyA1.length === 32, 'Owner A should receive a 32-char API key');
+    const ownerAuth = sessionMode ? { Authorization: 'Bearer ' + sessionA } : { 'X-API-KEY': keyA1 };
+    const keyHeader = { 'X-API-KEY': keyA1 || 'disabled-service-key' };
 
     const saveA = await apiCall(backendUrl, '/configs/extended/save', {
       headers: { Authorization: `Bearer ${sessionA}` },
       body: { localApiAuthEnabled: true },
     });
     assert.equal(saveA.json?.success, true);
-    assert.equal(saveA.json.data.localApiAuthEnabled, true);
+    assert.equal(saveA.json.data.localApiAuthEnabled, !sessionMode);
 
     const extB0 = await apiCall(backendUrl, '/configs/extended', {
       method: 'GET',
       headers: { Authorization: `Bearer ${sessionB}` },
     });
     const keyB = extB0.json.data.localApiToken;
-    assert.ok(keyB && keyB !== keyA1, 'Owner B must have an isolated API key');
+    if (sessionMode) assert.equal(keyB, '');
+    else assert.ok(keyB && keyB !== keyA1, 'Owner B must have an isolated API key');
     await apiCall(backendUrl, '/configs/extended/save', {
       headers: { Authorization: `Bearer ${sessionB}` },
       body: { localApiAuthEnabled: true },
@@ -410,19 +470,20 @@ async function main() {
       headers: { Authorization: `Bearer ${sessionEmp}` },
       body: {},
     });
-    assert.equal(resetEmp.status, 403, 'Employee resetting API token must return 403');
+    if (sessionMode) assert.equal(resetEmp.json?.success, false);
+    else assert.equal(resetEmp.status, 403, 'Employee resetting API token must return 403');
 
     // Verify API key cannot connect to /internal/desktop/commands or reset itself
     const bridgeWithKey = await apiCall(backendUrl, '/internal/desktop/commands', {
-      headers: { 'X-API-KEY': keyA1 },
+      headers: keyHeader,
       body: { windows: [] },
     });
-    assert.equal(bridgeWithKey.status, 401, 'Desktop bridge must reject X-API-KEY with 401');
+    assert.equal(bridgeWithKey.status, sessionMode ? 404 : 401, 'Production must not expose the desktop command stream');
     const resetWithKey = await apiCall(backendUrl, '/configs/api-token/reset', {
-      headers: { 'X-API-KEY': keyA1 },
+      headers: keyHeader,
       body: {},
     });
-    assert.equal(resetWithKey.status, 403, 'API key must not be able to reset itself (403)');
+    assert.equal(resetWithKey.status, sessionMode ? 401 : 403, 'API key must not be able to reset itself');
 
     // Create test profiles for Team A and Team B
     const profARes = await apiCall(backendUrl, '/browser/add', {
@@ -449,9 +510,19 @@ async function main() {
     assert.equal(profBRes.json?.success, true);
     const profileB = profBRes.json.data;
 
+    if (sessionMode) {
+      const headers = { Authorization: `Bearer ${sessionB}` };
+      const opening = await apiCall(backendUrl, '/browser/event/opening', { headers, body: { id: profileB.id, msg: 'QA opening fixture' } });
+      assert.equal(opening.json?.success, true);
+      const deleting = await apiCall(backendUrl, '/browser/delete', { headers, body: { id: profileB.id } });
+      assert.equal(deleting.json?.success, false, 'An opening profile must survive a concurrent delete');
+      const cancelled = await apiCall(backendUrl, '/browser/event/opening', { headers, body: { id: profileB.id, type: 'error', msg: 'QA cancellation' } });
+      assert.equal(cancelled.json?.success, true);
+    }
+
     // Before desktop launches: /browser/open must return 503
     const offlineBefore = await apiCall(backendUrl, '/browser/open', {
-      headers: { 'X-API-KEY': keyA1 },
+      headers: ownerAuth,
       body: { id: profileA.id },
     });
     assert.equal(offlineBefore.status, 503, `Expected 503 when desktop offline, got ${offlineBefore.status}`);
@@ -485,9 +556,17 @@ async function main() {
     // Check 1: External script opens window, connects CDP, reads title,
     //          then desktop opens same profile -> same PID & endpoints, single window
     // ------------------------------------------------------------------
+    const lifecycleUrl = sessionMode ? desktop.localApiUrl : backendUrl;
+    if (sessionMode) {
+      const localPids = (headers) => apiCall(lifecycleUrl, '/browser/pids/all', { headers, body: {} });
+      assert.equal((await localPids({})).status, 200, 'Local script can use the signed-in desktop session');
+      assert.equal((await localPids(keyHeader)).status, 401, 'An explicitly invalid key must be rejected locally');
+      assert.equal((await localPids({ Authorization: 'Bearer ' + sessionB })).status, 403, 'A different team cannot use this desktop');
+      assert.equal((await localPids({ Origin: 'https://example.invalid' })).status, 403, 'A web origin cannot inherit the local desktop session');
+    }
     const openByScript = await waitFor('Script /browser/open succeeds once bridge connected', async () => {
-      const r = await apiCall(backendUrl, '/browser/open', {
-        headers: { 'X-API-KEY': keyA1 },
+      const r = await apiCall(lifecycleUrl, '/browser/open', {
+        headers: ownerAuth,
         body: { id: profileA.id },
       });
       if (r.status === 503) return false;
@@ -508,7 +587,7 @@ async function main() {
       const opened = await cdpEval(desktop.pageWs, `window.bitElectron.syncOpenedWindows()`);
       const hasCloseBtn = await cdpEval(
         desktop.pageWs,
-        `Array.from(document.querySelectorAll('button')).some(b => b.textContent && b.textContent.trim() === '关闭')`
+        `Array.from(document.querySelectorAll('button')).some(b => b.closest('tr') && b.textContent.trim() === '关闭')`
       );
       return Array.isArray(opened) && opened.some((w) => w.id === profileA.id) && hasCloseBtn;
     }, 15000, 300);
@@ -525,6 +604,13 @@ async function main() {
     const chromePids = countChromeMainProcessesForProfile(profileA.id);
     assert.equal(chromePids.length, 1, `Expected 1 Chromium main process, found ${JSON.stringify(chromePids)}`);
     assert.equal(chromePids[0], openByScript.pid, 'OS Chromium main PID must match returned PID');
+    if (sessionMode) {
+      const attempt = await apiCall(backendUrl, '/browser/delete', {
+        headers: ownerAuth, body: { id: profileA.id },
+      });
+      assert.equal(attempt.json?.success, false, 'A remote service must not delete a running desktop profile without confirmation');
+      assert.equal(isProcessAlive(openByScript.pid), true);
+    }
 
     results.check1_open_cdp_dedup = {
       profileId: profileA.id,
@@ -539,8 +625,8 @@ async function main() {
     // Check 2: External script closes window -> desktop state updates,
     //          OS process exits, old CDP endpoint becomes unreachable
     // ------------------------------------------------------------------
-    const closeByScript = await apiCall(backendUrl, '/browser/close', {
-      headers: { 'X-API-KEY': keyA1 },
+    const closeByScript = await apiCall(lifecycleUrl, '/browser/close', {
+      headers: ownerAuth,
       body: { id: profileA.id },
     });
     assert.equal(closeByScript.status, 200, `Close failed: ${closeByScript.status} ${closeByScript.text}`);
@@ -551,7 +637,7 @@ async function main() {
     await waitFor('Desktop UI & backend state updated to closed', async () => {
       const desktopOpened = await cdpEval(desktop.pageWs, `window.bitElectron.syncOpenedWindows()`);
       const backendOpened = await apiCall(backendUrl, '/browser/opened/ids', {
-        headers: { 'X-API-KEY': keyA1 },
+        headers: ownerAuth,
         body: {},
       });
       const hasCloseBtn = await cdpEval(
@@ -581,6 +667,7 @@ async function main() {
     // Check 3: 401 invalid key & rotated old key, 403 unauthorized profile,
     //          503 desktop offline (plus account isolation)
     // ------------------------------------------------------------------
+    // The shared service and the per-machine listener have separate authentication contracts.
     const invalidKeyRes = await apiCall(backendUrl, '/browser/open', {
       headers: { 'X-API-KEY': 'invalid_key_00000000000000000000' },
       body: { id: profileA.id },
@@ -593,25 +680,26 @@ async function main() {
       body: {},
     });
     assert.equal(resetRes.status, 200);
-    assert.equal(resetRes.json?.success, true);
-    const keyA2 = resetRes.json.data.localApiToken;
-    assert.ok(keyA2 && keyA2 !== keyA1, 'Rotated key must differ from old key');
+    assert.equal(resetRes.json?.success, !sessionMode);
+    const keyA2 = resetRes.json.data?.localApiToken;
+    if (!sessionMode) assert.ok(keyA2 && keyA2 !== keyA1, 'Rotated key must differ from old key');
+    const activeAuth = sessionMode ? ownerAuth : { 'X-API-KEY': keyA2 };
 
     const oldKeyRes = await apiCall(backendUrl, '/browser/open', {
-      headers: { 'X-API-KEY': keyA1 },
+      headers: keyHeader,
       body: { id: profileA.id },
     });
     assert.equal(oldKeyRes.status, 401, `Rotated old key expected 401, got ${oldKeyRes.status}`);
 
     // Cross-team unauthorized access (Owner A -> Team B's profile)
     const crossTeamOpen = await apiCall(backendUrl, '/browser/open', {
-      headers: { 'X-API-KEY': keyA2 },
+      headers: activeAuth,
       body: { id: profileB.id },
     });
     assert.equal(crossTeamOpen.status, 403, `Cross-team open expected 403, got ${crossTeamOpen.status}`);
 
     const crossTeamClose = await apiCall(backendUrl, '/browser/close', {
-      headers: { 'X-API-KEY': keyA2 },
+      headers: activeAuth,
       body: { id: profileB.id },
     });
     assert.equal(crossTeamClose.status, 403, `Cross-team close expected 403, got ${crossTeamClose.status}`);
@@ -625,7 +713,7 @@ async function main() {
 
     // Account isolation on desktop bridge: Owner A's desktop is online, Owner B's desktop is offline -> 503
     const ownerBOffline = await apiCall(backendUrl, '/browser/open', {
-      headers: { 'X-API-KEY': keyB },
+      headers: sessionMode ? { Authorization: 'Bearer ' + sessionB } : { 'X-API-KEY': keyB },
       body: { id: profileB.id },
     });
     assert.equal(ownerBOffline.status, 503, `Owner B with offline desktop expected 503, got ${ownerBOffline.status}`);
@@ -634,8 +722,8 @@ async function main() {
     // Check 4: Keep window open -> restart production backend ->
     //          desktop reconnects -> script still connects & closes original window
     // ------------------------------------------------------------------
-    const openForRestart = await apiCall(backendUrl, '/browser/open', {
-      headers: { 'X-API-KEY': keyA2 },
+    const openForRestart = await apiCall(lifecycleUrl, '/browser/open', {
+      headers: activeAuth,
       body: { id: profileA.id },
     });
     assert.equal(openForRestart.status, 200, `Open with rotated new key failed: ${openForRestart.status} ${openForRestart.text}`);
@@ -655,9 +743,9 @@ async function main() {
 
     // Wait for desktop bridge to reconnect and resync opened windows
     const syncedList = await waitFor('desktop reconnect and resync opened list', async () => {
-      const r = await apiCall(backendUrl, '/browser/opened/list', {
+      const r = await apiCall(lifecycleUrl, sessionMode ? '/browser/opened' : '/browser/opened/list', {
         method: 'GET',
-        headers: { 'X-API-KEY': keyA2 },
+        headers: activeAuth,
       });
       if (r.status !== 200 || !r.json?.success) return false;
       const found = (r.json.data || []).find((w) => w.id === profileA.id);
@@ -670,8 +758,8 @@ async function main() {
     assert.equal(syncedList.ws, beforeRestart.ws, 'Reconnected WS endpoint must match original');
 
     // Script calls /browser/open again after restart -> must reuse the exact same window
-    const openAfterRestart = await apiCall(backendUrl, '/browser/open', {
-      headers: { 'X-API-KEY': keyA2 },
+    const openAfterRestart = await apiCall(lifecycleUrl, '/browser/open', {
+      headers: activeAuth,
       body: { id: profileA.id },
     });
     assert.equal(openAfterRestart.status, 200);
@@ -683,8 +771,8 @@ async function main() {
     assert.equal(titleAfterRestart, expectedTitle);
 
     // Script closes the original window after restart
-    const closeAfterRestart = await apiCall(backendUrl, '/browser/close', {
-      headers: { 'X-API-KEY': keyA2 },
+    const closeAfterRestart = await apiCall(lifecycleUrl, '/browser/close', {
+      headers: activeAuth,
       body: { id: profileA.id },
     });
     assert.equal(closeAfterRestart.status, 200);
@@ -717,23 +805,28 @@ async function main() {
 
     const ownerAOfflineAfterClose = await waitFor('Owner A returns 503 after desktop exits', async () => {
       const r = await apiCall(backendUrl, '/browser/open', {
-        headers: { 'X-API-KEY': keyA2 },
+        headers: activeAuth,
         body: { id: profileA.id },
       });
       return r.status === 503 ? r : false;
     }, 10000, 300);
 
+    if (sessionMode) {
+      const removed = await apiCall(backendUrl, '/browser/delete', {
+        headers: ownerAuth, body: { id: profileA.id },
+      });
+      assert.equal(removed.json?.success, true, 'Confirmed closed profile can be deleted');
+    }
     results.check3_auth_and_offline = {
       invalidKeyStatus: invalidKeyRes.status,
-      rotatedOldKeyStatus: oldKeyRes.status,
-      rotatedNewKeyWorked: true,
+      ...(sessionMode ? { serviceKeysDisabled: true } : { rotatedOldKeyStatus: oldKeyRes.status, rotatedNewKeyWorked: true }),
       crossTeamOpenStatus: crossTeamOpen.status,
       crossTeamCloseStatus: crossTeamClose.status,
       unauthorizedEmployeeOpenStatus: empOpen.status,
       ownerBOfflineWhileOwnerAOnlineStatus: ownerBOffline.status,
       ownerAOfflineAfterDesktopExitStatus: ownerAOfflineAfterClose.status,
     };
-    console.log('[pass] Check 3: 401/403/503 auth, rotation, isolation & offline checks verified');
+    console.log('[pass] Check 3: auth, isolation and offline desktop verified for ' + (sessionMode ? 'production sessions' : 'owner keys'));
 
     console.log('\n=== F01 PRODUCTION E2E SUMMARY ===');
     console.log(JSON.stringify(results, null, 2));
@@ -745,6 +838,8 @@ async function main() {
       await new Promise((r) => testServer.server.close(r)).catch(() => {});
     }
     try { runDocker(['rm', '-f', containerName]); } catch {}
+    try { runDocker(['rm', '-f', '-v', postgres]); } catch {}
+    try { runDocker(['network', 'rm', network]); } catch {}
     try { runDocker(['volume', 'rm', '-f', volumeName]); } catch {}
     try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
   }

@@ -1,8 +1,9 @@
-use super::{auth_routes::AuthUser, AppState};
+use super::{api_error, auth_routes::AuthUser, ApiError, AppState};
+use crate::db::{LocalProfilePatch, LocalProfileProxyPatch, OrdinaryCloneError};
 use crate::fingerprint::generate_random_fingerprint;
-use crate::models::{ApiResponse, BrowserProfile, WindowTag};
-use axum::{extract::State, Json};
-use serde::Deserialize;
+use crate::models::{ApiResponse, BrowserFingerPrint, BrowserProfile, WindowTag};
+use axum::{extract::State, http::StatusCode, Json};
+use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 
 #[derive(Deserialize)]
@@ -25,6 +26,8 @@ pub struct BatchAddReq {
     pub tags: String,
     #[serde(default = "def_direct")]
     pub proxy_mode: String,
+    #[serde(default)]
+    pub ordinary_window: bool,
 }
 fn def_direct() -> String { "direct".into() }
 
@@ -39,6 +42,13 @@ pub struct CloneReq {
 }
 fn def_one() -> i64 { 1 }
 fn def_true() -> bool { true }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CloneOrdinaryReq {
+    id: String,
+    count: i64,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -96,6 +106,66 @@ pub struct ImportRowsReq {
     pub rows: Vec<Value>,
     #[serde(default)]
     pub update_mode: bool,
+    #[serde(default)]
+    pub ordinary_window: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OrdinaryImportRow {
+    id: Option<Value>,
+    name: Option<String>,
+    group_id: Option<String>,
+    platform: Option<String>,
+    url: Option<String>,
+    tags: Option<String>,
+    remark: Option<String>,
+    #[serde(default, deserialize_with = "import_integer")]
+    proxy_method: Option<i64>,
+    proxy_id: Option<String>,
+    proxy_type: Option<String>,
+    host: Option<String>,
+    #[serde(default, deserialize_with = "import_integer")]
+    port: Option<i64>,
+    proxy_user_name: Option<String>,
+    proxy_password: Option<String>,
+    #[serde(default, deserialize_with = "import_bool")]
+    enable_socks5_udp: Option<bool>,
+}
+
+fn import_skip(text: &str) -> bool {
+    text.is_empty() || text.eq_ignore_ascii_case("skip")
+}
+
+fn import_integer<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
+    match Value::deserialize(deserializer)? {
+        Value::Null => Ok(None),
+        Value::String(text) if import_skip(text.trim()) => Ok(None),
+        Value::String(text) => text
+            .trim()
+            .parse::<i64>()
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+        Value::Number(number) => number
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom("代理设置需要整数")),
+        _ => Err(serde::de::Error::custom("代理设置需要整数")),
+    }
+}
+
+fn import_bool<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
+    match Value::deserialize(deserializer)? {
+        Value::Null => Ok(None),
+        Value::Bool(flag) => Ok(Some(flag)),
+        Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
+            "" | "skip" => Ok(None),
+            "true" | "1" => Ok(Some(true)),
+            "false" | "0" => Ok(Some(false)),
+            _ => Err(serde::de::Error::custom("代理 UDP 设置需要布尔值")),
+        },
+        _ => Err(serde::de::Error::custom("代理 UDP 设置需要布尔值")),
+    }
 }
 
 #[derive(Deserialize)]
@@ -171,6 +241,7 @@ pub async fn browser_batch_add(
         &req.remark,
         &req.tags,
         &req.proxy_mode,
+        req.ordinary_window,
     ) {
         Ok(list) => {
             st.db.record_user_action(
@@ -180,10 +251,35 @@ pub async fn browser_batch_add(
                 "",
                 &format!("批量创建 {} 个窗口（前缀: {}）", list.len(), req.name_prefix),
             );
-            Json(ApiResponse::ok(json!({ "count": list.len(), "list": list })))
+            if req.ordinary_window {
+                let created: Vec<_> = list.iter().map(|profile| json!({
+                    "id": profile.id,
+                    "seq": profile.seq,
+                    "name": profile.name,
+                    "groupId": profile.group_id,
+                    "groupName": profile.group_name,
+                    "remark": profile.remark,
+                    "tags": profile.tags,
+                    "platform": profile.platform,
+                    "url": profile.url,
+                    "createdTime": profile.created_time,
+                })).collect();
+                Json(ApiResponse::ok(json!({ "count": created.len(), "list": created })))
+            } else {
+                Json(ApiResponse::ok(json!({ "count": list.len(), "list": list })))
+            }
         }
         Err(e) => Json(ApiResponse::err(e.to_string())),
     }
+}
+
+pub async fn browser_batch_add_ordinary(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Json(mut req): Json<BatchAddReq>,
+) -> Json<ApiResponse<Value>> {
+    req.ordinary_window = true;
+    browser_batch_add(State(st), auth, Json(req)).await
 }
 
 pub async fn browser_clone(
@@ -210,6 +306,43 @@ pub async fn browser_clone(
         }
         Err(e) => Json(ApiResponse::err(e.to_string())),
     }
+}
+
+pub(super) async fn browser_clone_ordinary(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<CloneOrdinaryReq>,
+) -> Result<Json<ApiResponse<Value>>, ApiError> {
+    if !auth.has_perm("browser:create:single") {
+        return Err(api_error(StatusCode::FORBIDDEN, "无创建窗口权限"));
+    }
+    if !super::valid_native_profile_id(&req.id) || !(1..=100).contains(&req.count) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "窗口 ID 无效或克隆数量不在 1 - 100 范围内",
+        ));
+    }
+    let list = st
+        .db
+        .clone_ordinary_profiles(&auth.user, &req.id, req.count)
+        .map_err(|error| match error.downcast_ref::<OrdinaryCloneError>() {
+            Some(error @ OrdinaryCloneError::Inaccessible) => {
+                api_error(StatusCode::NOT_FOUND, error.to_string())
+            }
+            Some(error @ OrdinaryCloneError::Quota) => {
+                api_error(StatusCode::FORBIDDEN, error.to_string())
+            }
+            Some(error) => api_error(StatusCode::CONFLICT, error.to_string()),
+            None => api_error(StatusCode::INTERNAL_SERVER_ERROR, "普通窗口克隆失败"),
+        })?;
+    st.db.record_user_action(
+        &auth.user,
+        "browsers",
+        "克隆普通窗口",
+        &req.id,
+        &format!("克隆 {} 个普通窗口", list.len()),
+    );
+    Ok(Json(ApiResponse::ok(json!({ "count": list.len(), "list": list }))))
 }
 
 pub async fn browser_favorite(
@@ -344,21 +477,35 @@ pub async fn browser_import(
             if let Some(v) = str_field(row, "remark") { p.remark = v; }
             if let Some(v) = str_field(row, "platform") { p.platform = v; }
             if let Some(v) = str_field(row, "url") { p.url = v; }
-            if let Some(v) = str_field(row, "username") { p.username = v; }
-            if let Some(v) = str_field(row, "password") { p.password = v; }
-            if let Some(v) = str_field(row, "cookie") { p.cookie = v; }
+            if req.ordinary_window {
+                if let Some(v) = str_field(row, "groupId") { p.group_id = v; }
+            }
+            if !req.ordinary_window {
+                if let Some(v) = str_field(row, "username") { p.username = v; }
+                if let Some(v) = str_field(row, "password") { p.password = v; }
+                if let Some(v) = str_field(row, "cookie") { p.cookie = v; }
+            }
             if let Some(v) = str_field(row, "tags") { p.tags = v; }
             if let Some(v) = str_field(row, "proxyType") { if !v.is_empty() { p.proxy_type = v; } }
             if let Some(v) = str_field(row, "host") { p.host = v; }
             if let Some(port) = row.get("port").and_then(|v| v.as_i64()) { p.port = port; }
             if let Some(v) = str_field(row, "proxyUserName") { p.proxy_user_name = v; }
             if let Some(v) = str_field(row, "proxyPassword") { p.proxy_password = v; }
-            if st.db.save_profile(&p).is_ok() { success += 1; } else { failed += 1; }
+            if st.db.save_profile(&p, &auth.user).is_ok() { success += 1; } else { failed += 1; }
         } else {
-            let os = str_field(row, "osName")
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "Windows".into());
-            let fp = generate_random_fingerprint(Some(&os));
+            let legacy_value = |key| {
+                if req.ordinary_window {
+                    String::new()
+                } else {
+                    str_field(row, key).unwrap_or_default()
+                }
+            };
+            let fp = if req.ordinary_window {
+                BrowserFingerPrint::ordinary_window()
+            } else {
+                let os = str_field(row, "osName").filter(|s| !s.is_empty());
+                generate_random_fingerprint(Some(os.as_deref().unwrap_or("Windows")))
+            };
             let proxy_id = str_field(row, "proxyId").unwrap_or_default();
             let proxy_method = row
                 .get("proxyMethod")
@@ -380,11 +527,11 @@ pub async fn browser_import(
                 tags: str_field(row, "tags").unwrap_or_default(),
                 remark: str_field(row, "remark").unwrap_or_default(),
                 platform: str_field(row, "platform").unwrap_or_default(),
-                username: str_field(row, "username").unwrap_or_default(),
-                password: str_field(row, "password").unwrap_or_default(),
-                fa_secret_key: str_field(row, "faSecretKey").unwrap_or_default(),
+                username: legacy_value("username"),
+                password: legacy_value("password"),
+                fa_secret_key: legacy_value("faSecretKey"),
                 allow_multi_open: true,
-                cookie: str_field(row, "cookie").unwrap_or_default(),
+                cookie: legacy_value("cookie"),
                 url: str_field(row, "url").unwrap_or_default(),
                 proxy_method,
                 proxy_id,
@@ -411,9 +558,8 @@ pub async fn browser_import(
                 is_favorite: false,
                 sort_num: 0,
             };
-            match st.db.save_profile(&p) {
+            match st.db.create_profile(&p, &auth.user, None) {
                 Ok(saved) => {
-                    let _ = st.db.set_profile_owner(&saved.id, &auth.user.team_id, &auth.user.id);
                     created_ids.push(saved.id);
                     success += 1;
                 }
@@ -429,6 +575,128 @@ pub async fn browser_import(
         &format!("成功 {} 条，失败 {} 条", success, failed),
     );
     Json(ApiResponse::ok(json!({ "success": success, "failed": failed, "createdIds": created_ids })))
+}
+
+pub async fn browser_import_ordinary(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<ImportRowsReq>,
+) -> Json<ApiResponse<Value>> {
+    let (permission, denied) = if req.update_mode {
+        ("browser:update:single", "无修改窗口权限")
+    } else {
+        ("browser:create:single", "无创建窗口权限")
+    };
+    if !auth.has_perm(permission) {
+        return Json(ApiResponse::err(denied));
+    }
+    if req.rows.len() > 1000 {
+        return Json(ApiResponse::err("单个文件导入窗口个数不要大于 1000 个"));
+    }
+    if !req.update_mode {
+        if let Err(error) = st.db.check_user_browser_quota(&auth.user, req.rows.len() as i64) {
+            return Json(ApiResponse::err(error.to_string()));
+        }
+    }
+
+    let total = req.rows.len();
+    let mut success = 0;
+    let mut created_ids = Vec::new();
+    for row in req.rows {
+        let Some((id, patch, proxy)) = ordinary_import_patch(row, req.update_mode) else {
+            continue;
+        };
+        let proxy = (!proxy.is_empty()).then_some(proxy);
+        if let Ok(saved) = st.db.save_csv_profile(&auth.user, id, patch, proxy) {
+            success += 1;
+            if !req.update_mode {
+                created_ids.push(saved.id);
+            }
+        }
+    }
+    let failed = total - success;
+    st.db.record_user_action(
+        &auth.user,
+        "browsers",
+        if req.update_mode { "批量更新窗口" } else { "批量导入窗口" },
+        "",
+        &format!("成功 {success} 条，失败 {failed} 条"),
+    );
+    Json(ApiResponse::ok(json!({ "success": success, "failed": failed, "createdIds": created_ids })))
+}
+
+fn ordinary_import_patch(
+    value: Value,
+    update: bool,
+) -> Option<(Option<String>, LocalProfilePatch, LocalProfileProxyPatch)> {
+    use super::local_profile::{browser_urls, optional_text, persisted_url, platform_is_address};
+
+    let row: OrdinaryImportRow = serde_json::from_value(value).ok()?;
+    let trim = |value: Option<String>| {
+        value
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.eq_ignore_ascii_case("skip"))
+    };
+    let text =
+        |value, limit, multiline| optional_text(trim(value), "CSV 字段", limit, multiline).ok();
+    let id = if update {
+        let id = row.id.as_ref()?.as_str()?.trim();
+        Some(super::valid_native_profile_id(id).then(|| id.to_owned())?)
+    } else {
+        None
+    };
+    let group_id = trim(row.group_id);
+    let proxy_id = trim(row.proxy_id);
+    if [group_id.as_deref(), proxy_id.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(|id| !id.is_empty() && !super::valid_native_profile_id(id))
+        || row.proxy_method.is_some_and(|method| !matches!(method, 2 | 3))
+        || row.port.is_some_and(|port| !(0..=65535).contains(&port))
+    {
+        return None;
+    }
+    let mut name = text(row.name, 256, false)?.filter(|name| !name.is_empty());
+    if !update && name.is_none() {
+        name = Some("导入窗口".into());
+    }
+    let mut platform = text(row.platform, 512, false)?;
+    if let Some(address) = platform.as_mut().filter(|value| platform_is_address(value)) {
+        *address = persisted_url(address)?;
+    }
+    let url = trim(row.url)
+        .map(|url| {
+            browser_urls(
+                url.split([',', '\r', '\n'])
+                    .map(str::trim)
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            )
+        })
+        .transpose()
+        .ok()?;
+    let patch = LocalProfilePatch {
+        name,
+        platform,
+        url,
+        group_id,
+        tags: text(row.tags, 4096, false)?,
+        remark: text(row.remark, 4096, true)?,
+    };
+    let proxy = LocalProfileProxyPatch {
+        method: row.proxy_method,
+        id: proxy_id,
+        kind: text(row.proxy_type, 20, false)?
+            .filter(|kind| !kind.is_empty())
+            .map(|kind| kind.to_ascii_lowercase()),
+        host: text(row.host, 255, false)?,
+        port: row.port,
+        username: text(row.proxy_user_name, 1024, false)?,
+        password: text(row.proxy_password, 1024, false)?,
+        udp: row.enable_socks5_udp,
+    };
+    Some((id, patch, proxy))
 }
 
 pub async fn browser_cookies_export(
@@ -563,7 +831,7 @@ pub async fn group_delete_ids(
     if !auth.has_perm("group:delete") {
         return Json(ApiResponse::err("无删除分组权限"));
     }
-    match st.db.batch_delete_groups(&auth.user.team_id, &req.ids) {
+    match st.db.batch_delete_groups(&auth.user, &req.ids) {
         Ok(deleted) => {
             st.db.record_user_action(
                 &auth.user,

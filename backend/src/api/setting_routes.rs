@@ -14,15 +14,6 @@ pub struct BookmarkItem {
     pub folder: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AutoFillCredential {
-    pub id: String,
-    pub url: String,
-    pub username: String,
-    pub password: String,
-}
-
 fn default_extended_settings(st: &AppState, team: Option<&str>) -> Value {
     let base = st.db.get_scoped_app_settings(team, &st.default_cache_dir, "");
     let (token, auth_enabled) = if team.is_some() {
@@ -90,14 +81,13 @@ pub async fn configs_extended_get(
 ) -> Json<ApiResponse<Value>> {
     let team = crate::is_production().then_some(auth.user.team_id.as_str());
     let mut merged = default_extended_settings(&st, team);
-    if let Some(raw) = st.db.get_scoped_setting(team, "extended_settings_json") {
-        if let Ok(Value::Object(saved_map)) = serde_json::from_str::<Value>(&raw) {
-            if let Some(base_map) = merged.as_object_mut() {
-                for (k, v) in saved_map {
-                    base_map.insert(k, v);
-                }
-            }
-        }
+    match st.db.try_scoped_setting(team, "extended_settings_json") {
+        Ok(Some(raw)) => match serde_json::from_str::<serde_json::Map<String, Value>>(&raw) {
+            Ok(saved) => merged.as_object_mut().expect("default settings object").extend(saved),
+            Err(_) => return Json(ApiResponse::err("已保存的系统设置格式异常")),
+        },
+        Ok(None) => (),
+        Err(_) => return Json(ApiResponse::err("无法读取系统设置，请重试")),
     }
     // Always reflect live token/port/auth state
     if let Some(map) = merged.as_object_mut() {
@@ -133,59 +123,42 @@ pub async fn configs_extended_save(
     if !auth.has_perm("setting:manage") && auth.user.user_type > 2 {
         return Json(ApiResponse::err("无修改系统设置权限，联系主账号授权！"));
     }
-    // Merge with existing so partial saves never wipe sibling sections (e.g. bookmarks)
     let team = crate::is_production().then_some(auth.user.team_id.as_str());
-    let mut current = default_extended_settings(&st, team);
-    if let Some(raw) = st.db.get_scoped_setting(team, "extended_settings_json") {
-        if let Ok(Value::Object(saved_map)) = serde_json::from_str::<Value>(&raw) {
-            if let Some(base_map) = current.as_object_mut() {
-                for (k, v) in saved_map {
-                    base_map.insert(k, v);
-                }
-            }
+    let Value::Object(mut patch) = payload else {
+        return Json(ApiResponse::err("设置必须为对象"));
+    };
+    let mut legacy = Vec::new();
+    if let Some(path) = patch.get("cacheDir").and_then(Value::as_str) {
+        legacy.push(("cache_dir", path.to_owned()));
+    }
+    for (field, key) in [("batchOpenIntervalMs", "batch_open_interval_ms"), ("maxMemPercent", "max_mem_percent")] {
+        if let Some(value) = patch.get(field).and_then(Value::as_u64) {
+            legacy.push((key, value.to_string()));
         }
     }
-    if let (Some(curr_map), Some(new_map)) = (current.as_object_mut(), payload.as_object()) {
-        for (k, v) in new_map {
-            if matches!(k.as_str(), "localApiToken" | "localApiPort" | "localApiAuthEnabled") {
-                continue; // Token only mutated via reset endpoint
-            }
-            curr_map.insert(k.clone(), v.clone());
-        }
+    if let Some(value) = patch.get("perfGuardEnabled").and_then(Value::as_bool) {
+        legacy.push(("perf_guard_enabled", if value { "1" } else { "0" }.into()));
     }
-
-    // Sync core legacy settings keys used by launcher & perf guard
-    if let Some(v) = current.get("cacheDir").and_then(|x| x.as_str()) {
-        let _ = st.db.set_scoped_setting(team, "cache_dir", v);
+    if let Some(value) = patch.get("minFreeDiskGb").and_then(Value::as_f64) {
+        legacy.push(("min_free_disk_gb", value.to_string()));
     }
-    if let Some(v) = current.get("batchOpenIntervalMs").and_then(|x| x.as_u64()) {
-        let _ = st.db.set_scoped_setting(team, "batch_open_interval_ms", &v.to_string());
-    }
-    if let Some(v) = current.get("perfGuardEnabled").and_then(|x| x.as_bool()) {
-        let _ = st.db.set_scoped_setting(team, "perf_guard_enabled", if v { "1" } else { "0" });
-    }
-    if let Some(v) = current.get("maxMemPercent").and_then(|x| x.as_u64()) {
-        let _ = st.db.set_scoped_setting(team, "max_mem_percent", &v.to_string());
-    }
-    if let Some(v) = current.get("minFreeDiskGb").and_then(|x| x.as_f64()) {
-        let _ = st.db.set_scoped_setting(team, "min_free_disk_gb", &v.to_string());
-    }
+    let auth_enabled = patch.remove("localApiAuthEnabled");
     if can_manage_local_api(&st, &auth) {
-        if let Some(enabled) = payload.get("localApiAuthEnabled").and_then(Value::as_bool) {
-            if let Err(err) = st.db.set_setting("local_api_auth_enabled", if enabled { "1" } else { "0" }) {
-                return Json(ApiResponse::err(err.to_string()));
-            }
+        if let Some(enabled) = auth_enabled.as_ref().and_then(Value::as_bool) {
+            legacy.push(("local_api_auth_enabled", if enabled { "1" } else { "0" }.into()));
         }
     }
-    if let Some(map) = current.as_object_mut() {
-        map.remove("localApiToken");
-        map.remove("localApiAuthEnabled");
-    }
-
-    let serialized = serde_json::to_string(&current).unwrap_or_else(|_| "{}".into());
-    if let Err(e) = st.db.set_scoped_setting(team, "extended_settings_json", &serialized) {
-        return Json(ApiResponse::err(e.to_string()));
-    }
+    patch.remove("localApiToken");
+    patch.remove("localApiPort");
+    let defaults = default_extended_settings(&st, team);
+    let mut current = match st.db.update_extended_settings(team, defaults, legacy, move |settings| {
+        settings.extend(patch);
+        Ok(())
+    }) {
+        Ok(settings) => settings,
+        Err(_) => return Json(ApiResponse::err("无法保存系统设置，请重试")),
+    };
+    current["localApiPort"] = json!(st.server_port);
     st.db
         .record_user_action(&auth.user, "setting", "保存系统设置", "", "更新系统全局设置");
     current["localApiAuthEnabled"] = json!(team.is_none() && st.db.get_setting("local_api_auth_enabled").as_deref() == Some("1"));
@@ -277,36 +250,27 @@ pub async fn configs_import_bookmarks(
     }
 
     let team = crate::is_production().then_some(auth.user.team_id.as_str());
-    let mut current = default_extended_settings(&st, team);
-    if let Some(raw) = st.db.get_scoped_setting(team, "extended_settings_json") {
-        if let Ok(Value::Object(saved_map)) = serde_json::from_str::<Value>(&raw) {
-            if let Some(base_map) = current.as_object_mut() {
-                for (k, v) in saved_map {
-                    base_map.insert(k, v);
-                }
+    let mode = if req.mode == "replace" { "replace" } else { "merge" };
+    let defaults = default_extended_settings(&st, team);
+    let current = match st.db.update_extended_settings(team, defaults, vec![], move |settings| {
+        let mut list: Vec<BookmarkItem> = if mode == "merge" {
+            serde_json::from_value(settings["bookmarks"].clone())?
+        } else {
+            Vec::new()
+        };
+        for bookmark in parsed {
+            if !list.iter().any(|existing| existing.url == bookmark.url) {
+                list.push(bookmark);
             }
         }
-    }
-
-    let mode = if req.mode == "replace" { "replace" } else { "merge" };
-    let mut final_list: Vec<BookmarkItem> = if mode == "merge" {
-        serde_json::from_value(current.get("bookmarks").cloned().unwrap_or(json!([])))
-            .unwrap_or_default()
-    } else {
-        Vec::new()
+        settings.insert("bookmarksMode".into(), json!(mode));
+        settings.insert("bookmarks".into(), json!(list));
+        Ok(())
+    }) {
+        Ok(settings) => settings,
+        Err(_) => return Json(ApiResponse::err("无法保存书签，请检查现有书签资料后重试")),
     };
-    for bm in parsed {
-        if !final_list.iter().any(|x| x.url == bm.url) {
-            final_list.push(bm);
-        }
-    }
-
-    if let Some(map) = current.as_object_mut() {
-        map.insert("bookmarksMode".into(), json!(mode));
-        map.insert("bookmarks".into(), json!(final_list));
-    }
-    let serialized = serde_json::to_string(&current).unwrap_or_else(|_| "{}".into());
-    let _ = st.db.set_scoped_setting(team, "extended_settings_json", &serialized);
+    let final_list = current["bookmarks"].as_array().expect("saved bookmarks array");
     st.db.record_user_action(
         &auth.user,
         "setting",

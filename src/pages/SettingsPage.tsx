@@ -1,12 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import { desktopHost } from '../desktopHost';
+import React, { useEffect, useRef, useState } from 'react';
 import { Copy, FolderOpen, Loader2, Plus, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
 import { Card, confirmDialog, Field, PageHeader, SearchBox, Segment, SettingRow, Switch } from '../components/ui';
-import { api, getBackendUrl, isProductionBuild } from '../api';
+import { api, getAuthToken, getBackendUrl, isProductionBuild } from '../api';
 import type { AutoFillCredential, ExtendedSettings, UserAccount } from '../types';
 
 interface SettingsPageProps {
   currentUser: UserAccount;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
+}
+
+function changedSettings(current: ExtendedSettings, original: ExtendedSettings): Partial<ExtendedSettings> {
+  return Object.fromEntries((Object.keys(current) as (keyof ExtendedSettings)[])
+    .filter(key => current[key] !== original[key])
+    .map(key => [key, current[key]]));
 }
 
 const CATEGORIES = [
@@ -23,6 +30,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
   const [cat, setCat] = useState('all');
   const [search, setSearch] = useState('');
   const [cfg, setCfg] = useState<ExtendedSettings | null>(null);
+  const baseline = useRef<ExtendedSettings | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [localApiStatus, setLocalApiStatus] = useState<{ port: number; listening: boolean; error: string } | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -33,24 +43,56 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
     currentUser.userType <= 2 || currentUser.permissions.includes('setting:manage');
 
   useEffect(() => {
+    let active = true;
+    setLoadError('');
     api
       .getExtendedSettings()
-      .then((d) => setCfg(d))
-      .catch((e) => onNotify(String(e.message || e), 'error'));
-    window.bitElectron?.getLocalApiStatus?.().then((st) => setLocalApiStatus(st)).catch(() => {});
+      .then(d => { if (active) { baseline.current = d; setCfg(d); } })
+      .catch(e => { if (active) setLoadError(String(e.message || e)); });
+    return () => { active = false; };
+  }, [loadAttempt]);
+
+  useEffect(() => {
+    const status = desktopHost?.getLocalApiStatus;
+    if (!status) return;
+    let active = true;
+    let retry: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      try {
+        const value = await status();
+        if (!active) return;
+        setLocalApiStatus(value);
+        if (['STARTING', 'EADDRINUSE'].includes(value.error)) retry = setTimeout(refresh, 2000);
+      } catch (err) {
+        if (active) onNotify(err instanceof Error ? err.message : String(err), 'error');
+      }
+    };
+    void refresh();
+    return () => { active = false; clearTimeout(retry); };
   }, [onNotify]);
 
   const handleSave = async () => {
-    if (!cfg) return;
+    if (!cfg || !baseline.current) return;
+    const session = getAuthToken();
+    const server = getBackendUrl();
     setSaving(true);
     try {
-      const saved = await api.saveExtendedSettings(cfg);
-      setCfg(saved);
-      if (window.bitElectron?.applyAppSettings) {
-        await window.bitElectron.applyAppSettings({
-          openAtLogin: saved.openAtLogin,
-          closeAction: saved.closeAction,
-        });
+      const saved = await api.saveExtendedSettings(changedSettings(cfg, baseline.current));
+      if (getAuthToken() !== session || getBackendUrl() !== server) {
+        throw new Error('服务端设置已保存，登录会话已切换，本机设置请在当前账号下重新确认。');
+      }
+      baseline.current = saved;
+      setCfg(current => current && ({ ...saved, ...changedSettings(current, cfg) }));
+      if (desktopHost?.applyAppSettings) {
+        try {
+          await desktopHost.applyAppSettings({
+            openAtLogin: cfg.openAtLogin === saved.openAtLogin ? saved.openAtLogin : undefined,
+            closeAction: cfg.closeAction === saved.closeAction ? saved.closeAction : undefined,
+            softwareLaunch: cfg.softwareLaunch === saved.softwareLaunch ? saved.softwareLaunch : undefined,
+          });
+        } catch (err) {
+          throw new Error(`服务端设置已保存，本机应用设置失败，请重试。\n${err instanceof Error ? err.message : String(err)}`);
+        }
       }
       onNotify('保存成功', 'success');
     } catch (e: unknown) {
@@ -84,10 +126,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
   };
 
   const handlePickDir = async (field: 'cacheDir' | 'downloadDir') => {
-    if (!window.bitElectron?.selectDirectory) return onNotify('请在客户端中选择目录', 'info');
-    const dir = await window.bitElectron.selectDirectory(cfg?.[field] || undefined);
-    if (dir && cfg) {
-      setCfg({ ...cfg, [field]: dir });
+    if (!desktopHost?.selectDirectory) return onNotify('请在客户端中选择目录', 'info');
+    try {
+      const dir = await desktopHost.selectDirectory(cfg?.[field] || undefined, field === 'cacheDir' ? 'cache' : undefined);
+      if (dir) setCfg(prev => prev && ({ ...prev, [field]: dir }));
+    } catch (err) {
+      onNotify(`无法选择本机目录，请重试。\n${err instanceof Error ? err.message : String(err)}`, 'error');
     }
   };
 
@@ -99,9 +143,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
       danger: true,
     });
     if (!ok) return;
-    if (!window.bitElectron?.clearAllLocalCache) return onNotify('请在客户端中操作', 'info');
+    if (!desktopHost?.clearAllLocalCache) return onNotify('请在客户端中操作', 'info');
     try {
-      const res = await window.bitElectron.clearAllLocalCache();
+      const res = await desktopHost.clearAllLocalCache();
       onNotify(`已清空 ${res.cleared} 个窗口本地缓存`, 'success');
     } catch (e: unknown) {
       onNotify(String((e as Error).message || e), 'error');
@@ -109,12 +153,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
   };
 
   const handleAutoCleanNow = async () => {
-    if (!cfg || !cfg.autoDeleteCacheDays || cfg.autoDeleteCacheDays < 1) {
-      return onNotify('请输入大于 1 的整数天数', 'error');
+    if (!cfg || !Number.isSafeInteger(cfg.autoDeleteCacheDays) || cfg.autoDeleteCacheDays < 1) {
+      return onNotify('请输入至少 1 天的整数', 'error');
     }
-    if (!window.bitElectron?.autoCleanOldCache) return onNotify('请在客户端中操作', 'info');
-    const res = await window.bitElectron.autoCleanOldCache(cfg.autoDeleteCacheDays);
-    onNotify(`检测完成，已清理 ${res.cleared} 个过期缓存目录`, 'success');
+    if (!desktopHost?.autoCleanOldCache) return onNotify('请在客户端中操作', 'info');
+    try {
+      const res = await desktopHost.autoCleanOldCache(cfg.autoDeleteCacheDays);
+      onNotify(`检测完成，已清理 ${res.cleared} 个过期缓存目录`, 'success');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), 'error');
+    }
   };
 
   const handleBookmarkFileUpload = async (ev: React.ChangeEvent<HTMLInputElement>) => {
@@ -126,7 +174,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
         html,
         cfg.bookmarksMode === 'replace' ? 'replace' : 'merge'
       );
-      setCfg({ ...cfg, bookmarks: res.bookmarks });
+      if (baseline.current) baseline.current = { ...baseline.current, bookmarks: res.bookmarks, bookmarksMode: res.mode };
+      setCfg(current => current && ({ ...current, bookmarks: res.bookmarks }));
       onNotify(`成功导入 ${res.count} 条 Chrome 书签`, 'success');
     } catch (e: unknown) {
       onNotify(String((e as Error).message || e), 'error');
@@ -153,8 +202,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
   if (!cfg) {
     return (
       <div className="h-full flex items-center justify-center gap-2 bg-parchment text-ink-60 text-caption">
-        <Loader2 className="w-4 h-4 animate-spin text-primary" />
-        <span>正在加载系统设置...</span>
+        {loadError ? <>
+          <span role="alert">{loadError}</span>
+          <button className="btn btn-pearl" onClick={() => setLoadAttempt(n => n + 1)}>重试</button>
+        </> : <>
+          <Loader2 className="w-4 h-4 animate-spin text-primary" />
+          <span>正在加载系统设置...</span>
+        </>}
       </div>
     );
   }
@@ -427,12 +481,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
               <Card title={isProductionBuild ? '网络代理与 API' : '网络代理与 Local API 鉴权'} description={isProductionBuild ? undefined : "供 Playwright / Puppeteer / Selenium 自动化脚本通过本地 API 端口调用。"}>
                 <SettingRow
                   label="本机 Local API 地址"
-                  desc="与比特浏览器端口保持 1:1 一致（固定 54345，登录桌面端后免填 Token 直接调用）"
+                  desc="默认端口 54345，登录桌面端后可从本机调用。"
                 >
                   <div className="flex items-center gap-2">
-                    <span className="tag font-mono">
-                      http://127.0.0.1:{localApiStatus?.port || 54345}
-                    </span>
+                    {localApiStatus?.error !== 'DISABLED' && (
+                      <span className="tag font-mono">
+                        http://127.0.0.1:{localApiStatus?.port || 54345}
+                      </span>
+                    )}
                     {localApiStatus && (
                       <span
                         className={`tag ${
@@ -443,9 +499,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
                       >
                         {localApiStatus.listening
                           ? '已监听'
-                          : localApiStatus.error === 'EADDRINUSE'
-                            ? '54345 已被占用（请关闭其他占用程序）'
-                            : '未启动'}
+                          : ({
+                              EADDRINUSE: '端口被占用，等待自动重试',
+                              BACKEND_CONFLICT: '与后端服务使用同一端口，请调整端口后重启客户端',
+                              PREVIEW_DISABLED: '本机接口未启用',
+                              DISABLED: '本机接口未启用',
+                              STARTING: '正在启动',
+                              INVALID_PORT: '配置的端口无效',
+                            }[localApiStatus.error] ?? (localApiStatus.error || '未启动'))}
                       </span>
                     )}
                   </div>

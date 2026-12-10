@@ -1,0 +1,25 @@
+{
+  "name": "FingerBox Lite",
+  "slug": "fingerbox-lite",
+  "identifier": "com.fingerbox.browser.lite",
+  "version": "1.0.0",
+  "main": "./desktop",
+  "frontendDist": "dist-renderer",
+  "buildCommand": "npm run build:renderer",
+  "bindings": ".mygo/bindings.ts",
+  "icon": "build/icon.png",
+  "linux": {
+    "formats": ["deb"],
+    "depends": {
+      "deb": [
+        "libssl3 | libssl3t64",
+        "libayatana-appindicator3-1 | libappindicator3-1",
+        "xz-utils",
+        "libnss3",
+        "libgbm1",
+        "libasound2 | libasound2t64"
+      ]
+    }
+  },
+  "out": "release/mygo"
+}

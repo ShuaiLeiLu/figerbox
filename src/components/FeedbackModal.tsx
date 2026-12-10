@@ -1,3 +1,4 @@
+import { desktopHost } from '../desktopHost';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -84,8 +85,8 @@ function formatBytes(n: number): string {
 
 function openExternalSafe(url: string) {
   if (!url) return;
-  if (window.bitElectron?.openExternal) {
-    window.bitElectron.openExternal(url).catch(() => {});
+  if (desktopHost?.openExternal) {
+    desktopHost.openExternal(url).catch(() => {});
   } else {
     window.open(url, '_blank', 'noopener,noreferrer');
   }

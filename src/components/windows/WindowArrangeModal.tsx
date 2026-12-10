@@ -45,7 +45,7 @@ export const WindowArrangeModal: React.FC<WindowArrangeModalProps> = ({
         offsetY,
         orderBy,
       });
-      onNotify(`已排列 ${res.arranged} 个运行中窗口`, 'success');
+      onNotify(res.arranged ? `已排列 ${res.arranged} 个运行中窗口` : '当前没有符合条件的运行窗口', res.arranged ? 'success' : 'info');
       onClose();
     } catch (e: unknown) {
       onNotify(String((e as Error).message || e), 'error');

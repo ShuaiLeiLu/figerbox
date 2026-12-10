@@ -1,0 +1,47 @@
+[
+  {
+    "id": "bitbrowser",
+    "name": "比特浏览器 (BitBrowser)",
+    "defaultUrl": "http://127.0.0.1:54345",
+    "port": 54345,
+    "probePath": "/health",
+    "probeMethod": "POST",
+    "hint": "打开比特浏览器客户端即可自动连接本地接口 54345"
+  },
+  {
+    "id": "yunlogin",
+    "name": "云登指纹浏览器 (YunLogin)",
+    "defaultUrl": "http://127.0.0.1:50213",
+    "port": 50213,
+    "probePath": "/api/v1/browser/list",
+    "probeMethod": "GET",
+    "hint": "在云登客户端开启本地接口（常见端口 50213 或 55555）后可直接拉取"
+  },
+  {
+    "id": "adspower",
+    "name": "AdsPower",
+    "defaultUrl": "http://127.0.0.1:50325",
+    "port": 50325,
+    "probePath": "/status",
+    "probeMethod": "GET",
+    "hint": "打开 AdsPower 并开启 Local API（默认端口 50325）"
+  },
+  {
+    "id": "morelogin",
+    "name": "MoreLogin",
+    "defaultUrl": "http://127.0.0.1:40000",
+    "port": 40000,
+    "probePath": "/api/env/page",
+    "probeMethod": "POST",
+    "hint": "打开 MoreLogin 客户端并在设置中开启 Local API（默认端口 40000）"
+  },
+  {
+    "id": "dolphin",
+    "name": "Dolphin{anty}",
+    "defaultUrl": "http://127.0.0.1:3001",
+    "port": 3001,
+    "probePath": "/v1.0/browser_profiles",
+    "probeMethod": "GET",
+    "hint": "打开 Dolphin{anty} 本地 API（默认端口 3001）或填写云端 Token"
+  }
+]

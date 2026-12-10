@@ -139,6 +139,7 @@ pub async fn proxy_random_assign(
         if st
             .db
             .update_profile_proxy(
+                &auth.user,
                 &[bid.clone()],
                 3,
                 &px.id,

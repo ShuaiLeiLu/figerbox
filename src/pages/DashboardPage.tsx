@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { isMyGoDesktop } from '../desktopHost';
 import {
   AppWindow,
   Bot,
@@ -162,8 +163,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     icon: React.FC<{ className?: string }>;
   }[] = [
     { tab: 'browsers', title: '全部窗口', desc: '创建、分组与批量管理', icon: AppWindow },
-    { tab: 'synchronizer', title: '多窗同步器', desc: '键鼠操作实时同步', icon: Layers },
-    { tab: 'rpa', title: 'RPA 自动化', desc: '编排定时与自动任务', icon: Bot },
+    { tab: 'synchronizer', title: '多窗同步器', desc: isMyGoDesktop ? '网页滚动与分组操作' : '键鼠操作实时同步', icon: Layers },
+    { tab: 'rpa', title: 'RPA 自动化', desc: isMyGoDesktop ? '编排并运行普通网页任务' : '编排定时与自动任务', icon: Bot },
   ];
 
   const displayName = currentUser.name || currentUser.username;

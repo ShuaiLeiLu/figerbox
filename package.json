@@ -8,7 +8,12 @@
     "dev:renderer": "vite",
     "build:renderer": "tsc --noEmit && vite build",
     "build:backend": "docker compose up -d --build",
+    "dist:win:mygo": "node scripts/build-mygo.mjs --windows",
+    "dist:mygo": "node scripts/build-mygo.mjs",
+    "dist:mygo:offline": "node scripts/build-mygo.mjs --offline",
+    "dist:win:mygo:offline": "node scripts/build-mygo.mjs --windows --offline",
     "dist:win": "tsc --noEmit && vite build --mode release && electron-builder --win nsis --x64 --publish never",
+    "dist:win:online": "tsc --noEmit && vite build --mode release && electron-builder --config build/electron-online.cjs --win nsis --x64 --publish never",
     "dist:mac": "tsc --noEmit && vite build --mode release && electron-builder --mac dmg zip --publish never",
     "dist:linux": "tsc --noEmit && vite build --mode release && electron-builder --linux AppImage deb --x64 --publish never",
     "start": "electron ."
@@ -24,7 +29,8 @@
     "files": [
       "dist-renderer/**/*",
       "electron/**/*",
-      "config/production.json",
+      "config/kernel-catalog.json",
+      "config/external-browsers.json",
       "build/icon.ico",
       "build/icon.png",
       "package.json"
@@ -32,7 +38,8 @@
     "extraResources": [
       {
         "from": "runtime/chrome-bin/148",
-        "to": "runtime/chrome-bin/148"
+        "to": "runtime/chrome-bin/148",
+        "filter": ["**/*", "!**/debug.log"]
       }
     ],
     "win": {
@@ -93,11 +100,6 @@
       "artifactName": "FingerBox-Setup-${version}-x64.exe"
     }
   },
-  "dependencies": {
-    "lucide-react": "^0.468.0",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1"
-  },
   "devDependencies": {
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
@@ -105,8 +107,12 @@
     "autoprefixer": "^10.4.20",
     "electron": "^33.2.1",
     "electron-builder": "^26.18.0",
+    "lucide-react": "^0.468.0",
     "postcss": "^8.4.49",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
     "tailwindcss": "^3.4.16",
+    "terser": "^5.51.4",
     "typescript": "^5.7.2",
     "vite": "^6.0.3"
   }
