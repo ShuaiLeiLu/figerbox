@@ -282,7 +282,7 @@ mod tests {
         std::fs::remove_file(&lock)?;
 
         // Stale lock pointing to an exited child PID on this host is accepted & cleaned.
-        let mut child = std::process::Command::new("/bin/true").spawn()?;
+        let mut child = std::process::Command::new("true").spawn()?;
         let dead_pid = child.id();
         let _ = child.wait()?;
         symlink(format!("{host}-{dead_pid}"), &lock)?;

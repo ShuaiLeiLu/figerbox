@@ -1,4 +1,4 @@
-# Run on an interactive Windows desktop. Both fixtures live under a new temp
+﻿# Run on an interactive Windows desktop. Both fixtures live under a new temp
 # directory. The no-webview build exercises MyGo's unavailable-runtime result
 # without changing the machine's installed WebView2 Runtime.
 $ErrorActionPreference = 'Stop'
@@ -37,9 +37,13 @@ try {
                         [Windows.Automation.Condition]::TrueCondition)
                     if (!($controls | Where-Object { $_.Current.Name -like "*$expected*" })) { continue }
                     $button = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $buttonFilter)
-                    $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-                    $confirmed = $true
-                    break
+                    if (!$button) { continue }
+                    $pattern = $null
+                    if ($button.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern) -and $pattern) {
+                        $pattern.Invoke()
+                        $confirmed = $true
+                        break
+                    }
                 }
                 if (!$confirmed) { Start-Sleep -Milliseconds 150 }
             } until ($confirmed -or $app.HasExited -or (Get-Date) -gt $deadline)
