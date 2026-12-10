@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/url"
 	"os"
@@ -19,6 +20,8 @@ import (
 
 type Shell struct {
 	host            hostClient
+	updaterMu       sync.Mutex
+	updater         *appUpdater
 	authMu          sync.RWMutex
 	authGeneration  uint64
 	chosenCacheDir  string
@@ -291,7 +294,109 @@ func (s *Shell) Invoke(method string, params map[string]any) (map[string]any, er
 	}
 }
 
+func (s *Shell) ensureUpdater() *appUpdater {
+	s.updaterMu.Lock()
+	defer s.updaterMu.Unlock()
+	if s.updater != nil {
+		return s.updater
+	}
+	resources, _ := mygo.App.Path(mygo.PathResources)
+	userData, _ := mygo.App.Path(mygo.PathUserData)
+	exePath, _ := os.Executable()
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+		exePath = resolved
+	}
+	s.updater = newAppUpdater(mygo.App.Version(), resources, userData, exePath)
+	return s.updater
+}
+
+func (s *Shell) runningBrowsersCount() int {
+	token, _ := s.host.token.Load().(string)
+	if token == "" || !s.host.hasNativeLaunch.Load() {
+		return 0
+	}
+	res, err := s.host.invoke("nativeListOpened", nil)
+	if err != nil {
+		return 0
+	}
+	if list, ok := res["windows"].([]any); ok {
+		return len(list)
+	}
+	return 0
+}
+
+func (s *Shell) GetAppUpdateStatus() AppUpdateStatus {
+	return s.ensureUpdater().getStatus(s.runningBrowsersCount())
+}
+
+func (s *Shell) CheckAppUpdate() (AppUpdateStatus, error) {
+	return s.ensureUpdater().check(s.runningBrowsersCount())
+}
+
+func (s *Shell) DownloadAppUpdate() (AppUpdateStatus, error) {
+	return s.ensureUpdater().download(s.runningBrowsersCount())
+}
+
+func (s *Shell) ApplyAppUpdate(force bool) (AppUpdateStatus, error) {
+	return s.ensureUpdater().apply(s.runningBrowsersCount(), force)
+}
+
+func (s *Shell) DeferAppUpdate() AppUpdateStatus {
+	return s.ensureUpdater().deferInstall(s.runningBrowsersCount())
+}
+
+func runUpdaterCLIIfRequested() bool {
+	if len(os.Args) < 2 {
+		return false
+	}
+	switch os.Args[1] {
+	case "--version":
+		fmt.Println(mygo.App.Version())
+		return true
+	case "--check-update-json", "--apply-update-json":
+		exePath, _ := os.Executable()
+		if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+			exePath = resolved
+		}
+		resources := filepath.Dir(exePath)
+		if runtime.GOOS == "darwin" {
+			candidate := filepath.Clean(filepath.Join(filepath.Dir(exePath), "..", "Resources"))
+			if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+				resources = candidate
+			}
+		}
+		userData := os.Getenv("FINGERBOX_UPDATE_DATA_DIR")
+		if userData == "" {
+			if dir, err := os.UserConfigDir(); err == nil {
+				userData = filepath.Join(dir, "FingerBox Lite")
+			}
+		}
+		u := newAppUpdater(mygo.App.Version(), resources, userData, exePath)
+		status, err := u.check(0)
+		if err == nil && os.Args[1] == "--apply-update-json" && (status.State == "available" || status.State == "ready") {
+			status, err = u.download(0)
+			if err == nil {
+				status, err = u.apply(0, true)
+			}
+		}
+		out := map[string]any{"status": status}
+		if err != nil {
+			out["error"] = err.Error()
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(out)
+		if err != nil {
+			os.Exit(1)
+		}
+		return true
+	default:
+		return false
+	}
+}
+
 func main() {
+	if runUpdaterCLIIfRequested() {
+		return
+	}
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}

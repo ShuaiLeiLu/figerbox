@@ -1,4 +1,4 @@
-import { desktopHost, type BatchOpeningResult } from './desktopHost';
+import { desktopHost, getMyGoAppUpdateStatus, isMyGoDesktop, type BatchOpeningResult } from './desktopHost';
 import { forgetAccount, rememberAccount, savedAccounts } from './savedAccounts';
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2 } from 'lucide-react';
@@ -11,12 +11,13 @@ import {
   setAuthToken,
   setOnUnauthorized,
 } from './api';
-import type { AppMeta, Group, KernelStatus, NavTab, ProxyItem, UserAccount } from './types';
+import type { AppMeta, AppUpdateStatus, Group, KernelStatus, NavTab, ProxyItem, UserAccount } from './types';
 import { DialogHost } from './components/ui';
 import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
 import { KernelModal } from './components/KernelModal';
 import { FeedbackModal } from './components/FeedbackModal';
+import { UpdateModal } from './components/UpdateModal';
 import { LoginPage } from './pages/LoginPage';
 
 const DashboardPage = lazy(() => import('./pages/DashboardPage').then(m => ({ default: m.DashboardPage })));
@@ -70,6 +71,8 @@ export const App: React.FC = () => {
   const [teamUsers, setTeamUsers] = useState<UserAccount[]>([]);
   const [kernel, setKernel] = useState<KernelStatus | null>(null);
   const [appMeta, setAppMeta] = useState<AppMeta | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [kernelModalOpen, setKernelModalOpen] = useState(false);
   const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
   const [feedbackRefreshSignal, setFeedbackRefreshSignal] = useState(0);
@@ -113,6 +116,9 @@ export const App: React.FC = () => {
     initBackendUrl().then(async () => {
       if (!active) return;
       desktopHost?.getAppMeta?.().then(meta => { if (active) setAppMeta(meta); }).catch(() => {});
+      if (isMyGoDesktop) {
+        getMyGoAppUpdateStatus().then(st => { if (active) setUpdateStatus(st); }).catch(() => {});
+      }
       if (getAuthToken()) {
         const me = await api.me();
         if (!active) return;
@@ -276,8 +282,10 @@ export const App: React.FC = () => {
         user={user}
         kernel={kernel}
         appVersion={appMeta?.version}
+        updateStatus={updateStatus}
         onRefreshAll={handleRefreshAll}
         onOpenKernelModal={() => setKernelModalOpen(true)}
+        onOpenUpdateModal={() => setUpdateModalOpen(true)}
         onOpenFeedback={() => setFeedbackModalOpen(true)}
         onSwitchAccount={() => leaveAccount(false)}
         onLogout={() => leaveAccount(true)}
@@ -369,7 +377,13 @@ export const App: React.FC = () => {
                 <LogsPage currentUser={user} teamUsers={teamUsers} onNotify={notify} />
               )}
               {activeTab === 'settings' && (
-                <SettingsPage currentUser={user} onNotify={notify} />
+                <SettingsPage
+                  currentUser={user}
+                  appVersion={appMeta?.version}
+                  updateStatus={updateStatus}
+                  onOpenUpdateModal={() => setUpdateModalOpen(true)}
+                  onNotify={notify}
+                />
               )}
             </Suspense>
           </PageBoundary>
@@ -377,6 +391,14 @@ export const App: React.FC = () => {
       </div>
 
       <DialogHost />
+
+      <UpdateModal
+        open={updateModalOpen}
+        appVersion={appMeta?.version}
+        onClose={() => setUpdateModalOpen(false)}
+        onStatusChange={setUpdateStatus}
+        onNotify={notify}
+      />
 
       <KernelModal
         open={kernelModalOpen}

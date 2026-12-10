@@ -1,4 +1,4 @@
-import type { DesktopBridge } from './types';
+import type { AppUpdateStatus, DesktopBridge } from './types';
 type MyGo = { call: (method: string, ...args: unknown[]) => Promise<unknown> };
 
 function mygo() {
@@ -257,6 +257,26 @@ export function stopMyGoRpa(id: string) {
 
 export async function deleteMyGoProfiles(ids: string[], method: 'deleteProfiles' | 'deleteRecycledProfiles' | 'emptyRecycleBin' = 'deleteProfiles') {
   return call<{ ids: string[]; cacheWarning?: string }>('Invoke', method, { ids });
+}
+
+export function getMyGoAppUpdateStatus() {
+  return call<AppUpdateStatus>('GetAppUpdateStatus');
+}
+
+export function checkMyGoAppUpdate() {
+  return call<AppUpdateStatus>('CheckAppUpdate');
+}
+
+export function downloadMyGoAppUpdate() {
+  return call<AppUpdateStatus>('DownloadAppUpdate');
+}
+
+export function applyMyGoAppUpdate(force = false) {
+  return call<AppUpdateStatus>('ApplyAppUpdate', force);
+}
+
+export function deferMyGoAppUpdate() {
+  return call<AppUpdateStatus>('DeferAppUpdate');
 }
 
 // Operations that also change remote records must check their local half

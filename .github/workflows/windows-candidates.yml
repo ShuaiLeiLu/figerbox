@@ -67,6 +67,35 @@ jobs:
           if ($actualHash -ne $expectedHash) { throw "Legacy installer SHA-256 mismatch: $actualHash vs $expectedHash" }
           $mygoInstaller = (Get-ChildItem 'release/mygo/windows-amd64' -Filter '*setup*.exe' -File | Select-Object -First 1).FullName
           ./scripts/verify-mygo-windows-installed-upgrade.ps1 -LegacyElectronInstaller (Join-Path $legacyDir $legacyName) -MyGoInstaller $mygoInstaller
+      - name: Verify real installed Windows NSIS v1.0.0 -> v1.0.1 in-app signed update
+        run: |
+          $out101 = Join-Path $env:RUNNER_TEMP 'mygo-101'
+          $installDir = Join-Path $env:RUNNER_TEMP 'fingerbox-update-install'
+          try {
+            $env:FINGERBOX_VERSION_OVERRIDE = '1.0.1'
+            $env:FINGERBOX_PACKAGE_OUT = $out101
+            npm run dist:win:mygo
+            if ($LASTEXITCODE) { throw 'Failed to build Windows MyGo 1.0.1 update candidate' }
+            Remove-Item Env:FINGERBOX_VERSION_OVERRIDE -ErrorAction SilentlyContinue
+            Remove-Item Env:FINGERBOX_PACKAGE_OUT -ErrorAction SilentlyContinue
+            $oldSetup = (Get-ChildItem 'release/mygo/windows-amd64' -Filter '*setup*.exe' -File | Select-Object -First 1).FullName
+            $newSetup = (Get-ChildItem (Join-Path $out101 'windows-amd64') -Filter '*setup*.exe' -File | Select-Object -First 1).FullName
+            $p = Start-Process -FilePath $oldSetup -ArgumentList "/S /D=$installDir" -WindowStyle Hidden -Wait -PassThru
+            if ($p.ExitCode) { throw "Old MyGo 1.0.0 silent install failed with $($p.ExitCode)" }
+            $oldExe = Join-Path $installDir 'FingerBox Lite.exe'
+            if (!(Test-Path -LiteralPath $oldExe -PathType Leaf)) { throw "Installed $oldExe missing" }
+            node scripts/verify-app-update.mjs --old-exe $oldExe --new-package $newSetup --kind nsis --old-version 1.0.0 --new-version 1.0.1
+            if ($LASTEXITCODE) { throw 'Windows in-app update verification failed' }
+          } finally {
+            Remove-Item Env:FINGERBOX_VERSION_OVERRIDE -ErrorAction SilentlyContinue
+            Remove-Item Env:FINGERBOX_PACKAGE_OUT -ErrorAction SilentlyContinue
+            $uninstaller = Get-ChildItem -LiteralPath $installDir -Filter 'Uninstall*.exe' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($uninstaller) {
+              Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S' -WindowStyle Hidden -Wait | Out-Null
+            }
+            Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $out101 -Recurse -Force -ErrorAction SilentlyContinue
+          }
       - run: npm run dist:win:mygo:offline
       - run: node scripts/verify-mygo-windows.mjs --offline --verify-built-host
       - uses: actions/upload-artifact@v7

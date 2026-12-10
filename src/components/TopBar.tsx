@@ -1,8 +1,9 @@
-import { desktopHost } from '../desktopHost';
+import { desktopHost, isMyGoDesktop } from '../desktopHost';
 import React, { useState } from 'react';
 import {
   ChevronDown,
   Copy,
+  Download,
   KeyRound,
   LogOut,
   MessageSquarePlus,
@@ -16,14 +17,16 @@ import {
 import { BrandLogo } from './BrandLogo';
 import { api } from '../api';
 import { Field, Menu, Modal, Switch } from './ui';
-import type { KernelStatus, UserAccount, UserSecurityInfo } from '../types';
+import type { AppUpdateStatus, KernelStatus, UserAccount, UserSecurityInfo } from '../types';
 
 interface TopBarProps {
   user: UserAccount;
   kernel: KernelStatus | null;
   appVersion?: string;
+  updateStatus?: AppUpdateStatus | null;
   onRefreshAll: () => void;
   onOpenKernelModal: () => void;
+  onOpenUpdateModal: () => void;
   onOpenFeedback: () => void;
   onSwitchAccount: () => void;
   onLogout: () => void;
@@ -41,8 +44,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   user,
   kernel,
   appVersion,
+  updateStatus,
   onRefreshAll,
   onOpenKernelModal,
+  onOpenUpdateModal,
   onOpenFeedback,
   onSwitchAccount,
   onLogout,
@@ -165,9 +170,23 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div className="flex items-center gap-2.5">
           <BrandLogo className="w-[22px] h-[22px]" />
           <span className="text-caption font-semibold text-ink tracking-[-0.01em]">智纹浏览器</span>
-          <span className="px-1.5 py-0.5 rounded-xs bg-black/[0.05] text-micro text-ink-60 tnum">
-            {appVersion || '1.0.0'}
-          </span>
+          {isMyGoDesktop ? (
+            <button
+              type="button"
+              onClick={onOpenUpdateModal}
+              title="查看客户端版本与检查更新"
+              className="app-no-drag inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-xs bg-black/[0.05] hover:bg-black/[0.1] text-micro text-ink-80 tnum"
+            >
+              <span>v{appVersion || '1.0.0'}</span>
+              {updateStatus && ['available', 'ready', 'deferred'].includes(updateStatus.state) && (
+                <span className="w-1.5 h-1.5 rounded-full bg-primary" title={`发现新版本 v${updateStatus.availableVersion}`} />
+              )}
+            </button>
+          ) : (
+            <span className="px-1.5 py-0.5 rounded-xs bg-black/[0.05] text-micro text-ink-60 tnum">
+              {appVersion || '1.0.0'}
+            </span>
+          )}
         </div>
 
         {/* Right actions: Kernel status, Refresh, User Account dropdown, Window controls */}
@@ -244,6 +263,19 @@ export const TopBar: React.FC<TopBarProps> = ({
                 ),
                 onSelect: () => setPwdModalOpen(true),
               },
+              ...(isMyGoDesktop
+                ? [
+                    {
+                      label: (
+                        <>
+                          <Download className="w-4 h-4 text-ink-60" />
+                          <span>检查客户端更新</span>
+                        </>
+                      ),
+                      onSelect: onOpenUpdateModal,
+                    },
+                  ]
+                : []),
               {
                 label: <><Users className="w-4 h-4 text-ink-60" /><span>切换账号</span></>,
                 onSelect: onSwitchAccount,

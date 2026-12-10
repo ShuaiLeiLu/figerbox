@@ -66,7 +66,10 @@ async function stageWebView2Installer(stage, source, expectedSha256) {
   };
 }
 
-const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
+const version = process.env.FINGERBOX_VERSION_OVERRIDE?.trim() || JSON.parse(readFileSync('package.json', 'utf8')).version;
+if (!/^\d+\.\d+\.\d+$/.test(version)) {
+  throw new Error(`无效的应用版本号：${version}`);
+}
 const config = JSON.parse(readFileSync('mygo.json', 'utf8'));
 execFileSync(process.execPath, ['node_modules/typescript/bin/tsc', '--noEmit'], { stdio: 'inherit' });
 const cargoManifest = ['--manifest-path', 'desktop-host/Cargo.toml'];
@@ -130,7 +133,11 @@ try {
   }
   execFileSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--mode', 'release',
     '--outDir', path.join(stage, config.frontendDist)], { stdio: 'inherit' });
-  copyFileSync(path.join(stage,config.frontendDist,'production.json'),path.join(resources,'production.json'));
+  const prodConfig = JSON.parse(readFileSync(path.join(stage, config.frontendDist, 'production.json'), 'utf8'));
+  if (process.env.FINGERBOX_UPDATE_MANIFEST_URL) prodConfig.updateManifestUrl = process.env.FINGERBOX_UPDATE_MANIFEST_URL.trim();
+  if (process.env.FINGERBOX_UPDATE_PUBLIC_KEY) prodConfig.updatePublicKey = process.env.FINGERBOX_UPDATE_PUBLIC_KEY.trim();
+  if (process.env.FINGERBOX_UPDATE_CHANNEL) prodConfig.updateChannel = process.env.FINGERBOX_UPDATE_CHANNEL.trim();
+  writeFileSync(path.join(resources, 'production.json'), JSON.stringify(prodConfig, null, 2) + '\n');
   const output = path.resolve(process.env.FINGERBOX_PACKAGE_OUT || (offline ? 'release/mygo-offline' : config.out));
   mkdirSync(output, { recursive: true });
   packageStage = mkdtempSync(path.join(output, '.mygo-build-'));

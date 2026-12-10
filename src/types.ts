@@ -703,6 +703,34 @@ export interface DesktopBridge {
   openExternal?: (url: string) => Promise<boolean>;
 }
 
+export interface AppUpdateStatus {
+  state:
+    | 'idle'
+    | 'checking'
+    | 'up_to_date'
+    | 'available'
+    | 'downloading'
+    | 'ready'
+    | 'installing'
+    | 'deferred'
+    | 'error'
+    | 'unconfigured';
+  currentVersion: string;
+  availableVersion?: string;
+  channel: string;
+  platform: string;
+  arch: string;
+  releaseNotes?: string;
+  publishedAt?: string;
+  downloadBytes?: number;
+  totalBytes?: number;
+  downloadPercent: number;
+  runningBrowsers: number;
+  message?: string;
+  stagedFile?: string;
+  configured: boolean;
+}
+
 declare global {
   interface Window {
     bitElectron?: DesktopBridge;

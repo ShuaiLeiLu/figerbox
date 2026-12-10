@@ -96,6 +96,39 @@ jobs:
           deb=(release/mygo/linux-amd64/*.deb)
           docker run --rm --network none -v "$RUNNER_TEMP/fingerbox-legacy:/legacy:ro" -v "$PWD:/src:ro" \
             fingerbox-deb-rollback bash /src/scripts/verify-mygo-deb-rollback.sh "/legacy/$legacy" "/src/${deb[0]}"
+      - name: Verify real installed v1.0.0 -> v1.0.1 in-app signed update
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="$(go env GOOS)-$(go env GOARCH)"
+          out101="$RUNNER_TEMP/mygo-101"
+          work=$(mktemp -d)
+          cleanup() {
+            if command -v hdiutil >/dev/null 2>&1; then
+              hdiutil detach "$work/mnt" >/dev/null 2>&1 || true
+            fi
+            rm -rf "$work" "$out101"
+          }
+          trap cleanup EXIT
+          FINGERBOX_VERSION_OVERRIDE=1.0.1 FINGERBOX_PACKAGE_OUT="$out101" npm run dist:mygo
+          if [[ "$(go env GOOS)" == "linux" ]]; then
+            old_tar=$(node -e 'const fs=require("fs"),p=require("path");const m=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(p.join(p.dirname(process.argv[1]),m.file));' "release/mygo/$target/installer.json")
+            new_tar=$(node -e 'const fs=require("fs"),p=require("path");const m=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(p.join(p.dirname(process.argv[1]),m.file));' "$out101/$target/installer.json")
+            mkdir -p "$work/app"
+            tar -xzf "$old_tar" -C "$work/app"
+            node scripts/verify-app-update.mjs --old-exe "$work/app/fingerbox-lite" --new-package "$new_tar" --kind tar.gz --old-version 1.0.0 --new-version 1.0.1
+          else
+            old_dmg=$(node -e 'const fs=require("fs"),p=require("path");const m=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(p.join(p.dirname(process.argv[1]),m.file));' "release/mygo/$target/installer.json")
+            new_dmg=$(node -e 'const fs=require("fs"),p=require("path");const m=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(p.join(p.dirname(process.argv[1]),m.file));' "$out101/$target/installer.json")
+            mkdir -p "$work/mnt" "$work/Applications"
+            hdiutil attach -readonly -nobrowse -mountpoint "$work/mnt" "$old_dmg" >/dev/null
+            src=$(find "$work/mnt" -maxdepth 1 -name '*.app' -type d | head -n 1)
+            app_name=$(basename "$src")
+            ditto "$src" "$work/Applications/$app_name"
+            hdiutil detach "$work/mnt" >/dev/null
+            bin=$(find "$work/Applications/$app_name/Contents/MacOS" -type f -perm -111 | head -n 1)
+            node scripts/verify-app-update.mjs --old-exe "$bin" --new-package "$new_dmg" --kind dmg --old-version 1.0.0 --new-version 1.0.1
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: mygo-${{ matrix.runner }}

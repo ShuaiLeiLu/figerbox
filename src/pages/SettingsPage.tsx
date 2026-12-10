@@ -1,12 +1,15 @@
-import { desktopHost } from '../desktopHost';
+import { desktopHost, isMyGoDesktop } from '../desktopHost';
 import React, { useEffect, useRef, useState } from 'react';
-import { Copy, FolderOpen, Loader2, Plus, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
+import { Copy, Download, FolderOpen, Loader2, Plus, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
 import { Card, confirmDialog, Field, PageHeader, SearchBox, Segment, SettingRow, Switch } from '../components/ui';
 import { api, getAuthToken, getBackendUrl, isProductionBuild } from '../api';
-import type { AutoFillCredential, ExtendedSettings, UserAccount } from '../types';
+import type { AppUpdateStatus, AutoFillCredential, ExtendedSettings, UserAccount } from '../types';
 
 interface SettingsPageProps {
   currentUser: UserAccount;
+  appVersion?: string;
+  updateStatus?: AppUpdateStatus | null;
+  onOpenUpdateModal?: () => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -25,7 +28,13 @@ const CATEGORIES = [
   { id: 'network', label: isProductionBuild ? '网络与 API' : '网络与 Local API' },
 ];
 
-export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotify }) => {
+export const SettingsPage: React.FC<SettingsPageProps> = ({
+  currentUser,
+  appVersion,
+  updateStatus,
+  onOpenUpdateModal,
+  onNotify,
+}) => {
   const [topTab, setTopTab] = useState<'global' | 'windowPref' | 'bookmarks'>('global');
   const [cat, setCat] = useState('all');
   const [search, setSearch] = useState('');
@@ -273,7 +282,29 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
           <div className="flex-1 overflow-auto p-6 text-caption bg-parchment">
             <div className="max-w-[920px] mx-auto space-y-4">
             {/* Startup & Close */}
-            {matchSection('startup', '启动 关闭 开机 自启 托盘 窗口样式') && (
+            {matchSection('startup', '启动 关闭 开机 自启 托盘 窗口样式 版本 更新 升级') && (
+              <>
+              {isMyGoDesktop && onOpenUpdateModal && (
+                <Card title="客户端版本与更新" description="查看当前客户端版本，并通过签名更新源一键检查、下载和安装新版本。">
+                  <SettingRow
+                    label={`当前版本 v${updateStatus?.currentVersion || appVersion || '1.0.0'}`}
+                    desc={
+                      updateStatus?.availableVersion && ['available', 'ready', 'deferred'].includes(updateStatus.state)
+                        ? `发现可用新版本 v${updateStatus.availableVersion}（${updateStatus.state === 'ready' || updateStatus.state === 'deferred' ? '已校验待重启安装' : '可下载'}）`
+                        : updateStatus?.message || '仅替换客户端应用文件，保留用户设置、已有环境和兼容内核缓存'
+                    }
+                  >
+                    <button type="button" onClick={onOpenUpdateModal} className="btn btn-pearl">
+                      <Download className="w-3.5 h-3.5" />
+                      <span>
+                        {updateStatus && ['ready', 'deferred'].includes(updateStatus.state)
+                          ? '重启并更新'
+                          : '检查更新'}
+                      </span>
+                    </button>
+                  </SettingRow>
+                </Card>
+              )}
               <Card title="启动与关闭行为" description="管理软件开机启动、窗口显示与关闭最小化托盘。">
                 <SettingRow label="加入开机启动" desc="系统启动时自动运行智纹浏览器">
                   <Switch checked={cfg.openAtLogin} onChange={(v) => setCfg({ ...cfg, openAtLogin: v })} label="加入开机启动" />
@@ -300,6 +331,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser, onNotif
                   </select>
                 </SettingRow>
               </Card>
+              </>
             )}
 
             {/* UI & Interaction */}
