@@ -1,0 +1,223 @@
+name: GitHub Release (FingerBox Lite / MyGo)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (X.Y.Z, leave empty to auto-increment from package.json + run number)'
+        type: string
+        required: false
+        default: ''
+      draft:
+        description: 'Create GitHub Release as draft first (uncheck to publish live immediately)'
+        type: boolean
+        required: false
+        default: true
+      channel:
+        description: 'Update channel name'
+        type: string
+        required: false
+        default: 'stable'
+
+permissions: {}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      manifest_url: ${{ steps.ver.outputs.manifest_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: ver
+        run: |
+          node <<'NODE'
+          const { appendFileSync } = require('node:fs');
+          const explicit = (process.env.INPUT_VERSION || '').trim().replace(/^v/, '');
+          let version = explicit;
+          if (!version) {
+            const [major, minor, patch] = require('./package.json').version.split('.').map(Number);
+            version = `${major}.${minor}.${patch + Number(process.env.GITHUB_RUN_NUMBER)}`;
+          }
+          if (!/^\d+\.\d+\.\d+$/.test(version)) {
+            throw new Error(`Invalid semver version: ${version}`);
+          }
+          const repo = process.env.GITHUB_REPOSITORY;
+          appendFileSync(process.env.GITHUB_OUTPUT, [
+            `version=${version}`,
+            `tag=v${version}`,
+            `manifest_url=https://github.com/${repo}/releases/latest/download/update-manifest.json`,
+          ].join('\n') + '\n');
+          NODE
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+
+  build-windows:
+    needs: plan
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      FINGERBOX_VERSION_OVERRIDE: ${{ needs.plan.outputs.version }}
+      FINGERBOX_UPDATE_MANIFEST_URL: ${{ needs.plan.outputs.manifest_url }}
+      FINGERBOX_UPDATE_PUBLIC_KEY: ${{ vars.FINGERBOX_UPDATE_PUBLIC_KEY }}
+      FINGERBOX_UPDATE_CHANNEL: ${{ inputs.channel }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: npm ci
+        shell: pwsh
+      - run: npm run dist:win:mygo
+        shell: pwsh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mygo-release-windows-amd64
+          path: |
+            release/mygo/windows-amd64/*setup*.exe
+            release/mygo/windows-amd64/installer.json
+          if-no-files-found: error
+          compression-level: 0
+
+  build-unix:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-amd64
+          - runner: macos-15
+            target: darwin-arm64
+          - runner: macos-15-intel
+            target: darwin-amd64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      FINGERBOX_VERSION_OVERRIDE: ${{ needs.plan.outputs.version }}
+      FINGERBOX_UPDATE_MANIFEST_URL: ${{ needs.plan.outputs.manifest_url }}
+      FINGERBOX_UPDATE_PUBLIC_KEY: ${{ vars.FINGERBOX_UPDATE_PUBLIC_KEY }}
+      FINGERBOX_UPDATE_CHANNEL: ${{ inputs.channel }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: npm ci
+      - run: npm run dist:mygo
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mygo-release-${{ matrix.target }}
+          path: |
+            release/mygo/${{ matrix.target }}/*.dmg
+            release/mygo/${{ matrix.target }}/*.deb
+            release/mygo/${{ matrix.target }}/*.tar.gz
+            release/mygo/${{ matrix.target }}/installer.json
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: [plan, build-windows, build-unix]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+      RELEASE_CHANNEL: ${{ inputs.channel }}
+      RELEASE_DRAFT: ${{ inputs.draft }}
+      UPDATE_SIGNING_KEY: ${{ secrets.FINGERBOX_UPDATE_SIGNING_KEY }}
+      UPDATE_PUBLIC_KEY: ${{ vars.FINGERBOX_UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: mygo-release-*
+          path: staged-artifacts
+      - name: Assemble assets, sign GitHub update manifest and publish Release
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          find staged-artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.deb' -o -name '*.tar.gz' \) -exec cp -v {} release-assets/ \;
+
+          if [[ -n "$UPDATE_SIGNING_KEY" && -n "$UPDATE_PUBLIC_KEY" ]]; then
+            key_file=$(mktemp)
+            trap 'rm -f -- "$key_file"' EXIT
+            chmod 600 "$key_file"
+            printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key_file"
+            node scripts/build-github-update-manifest.mjs \
+              --inputs-dir staged-artifacts \
+              --repo "$GITHUB_REPOSITORY" \
+              --tag "$RELEASE_TAG" \
+              --version "$RELEASE_VERSION" \
+              --channel "$RELEASE_CHANNEL" \
+              --out manifest.raw.json
+            node scripts/sign-update-manifest.mjs \
+              --sign \
+              --manifest manifest.raw.json \
+              --key "$key_file" \
+              --key-id "github-release-$RELEASE_TAG" \
+              --out release-assets/update-manifest.json
+            node scripts/sign-update-manifest.mjs \
+              --verify \
+              --envelope release-assets/update-manifest.json \
+              --pubkey "$UPDATE_PUBLIC_KEY"
+            echo "Signed and verified update-manifest.json for GitHub Releases"
+          else
+            echo "::warning::Skipping update-manifest.json signing (configure secret FINGERBOX_UPDATE_SIGNING_KEY and variable FINGERBOX_UPDATE_PUBLIC_KEY to enable live in-app updates)."
+          fi
+
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          node scripts/generate-release-notes.mjs \
+            --tag "$RELEASE_TAG" \
+            --version "$RELEASE_VERSION" \
+            --chromium "148.0.7778.215" \
+            --assets-dir release-assets \
+            --output release-notes.md
+
+          draft_flag=()
+          if [[ "$RELEASE_DRAFT" == "true" ]]; then
+            draft_flag+=(--draft)
+          fi
+
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$RELEASE_TAG" \
+              --title "智纹浏览器 FingerBox Lite $RELEASE_TAG（Windows / macOS / Linux）" \
+              --notes-file release-notes.md \
+              --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$RELEASE_TAG" release-assets/* \
+              "${draft_flag[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "智纹浏览器 FingerBox Lite $RELEASE_TAG（Windows / macOS / Linux）" \
+              --notes-file release-notes.md \
+              --repo "$GITHUB_REPOSITORY"
+          fi

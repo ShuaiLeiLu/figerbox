@@ -4,6 +4,14 @@ import path from 'path';
 import production from './config/production.json';
 
 const backendUrl = (process.env.BIT_BACKEND_URL || production.backendUrl).replace(/\/+$/, '');
+const prodCfg = production as Record<string, string | undefined>;
+const updateManifestUrl = (process.env.FINGERBOX_UPDATE_MANIFEST_URL || prodCfg.updateManifestUrl || '').trim();
+const updatePublicKey = (process.env.FINGERBOX_UPDATE_PUBLIC_KEY || prodCfg.updatePublicKey || '').trim();
+const updateChannel = (process.env.FINGERBOX_UPDATE_CHANNEL || prodCfg.updateChannel || '').trim();
+const emittedProduction: Record<string, string> = { backendUrl };
+if (updateManifestUrl) emittedProduction.updateManifestUrl = updateManifestUrl;
+if (updatePublicKey) emittedProduction.updatePublicKey = updatePublicKey;
+if (updateChannel) emittedProduction.updateChannel = updateChannel;
 
 export default defineConfig(() => ({
   define: {
@@ -14,7 +22,7 @@ export default defineConfig(() => ({
     {
       name: 'fingerbox-desktop-config',
       generateBundle() {
-        this.emitFile({ type: 'asset', fileName: 'production.json', source: JSON.stringify({ backendUrl }) });
+        this.emitFile({ type: 'asset', fileName: 'production.json', source: JSON.stringify(emittedProduction) });
       },
     },
   ],

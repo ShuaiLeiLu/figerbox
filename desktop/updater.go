@@ -126,7 +126,7 @@ func newAppUpdater(currentVersion, resourcesDir, userDataDir, exePath string) *a
 			Configured:     configured,
 		},
 		config:      cfg,
-		httpClient:  &http.Client{Timeout: 30 * time.Second},
+		httpClient:  newUpdateHTTPClient(30 * time.Second),
 		currentVer:  currentVersion,
 		platform:    runtime.GOOS,
 		arch:        runtime.GOARCH,
@@ -291,6 +291,25 @@ func validateUpdateURL(raw string) (*url.URL, error) {
 		return u, nil
 	}
 	return nil, errors.New("正式更新源必须使用 HTTPS 地址")
+}
+
+func newUpdateHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("更新地址重定向次数过多")
+			}
+			if _, err := validateUpdateURL(req.URL.String()); err != nil {
+				return err
+			}
+			// Never allow an HTTPS request (e.g. GitHub Releases) to downgrade to plain HTTP.
+			if len(via) > 0 && via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+				return errors.New("更新地址重定向不允许降级为非 HTTPS")
+			}
+			return nil
+		},
+	}
 }
 
 func (u *appUpdater) selectArtifact(manifest *updateManifest) (*updateArtifact, error) {
@@ -503,7 +522,7 @@ func (u *appUpdater) download(runningBrowsers int) (AppUpdateStatus, error) {
 	partPath := targetPath + ".part"
 	_ = os.Remove(partPath)
 
-	dlClient := &http.Client{Timeout: 10 * time.Minute}
+	dlClient := newUpdateHTTPClient(10 * time.Minute)
 	resp, err := dlClient.Get(art.URL)
 	if err != nil {
 		return u.failDownload(fmt.Errorf("下载更新包失败，请检查网络后重试：%v", err), runningBrowsers)

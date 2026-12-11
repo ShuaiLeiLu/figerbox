@@ -1,3 +1,5 @@
 {
-  "backendUrl": "https://47.102.96.126/fingerbox"
+  "backendUrl": "https://47.102.96.126/fingerbox",
+  "updateManifestUrl": "https://github.com/ShuaiLeiLu/figerbox/releases/latest/download/update-manifest.json",
+  "updateChannel": "stable"
 }

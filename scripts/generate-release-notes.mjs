@@ -44,6 +44,20 @@ function formatSize(bytes) {
 
 function describeAsset(filename) {
   const f = filename.toLowerCase();
+  if (f === 'update-manifest.json') return { platform: '客户端内更新', desc: 'Ed25519 签名更新清单（供客户端内一键更新自动拉取校验）' };
+  if (f.startsWith('fingerbox-lite-') && f.endsWith('.exe')) {
+    return { platform: 'Windows (x64 轻量版)', desc: f.includes('offline') ? 'MyGo 离线安装包（内置 Chromium 148 内核）' : 'MyGo 在线安装包（首次打开按需拉取 Chromium 内核）' };
+  }
+  if (f.startsWith('fingerbox-lite-') && f.endsWith('.dmg')) {
+    const archLabel = f.includes('arm64') ? 'macOS (Apple Silicon 轻量版)' : 'macOS (Intel x64 轻量版)';
+    return { platform: archLabel, desc: f.includes('offline') ? 'MyGo 离线 DMG 安装镜像' : 'MyGo 在线 DMG 安装镜像' };
+  }
+  if (f.startsWith('fingerbox-lite-') && f.endsWith('.tar.gz')) {
+    return { platform: 'Linux (x64 轻量版)', desc: 'MyGo 便携归档（支持客户端内无感一键更新）' };
+  }
+  if (f.startsWith('fingerbox-lite-') && f.endsWith('.deb')) {
+    return { platform: 'Linux (Debian / Ubuntu x64 轻量版)', desc: f.includes('offline') ? 'MyGo 离线 DEB 系统安装包' : 'MyGo 在线 DEB 系统安装包' };
+  }
   if (f.endsWith('.exe')) return { platform: 'Windows (x64)', desc: 'NSIS 安装程序（内置 Chromium 148 指纹内核）' };
   if (f.includes('mac') && f.includes('arm64') && f.endsWith('.dmg')) {
     return { platform: 'macOS (Apple Silicon / M1-M4)', desc: 'DMG 安装镜像（内置 Chromium 148 指纹内核）' };

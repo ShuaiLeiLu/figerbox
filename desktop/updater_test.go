@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func signTestManifest(t *testing.T, priv ed25519.PrivateKey, m updateManifest) []byte {
@@ -247,5 +248,37 @@ func TestAppUpdaterFullMatrix(t *testing.T) {
 	}
 	if _, err := os.Stat(errFile); !os.IsNotExist(err) {
 		t.Fatal("expected last-install-error.txt to be consumed after surfacing")
+	}
+}
+
+func TestAppUpdaterRedirectPolicy(t *testing.T) {
+	client := newUpdateHTTPClient(5 * time.Second)
+	mustReq := func(raw string) *http.Request {
+		req, err := http.NewRequest(http.MethodGet, raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return req
+	}
+	// GitHub Releases HTTPS -> objects.githubusercontent.com HTTPS redirect is allowed.
+	if err := client.CheckRedirect(
+		mustReq("https://objects.githubusercontent.com/github-production-release-asset/12345"),
+		[]*http.Request{mustReq("https://github.com/ShuaiLeiLu/figerbox/releases/latest/download/update-manifest.json")},
+	); err != nil {
+		t.Fatalf("expected HTTPS->HTTPS redirect to be allowed, got: %v", err)
+	}
+	// HTTPS -> HTTP downgrade must be rejected.
+	if err := client.CheckRedirect(
+		mustReq("http://127.0.0.1:8080/update-manifest.json"),
+		[]*http.Request{mustReq("https://github.com/ShuaiLeiLu/figerbox/releases/latest/download/update-manifest.json")},
+	); err == nil {
+		t.Fatal("expected HTTPS->HTTP redirect downgrade to be rejected")
+	}
+	// Non-loopback plain HTTP must be rejected.
+	if err := client.CheckRedirect(
+		mustReq("http://example.invalid/update-manifest.json"),
+		[]*http.Request{mustReq("http://127.0.0.1:8080/start")},
+	); err == nil {
+		t.Fatal("expected non-loopback HTTP redirect to be rejected")
 	}
 }
