@@ -642,9 +642,7 @@ impl Database {
             concat_ws('、',
                 CASE WHEN p.proxy_method = 3 AND px.id IS NULL THEN '绑定代理不存在或无权使用'
                     WHEN endpoint.kind IN ('http','https','socks5','ssh') AND p.proxy_method IN (2,3) THEN NULL
-                    WHEN p.proxy_method = 3 OR endpoint.kind NOT IN ('noproxy','') THEN '代理配置' END,
-                CASE WHEN COALESCE(p.extra_json::jsonb->>'cookie','') NOT IN ('','[]')
-                    OR COALESCE(p.extra_json::jsonb->>'password','') <> '' THEN '预置登录资料' END),
+                    WHEN p.proxy_method = 3 OR endpoint.kind NOT IN ('noproxy','') THEN '代理配置' END),
                 p.fingerprint_json::jsonb->>'openWidth', p.fingerprint_json::jsonb->>'openHeight',
                 COALESCE(p.fingerprint_json::jsonb->>'muteAudio','false') = 'true',
                 COALESCE(p.fingerprint_json::jsonb->>'disableGpu','false') = 'true',
