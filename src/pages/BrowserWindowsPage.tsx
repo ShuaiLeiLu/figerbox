@@ -363,13 +363,6 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
 
   const handleDuplicate = async (item: BrowserProfile) => {
     try {
-      if (isMyGoDesktop) {
-        const result = await api.cloneBrowser(item.id, 1, false);
-        onStatsChange();
-        await loadList();
-        onNotify(`成功复制 ${result.count} 个窗口`, 'success');
-        return;
-      }
       const fp = await api.randomFingerprint(item.browserFingerPrint.osName);
       const saved = await api.saveBrowser({
         ...item,
@@ -547,12 +540,8 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
   const canRecycle = hasPerm('browser:delete:recycle') || hasPerm('browser:delete:forever');
 
   const rowMenu = (item: BrowserProfile): MenuEntry[] => [
-    isMyGoDesktop && item.status === 0 && hasPerm('browser:open') && {
-      label: '以普通模式打开',
-      onSelect: () => handleOpenOrdinary(item),
-    },
     { label: '编辑窗口', onSelect: () => openEditor(item) },
-    !isMyGoDesktop && { label: '随机新指纹', onSelect: () => handleRandomFingerprint(item) },
+    { label: '随机新指纹', onSelect: () => handleRandomFingerprint(item) },
     { label: '复制窗口', onSelect: () => handleDuplicate(item) },
     { label: '清理缓存', onSelect: () => handleBatchClearCache([item.id]) },
     { label: '清除 Cookie', onSelect: () => handleBatchClearCookies([item.id]) },
@@ -679,8 +668,8 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
               hasPerm('recycle:list') && onOpenRecycle && { label: '窗口回收站', onSelect: onOpenRecycle },
               'divider',
               { label: '导出窗口', onSelect: () => setIoMode('export') },
-              !isMyGoDesktop && { label: '导出 Cookie', onSelect: () => setIoMode('exportCookies') },
-              !isMyGoDesktop && { label: '更新 Cookie', onSelect: () => setIoMode('importCookies') },
+              { label: '导出 Cookie', onSelect: () => setIoMode('exportCookies') },
+              { label: '更新 Cookie', onSelect: () => setIoMode('importCookies') },
             ]}
           >
             <span>更多</span>
@@ -714,7 +703,7 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
         onStopOpening={(item) => api.stopOpeningBrowser(item.id).catch(notifyError)}
         onBringToFront={(item) => api.bringToFront(item.id).catch(notifyError)}
         onToggleFavorite={(item) => handleSetFavorite([item.id], !item.isFavorite)}
-        onCopyTotp={isMyGoDesktop ? undefined : handleCopyTotp}
+        onCopyTotp={handleCopyTotp}
         rowMenu={rowMenu}
       />
 

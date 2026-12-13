@@ -1,7 +1,10 @@
 #[cfg(windows)]
 use fingerbox_host::cache_paths;
 mod browser_inventory;
+mod cdp_client;
 mod external_list;
+mod fingerprint_launch;
+mod local_cookies;
 mod cache_inventory;
 mod cookie_cleanup;
 #[cfg(unix)]
@@ -338,7 +341,13 @@ impl Host {
         // Both the shell and Local API share the guard against native opens.
         let _windows = self.windows.lock().unwrap();
         if request.method == "clearCookies" {
-            return cookie_cleanup::run(self, request);
+            let res = cookie_cleanup::run(self, request)?;
+            if let Some(ids) = res.get("ids").and_then(Value::as_array) {
+                for id in ids.iter().filter_map(Value::as_str) {
+                    let _ = local_cookies::save_local_cookie(&self.data_dir, id, "");
+                }
+            }
+            return Ok(res);
         }
         #[cfg(windows)]
         return inactive_cache::clear_selected(self, request);
@@ -393,6 +402,7 @@ impl Host {
             | "nativeCloseAllWindows"
             | "nativeBringToFront"
             | "nativeListOpened"
+            | "exportLiveCookies"
             | "nativeActivateOpened"
             | "nativeOpenUrls"
             | "nativeManualTabs"
@@ -418,6 +428,27 @@ impl Host {
                 result
             }
             "clearCache" | "clearCookies" => self.clear_local_profiles(request),
+            "getLocalProfileCookie" => {
+                let id = request.params["id"].as_str().unwrap_or("");
+                let cookie = local_cookies::get_local_cookie(&self.data_dir, id);
+                Ok(json!({ "cookie": cookie }))
+            }
+            "saveLocalProfileCookie" => {
+                let id = request.params["id"].as_str().unwrap_or("");
+                let cookie = request.params["cookie"].as_str().unwrap_or("");
+                let ok = local_cookies::save_local_cookie(&self.data_dir, id, cookie)?;
+                Ok(json!({ "ok": ok }))
+            }
+            "backupLocalProfileCookie" => {
+                let id = request.params["id"].as_str().unwrap_or("");
+                let cookie = request.params["cookie"].as_str().unwrap_or("");
+                local_cookies::backup_local_cookie(&self.data_dir, id, cookie)
+            }
+            "restoreLocalProfileCookie" => {
+                let id = request.params["id"].as_str().unwrap_or("");
+                let profile_dir = self.data_dir.join("BrowserCache").join(id);
+                local_cookies::restore_local_cookie(&self.data_dir, Some(&profile_dir), id)
+            }
             "deleteProfiles" | "deleteRecycledProfiles" | "emptyRecycleBin" => {
                 delete_profiles::run(self, request)
             }

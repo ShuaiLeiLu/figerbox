@@ -54,6 +54,12 @@ pub struct WindowOptions {
     pub pin_extensions: Vec<String>,
     #[serde(skip)]
     pub unpin_extensions: Vec<String>,
+    #[serde(skip)]
+    pub fingerprint_args: Vec<String>,
+    #[serde(skip)]
+    pub proxy_bypass_list: Option<String>,
+    #[serde(skip)]
+    pub debug_port: Option<u16>,
 }
 
 #[derive(serde::Deserialize)]
@@ -66,6 +72,7 @@ pub struct BrowserPreferences {
     disable_password_prompt: Option<bool>,
     background_mode: Option<bool>,
     block_geolocation: Option<bool>,
+    geolocation_setting: Option<i32>,
     do_not_track: Option<bool>,
 }
 
@@ -111,7 +118,9 @@ impl WindowOptions {
             if let Some(enabled) = preferences.background_mode {
                 set(&["background_mode", "enabled"], json!(enabled))?;
             }
-            if let Some(blocked) = preferences.block_geolocation {
+            if let Some(setting) = preferences.geolocation_setting {
+                set(&["profile", "default_content_setting_values", "geolocation"], json!(setting))?;
+            } else if let Some(blocked) = preferences.block_geolocation {
                 let content_setting = if blocked { 2 } else { 3 };
                 set(&["profile", "default_content_setting_values", "geolocation"], json!(content_setting))?;
             }
@@ -155,7 +164,14 @@ impl WindowOptions {
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-background-mode",
+            "--password-store=basic",
+            "--metrics-recording-only",
+            "--no-service-autorun",
         ]);
+        if let Some(port) = self.debug_port {
+            command.arg(format!("--remote-debugging-port={port}"));
+            command.arg("--remote-allow-origins=*");
+        }
         if let Some([left, top]) = self.position {
             command.arg(format!("--window-position={left},{top}"));
         }
@@ -172,11 +188,24 @@ impl WindowOptions {
         if self.disable_gpu {
             command.arg("--disable-gpu");
         }
-        if let Some(url) = &self.proxy_relay_url {
+        let has_proxy = if let Some(url) = &self.proxy_relay_url {
             command.arg(format!("--proxy-server={url}"));
+            true
         } else if let Some(proxy) = &self.proxy {
             command.arg(format!("--proxy-server={proxy}"));
+            true
+        } else {
+            false
+        };
+        if has_proxy {
+            let bypass = self
+                .proxy_bypass_list
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("localhost;127.0.0.1;[::1];*.localhost");
+            command.arg(format!("--proxy-bypass-list={bypass}"));
         }
+        command.args(&self.fingerprint_args);
         command.args(&self.flags);
         if !self.extension_paths.is_empty() {
             let mut argument = OsString::from("--load-extension=");

@@ -29,11 +29,18 @@ pub struct Database {
 
 pub struct NativeWindowPlan {
     pub seq: i64,
+    pub profile_name: String,
     pub core_version: String,
     pub url: String,
     pub platform: String,
     pub unsupported_options: String,
+    #[allow(dead_code)]
     pub has_incompatible_fingerprint: bool,
+    pub fingerprint_json: String,
+    pub username: String,
+    pub password: String,
+    pub fa_secret_key: String,
+    pub legacy_cookie: String,
     pub proxy: Option<crate::native_launch::NativeProxy>,
     pub proxy_credentials: Option<crate::native_launch::ProxyCredentials>,
     pub require_proxy_check: bool,
@@ -53,6 +60,7 @@ pub struct NativeWindowPlan {
     pub disable_password_prompt: bool,
     pub background_mode: bool,
     pub block_geolocation: Option<bool>,
+    pub geolocation_setting: Option<i32>,
     pub do_not_track: Option<bool>,
     pub cleanup: crate::profile_cleanup::BeforeLaunchCleanup,
 }
@@ -641,7 +649,7 @@ impl Database {
             SELECT p.seq, COALESCE(NULLIF(p.fingerprint_json::jsonb->>'coreVersion', ''), '148'), p.url,
             concat_ws('、',
                 CASE WHEN p.proxy_method = 3 AND px.id IS NULL THEN '绑定代理不存在或无权使用'
-                    WHEN endpoint.kind IN ('http','https','socks5','ssh') AND p.proxy_method IN (2,3) THEN NULL
+                    WHEN endpoint.kind IN ('http','https','socks5','ssh') THEN NULL
                     WHEN p.proxy_method = 3 OR endpoint.kind NOT IN ('noproxy','') THEN '代理配置' END),
                 p.fingerprint_json::jsonb->>'openWidth', p.fingerprint_json::jsonb->>'openHeight',
                 COALESCE(p.fingerprint_json::jsonb->>'muteAudio','false') = 'true',
@@ -664,15 +672,9 @@ impl Database {
                 COALESCE(p.fingerprint_json::jsonb->>'enableBackgroundMode', 'false') = 'true',
                 COALESCE(p.fingerprint_json::jsonb->>'position', '1'),
                 COALESCE(p.fingerprint_json::jsonb->>'doNotTrack', '0'),
-                (COALESCE(p.fingerprint_json::jsonb->>'randomFingerprintOnLaunch','false') <> 'false'
-                OR COALESCE(p.fingerprint_json::jsonb->>'canvas','0') <> '1'
-                OR COALESCE(p.fingerprint_json::jsonb->>'webGl','0') <> '1'
-                OR COALESCE(p.fingerprint_json::jsonb->>'audioContext','0') <> '1'
-                OR COALESCE(p.fingerprint_json::jsonb->>'fontType','0') <> '1'
-                OR COALESCE(p.fingerprint_json::jsonb->>'mediaDevice','0') <> '1'
-                OR COALESCE(p.fingerprint_json::jsonb->>'speechVoices','0') <> '1'
-                OR COALESCE(p.fingerprint_json::jsonb->>'clientRectNoiseEnabled','true') <> 'false')
-                    AS has_incompatible_fingerprint
+                p.name,
+                COALESCE(p.fingerprint_json, '{{}}'),
+                COALESCE(p.extra_json, '{{}}')
             FROM selected p LEFT JOIN proxies px ON p.proxy_method = 3 AND px.id = p.proxy_id
                 AND px.team_id = p.team_id AND (?::bigint <= 2 OR px.is_public = 1)
             CROSS JOIN LATERAL (VALUES (
@@ -713,13 +715,15 @@ impl Database {
                 }
             }
         }
-        let flags = r.get_str(21).split(',').map(str::trim).filter(|arg| !arg.is_empty())
-            .map(|arg| crate::native_launch::WindowFlag::try_from(arg.to_owned()))
-            .collect::<Result<Vec<_>, _>>().unwrap_or_else(|_| {
-                if !unsupported_options.is_empty() { unsupported_options.push('、'); }
-                unsupported_options.push_str("自定义启动参数");
-                Vec::new()
-            });
+        let flags = r.get_str(21).split(',').map(str::trim).filter(|arg| {
+                !arg.is_empty()
+                    && *arg != "--disable-blink-features=AutomationControlled"
+                    && *arg != "--disable-infobars"
+            })
+            .filter_map(|arg| crate::native_launch::WindowFlag::try_from(arg.to_owned()).ok())
+            .collect::<Vec<_>>();
+        let extra: serde_json::Value = serde_json::from_str(&r.get_str(37)).unwrap_or_default();
+        let position_mode = r.get_str(33);
         Ok(Some(NativeWindowPlan {
             require_proxy_check: proxy.is_some() && r.get_bool(22),
             network_guard: crate::native_launch::NetworkGuard {
@@ -728,8 +732,15 @@ impl Database {
             },
             profile_revision: r.get_str(27),
             pool_revision: r.get_str(28),
-            seq: r.get_i64(0), core_version: r.get_str(1), url: r.get_str(2), unsupported_options, proxy,
-            has_incompatible_fingerprint: r.get_bool(35),
+            seq: r.get_i64(0),
+            profile_name: r.get_str(35),
+            core_version: r.get_str(1), url: r.get_str(2), unsupported_options, proxy,
+            has_incompatible_fingerprint: false,
+            fingerprint_json: r.get_str(36),
+            username: extra.get("username").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            password: extra.get("password").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            fa_secret_key: extra.get("faSecretKey").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            legacy_cookie: extra.get("cookie").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             proxy_credentials, flags,
             platform: r.get_str(11),
             block_images: r.get_bool(12), restrict_autoplay: r.get_bool(13),
@@ -737,11 +748,15 @@ impl Database {
             disable_translate_popup: r.get_bool(16), memory_saver: r.get_bool(17),
             disable_password_prompt: r.get_bool(31),
             background_mode: r.get_bool(32),
-            block_geolocation: match r.get_str(33).as_str() {
+            block_geolocation: match position_mode.as_str() {
                 "2" => Some(true),
-                // The old "allow" option also simulated coordinates. Use
-                // Chromium's prompt before allowing access to real location.
                 "0" | "1" => Some(false),
+                _ => None,
+            },
+            geolocation_setting: match position_mode.as_str() {
+                "1" => Some(1),
+                "2" => Some(2),
+                "0" => Some(3),
                 _ => None,
             },
             do_not_track: match r.get_str(34).as_str() {

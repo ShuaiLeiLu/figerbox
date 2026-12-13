@@ -269,14 +269,6 @@ export const api = {
   }) => request<PagedResult<BrowserProfile>>('/browser/list', 'POST', params),
 
   saveBrowser: async (profile: Partial<BrowserProfile>): Promise<BrowserProfile & { localSaveWarning?: string }> => {
-    if (isMyGoDesktop) {
-      const ordinary = { ...profile };
-      delete ordinary.username;
-      delete ordinary.password;
-      delete ordinary.faSecretKey;
-      delete ordinary.cookie;
-      return request<BrowserProfile>('/browser/update/ordinary', 'POST', ordinary);
-    }
     const session = getAuthToken();
     const server = getBackendUrl();
     const localCookie = profile.cookie;
@@ -477,14 +469,12 @@ export const api = {
     tags?: string;
     proxyMode?: string;
   }) => request<{ count: number; list: Pick<BrowserProfile, 'id' | 'seq' | 'name' | 'groupId'>[] }>(
-    isMyGoDesktop ? '/browser/batch-add/ordinary' : '/browser/batch-add', 'POST', payload
+    '/browser/batch-add', 'POST', payload
   ),
   cloneBrowser: (id: string, count: number, randomFingerprint: boolean) =>
-    isMyGoDesktop
-      ? request<{ count: number }>('/browser/clone/ordinary', 'POST', { id, count })
-      : request<{ count: number; list: BrowserProfile[] }>('/browser/clone', 'POST', {
-        id, count, randomFingerprint,
-      }),
+    request<{ count: number; list: BrowserProfile[] }>('/browser/clone', 'POST', {
+      id, count, randomFingerprint,
+    }),
   setBrowsersFavorite: (ids: string[], isFavorite: boolean) =>
     request<{ updated: number }>('/browser/favorite', 'POST', { ids, isFavorite }),
   batchUpdateSort: (ids: string[], startNum: number, reverse: boolean) =>
@@ -501,18 +491,6 @@ export const api = {
     maxSeq?: number;
   }) => request<BrowserProfile[]>('/browser/export', 'POST', payload),
   importBrowsers: (rows: Record<string, unknown>[], updateMode = false) => {
-    if (isMyGoDesktop) {
-      const fields = [
-        'id', 'name', 'groupId', 'platform', 'url', 'tags', 'remark',
-        'proxyMethod', 'proxyId', 'proxyType', 'host', 'port', 'proxyUserName', 'proxyPassword', 'enableSocks5Udp',
-      ];
-      const ordinaryRows = rows.map(row => Object.fromEntries(
-        fields.filter(field => Object.hasOwn(row, field)).map(field => [field, row[field]])
-      ));
-      return request<{ success: number; failed: number }>('/browser/import/ordinary', 'POST', {
-        rows: ordinaryRows, updateMode,
-      });
-    }
     const sanitized = rows.map((r) => ({ ...r, cookie: '' }));
     return request<{ success: number; failed: number }>('/browser/import', 'POST', {
       rows: sanitized,

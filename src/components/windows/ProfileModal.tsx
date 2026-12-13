@@ -1,11 +1,11 @@
-import { desktopHost, isMyGoDesktop } from '../../desktopHost';
+import { desktopHost } from '../../desktopHost';
 import React, { useEffect, useRef, useState } from 'react';
-import { AppWindow, Cookie, Fingerprint, MapPin, Monitor, Shuffle, Star } from 'lucide-react';
+import { AppWindow, Cookie, Fingerprint, MapPin, Shuffle, Star } from 'lucide-react';
 import { api } from '../../api';
 import { Modal } from '../ui';
 import type { BrowserFingerPrint, BrowserProfile, Group, IpGeoResult, ProxyItem } from '../../types';
 
-import { DEFAULT_FP, ORDINARY_WINDOW_FP } from './profile/constants';
+import { DEFAULT_FP } from './profile/constants';
 import { parseProxyQuickString } from './profile/parseProxy';
 import { BaseSection } from './profile/BaseSection';
 import { CookieSection } from './profile/CookieSection';
@@ -36,11 +36,7 @@ const NAV_RAIL: {
     { key: 'preference', title: '常用设置', icon: Star },
     { key: 'fingerprint', title: '指纹设置', icon: Fingerprint },
   ];
-const VISIBLE_NAV = isMyGoDesktop
-  ? NAV_RAIL.filter(({ key }) => key !== 'cookie').map((item) => (
-      item.key === 'fingerprint' ? { ...item, title: '内核与窗口', icon: Monitor } : item
-    ))
-  : NAV_RAIL;
+const VISIBLE_NAV = NAV_RAIL;
 
 const NEW_PROFILE: Partial<BrowserProfile> = {
   id: '',
@@ -53,7 +49,7 @@ const NEW_PROFILE: Partial<BrowserProfile> = {
   password: '',
   faSecretKey: '',
   allowMultiOpen: true,
-  ...(!isMyGoDesktop ? { cookie: '' } : {}),
+  cookie: '',
   url: '',
   proxyMethod: 2,
   proxyId: '',
@@ -103,7 +99,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
   const [form, setForm] = useState<Partial<BrowserProfile>>({
     ...NEW_PROFILE,
-    browserFingerPrint: { ...(isMyGoDesktop ? ORDINARY_WINDOW_FP : DEFAULT_FP) },
+    browserFingerPrint: { ...DEFAULT_FP },
   });
 
   useEffect(() => {
@@ -123,11 +119,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         password: editing.password || '',
         faSecretKey: editing.faSecretKey || '',
         allowMultiOpen: editing.allowMultiOpen ?? true,
-        cookie: isMyGoDesktop ? undefined : editing.cookie || '',
+        cookie: editing.cookie || '',
         browserFingerPrint: { ...DEFAULT_FP, ...editing.browserFingerPrint },
       });
       // Load local-only Cookie from this device (never stored on remote server)
-      if (!isMyGoDesktop && editing.id && desktopHost?.getLocalProfileCookie) {
+      if (editing.id && desktopHost?.getLocalProfileCookie) {
         desktopHost
           .getLocalProfileCookie(editing.id)
           .then((localCk) => {
@@ -135,13 +131,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           })
           .catch(() => {});
       }
-    } else if (isMyGoDesktop) {
-      setExtraUrls([]);
-      setForm({
-        ...NEW_PROFILE,
-        groupId: groups[0]?.id || '',
-        browserFingerPrint: { ...ORDINARY_WINDOW_FP },
-      });
     } else {
       setExtraUrls([]);
       api
@@ -199,7 +188,6 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   };
 
   const handleRandomFp = async (osName?: string) => {
-    if (isMyGoDesktop) return;
     try {
       const newFp = await api.randomFingerprint(osName || fp.osName);
       // Preserve the user's selected real kernel version when randomizing OS/UA/hardware,
@@ -297,7 +285,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       const draftLines = splitStartupUrls(urlDraft);
       const mergedUrls = [...extraUrls, ...draftLines.filter((u) => !extraUrls.includes(u))];
       let url = mergedUrls.join('\n');
-      if (isMyGoDesktop && editing) {
+      if (editing) {
         const original = editing.url || '';
         const originalUrls = splitStartupUrls(original);
         if (mergedUrls.length === originalUrls.length && mergedUrls.every((part, index) => part === originalUrls[index])) {
@@ -309,9 +297,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         ...form,
         url,
       };
-      // Editing ordinary metadata must never replace this device's saved
-      // Cookie, including when the current shell cannot read local storage.
-      if (isMyGoDesktop || !cookieEdited.current) delete payload.cookie;
+      // Only send cookie when user explicitly edited it so untouched cookies on disk stay intact.
+      if (!cookieEdited.current) delete payload.cookie;
       const saved = await api.saveBrowser(payload);
       onNotify(saved.localSaveWarning || (editing ? '窗口配置已更新' : '窗口创建成功'), saved.localSaveWarning ? 'error' : 'success');
       onSaved();
@@ -335,14 +322,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       onSubmit={handleSubmit}
       bodyClassName="!p-0 flex !overflow-hidden"
       footer={<>
-        {!isMyGoDesktop && <button
+        <button
           type="button"
           onClick={() => handleRandomFp(fp.osName)}
           className="btn btn-pearl rounded-full mr-auto"
         >
           <Shuffle className="w-3.5 h-3.5 text-primary" />
           <span>随机生成指纹</span>
-        </button>}
+        </button>
         <button
           type="button"
           onClick={onClose}
@@ -390,7 +377,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       >
         <div ref={(el) => (secRefs.current.base = el)} className="scroll-mt-4">
           <BaseSection
-            ordinary={isMyGoDesktop}
+            ordinary={false}
             form={form}
             setForm={setForm}
             nameLen={nameLen}
@@ -406,7 +393,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           />
         </div>
 
-        {!isMyGoDesktop && <div ref={(el) => (secRefs.current.cookie = el)} className="scroll-mt-4">
+        <div ref={(el) => (secRefs.current.cookie = el)} className="scroll-mt-4">
           <CookieSection
             setForm={(update) => {
               cookieEdited.current = true;
@@ -416,7 +403,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             editing={editing}
             form={form}
           />
-        </div>}
+        </div>
 
         <div ref={(el) => (secRefs.current.proxy = el)} className="scroll-mt-4">
           <ProxySection
@@ -433,7 +420,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
         <div ref={(el) => (secRefs.current.preference = el)} className="scroll-mt-4">
           <PreferenceSection
-            ordinary={isMyGoDesktop}
+            ordinary={false}
             form={form}
             setForm={setForm}
             fp={fp}
@@ -443,7 +430,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
         <div ref={(el) => (secRefs.current.fingerprint = el)} className="scroll-mt-4">
           <FingerprintSection
-            ordinary={isMyGoDesktop}
+            ordinary={false}
             fp={fp}
             handleRandomFp={handleRandomFp}
             updateFp={updateFp}

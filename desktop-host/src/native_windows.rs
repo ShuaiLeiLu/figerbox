@@ -29,6 +29,9 @@ struct Window {
     receipt_namespace: Option<String>,
     seq: i64,
     pid: Option<u32>,
+    ws_endpoint: String,
+    http_endpoint: String,
+    profile_dir: PathBuf,
     registered: bool,
     open_unconfirmed: bool,
     abandoned_open: bool,
@@ -86,10 +89,22 @@ struct OpenPlan {
     launch_id: Option<String>,
     receipt_scope: Option<String>,
     seq: i64,
+    #[serde(default)]
+    platform: String,
     core_version: String,
     cache_dir: Option<PathBuf>,
     url: String,
     startup_urls: Option<Vec<String>>,
+    #[serde(default)]
+    fingerprint: Option<crate::fingerprint_launch::FingerprintConfig>,
+    #[serde(default)]
+    account: Option<crate::fingerprint_launch::AccountInfo>,
+    #[serde(default)]
+    legacy_cookie: String,
+    #[serde(default)]
+    proxy_blacklist: String,
+    #[serde(default)]
+    auto_fill_credentials: Vec<crate::fingerprint_launch::AutoFillCredential>,
     #[serde(default)]
     require_proxy_check: bool,
     network_guard: Option<NetworkGuard>,
@@ -255,6 +270,7 @@ impl Window {
             &self.session,
             "/browser/event/opened/native",
             Some(with_ordinary_settings(json!({"id":id,"pid":pid,"launchId":self.launch_id,"recoveryReceipt":self.receipt_namespace.is_some(),
+                "wsEndpoint":self.ws_endpoint,"httpEndpoint":self.http_endpoint,
                 "cleanup":self.cleanup,"proxy":self.proxy,
                 "proxyAuthTag":self.proxy_auth_tag,"flags":self.flags,"proxyChecked":self.proxy_checked,"networkGuard":self.network_guard}),
                 self.use_ordinary_settings)),
@@ -270,6 +286,18 @@ impl Window {
     }
 
     fn close(&mut self, host: &Host, id: &str) -> io::Result<bool> {
+        if !self.abandoned_open && (!self.ws_endpoint.is_empty() || !self.http_endpoint.is_empty()) {
+            if let Ok(cookies) = crate::cdp_client::export_live_cookies(&self.ws_endpoint, &self.http_endpoint) {
+                if !cookies.is_empty() {
+                    if let Ok(serialized) = serde_json::to_string(&cookies) {
+                        if crate::local_cookies::save_local_cookie(&host.data_dir, id, &serialized).is_ok() {
+                            let hash = crate::local_cookies::cookie_hash(&serialized);
+                            let _ = std::fs::write(self.profile_dir.join(".fingerbox_cookie_hash"), hash);
+                        }
+                    }
+                }
+            }
+        }
         if let Some(bounds) = self.process.bounds() {
             self.bounds = Some(bounds);
         }
@@ -576,11 +604,27 @@ fn invoke_with_kernel(
         let mut opened = Vec::new();
         for (id, w) in &mut windows.entries {
             if w.session == request.session && w.registered && w.process.running()? {
-                opened.push(json!({"id":id,"seq":w.seq,"pid":w.pid,"http":"","ws":""}));
+                opened.push(json!({"id":id,"seq":w.seq,"pid":w.pid,"http":w.http_endpoint,"ws":w.ws_endpoint}));
             }
         }
         opened.sort_by_key(|w| w["seq"].as_i64());
         return Ok(json!({"windows":opened}));
+    }
+    if request.method == "exportLiveCookies" {
+        let id = request.params["id"].as_str().unwrap_or("");
+        if let Some(w) = windows.entries.get_mut(id) {
+            if w.session == request.session && w.registered && w.process.running()? {
+                if let Ok(cookies) = crate::cdp_client::export_live_cookies(&w.ws_endpoint, &w.http_endpoint) {
+                    let serialized = serde_json::to_string(&cookies)?;
+                    if !cookies.is_empty() {
+                        let _ = crate::local_cookies::save_local_cookie(&host.data_dir, id, &serialized);
+                    }
+                    return Ok(json!({"cookie": serialized, "live": true}));
+                }
+            }
+        }
+        let cookie = crate::local_cookies::get_local_cookie(&host.data_dir, id);
+        return Ok(json!({"cookie": cookie, "live": false}));
     }
     if request.method == "nativeActivateOpened" {
         let selected = windows.sync_targets(request)?;
@@ -780,7 +824,7 @@ fn invoke_with_kernel(
                 window.proxy_auth_tag = plan.proxy_auth_tag;
                 window.report_open(host, id, pid, plan.receipt_scope.as_deref())?;
             }
-            return Ok(json!({"id":id,"seq":window.seq,"pid":pid}));
+            return Ok(json!({"id":id,"seq":window.seq,"pid":pid,"ws":window.ws_endpoint,"http":window.http_endpoint}));
         }
     } else if plan.active {
         return Err(io::Error::other("窗口正在启动或已由其他客户端打开，请在原客户端关闭"));
@@ -799,8 +843,8 @@ fn invoke_with_kernel(
         request.params["chosenCacheDir"].as_str(),
     )?;
     let minimum = minimum_kernel_major(&root.join(id))?;
-    let (kernel_path, kernel_major) = match kernel::select_for_profile(host, &plan.core_version, minimum, limits.kernel_path.as_deref())? {
-        kernel::LaunchKernel::Installed(path, major) => (path, major),
+    let (kernel_path, kernel_major, kernel_version) = match kernel::select_for_profile(host, &plan.core_version, minimum, limits.kernel_path.as_deref())? {
+        kernel::LaunchKernel::Installed(path, major, version) => (path, major, version),
         kernel::LaunchKernel::Download(major) => {
             if !allow_download {
                 return Err(io::Error::other(format!("内核安装后启动配置已变化或 Chrome {major} 不可用，请重试")));
@@ -844,7 +888,12 @@ fn invoke_with_kernel(
     plan.window_options.flags.extend(extra_flags);
     let mut guard = plan.network_guard.clone().unwrap_or_default();
     let mut proxy_checked = false;
+    let mut resolved_geo: Option<crate::proxy::geo::IpGeoResult> = None;
     let mut ssh_tunnel = None;
+    let needs_geo_for_fp = !use_ordinary_settings
+        && plan.fingerprint.as_ref().is_some_and(|fp| {
+            fp.is_ip_create_time_zone || fp.is_ip_create_language || fp.is_ip_create_position
+        });
     if !windows.entries.contains_key(id) {
         if let Some(proxy) = plan.window_options.proxy.as_ref().filter(|p| p.scheme == Scheme::Ssh) {
             progress("正在连接 SSH 隧道".into());
@@ -853,7 +902,7 @@ fn invoke_with_kernel(
             plan.proxy_credentials = None;
             ssh_tunnel = Some(tunnel);
         }
-        if let Some(proxy) = plan.window_options.proxy.as_ref().filter(|_| plan.require_proxy_check || plan.network_guard.is_some()) {
+        if let Some(proxy) = plan.window_options.proxy.as_ref().filter(|_| plan.require_proxy_check || plan.network_guard.is_some() || needs_geo_for_fp) {
             let result = if let Some(tunnel) = &ssh_tunnel {
                 crate::proxy_check::lookup_ssh(tunnel.port(), &cancelled)
             } else {
@@ -888,6 +937,7 @@ fn invoke_with_kernel(
                             *previous = saved["countryCode"].as_str().ok_or_else(|| io::Error::other("网络回执缺少地区"))?.to_owned();
                         }
                     }
+                    resolved_geo = Some(geo);
                 }
             }
         } else if plan.require_proxy_check || guard.enabled() {
@@ -897,6 +947,27 @@ fn invoke_with_kernel(
     if cancelled() {
         return Err(io::Error::new(io::ErrorKind::Interrupted, "已取消启动"));
     }
+    let geolocation_override = if !use_ordinary_settings {
+        if let Some(fp) = &plan.fingerprint {
+            plan.window_options.fingerprint_args = crate::fingerprint_launch::build_fingerprint_flags(
+                fp,
+                kernel_major,
+                kernel_version.as_deref(),
+                resolved_geo.as_ref(),
+                plan.window_options.proxy.is_some(),
+            );
+            crate::fingerprint_launch::resolve_geolocation(fp, resolved_geo.as_ref())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if plan.window_options.proxy.is_some() {
+        plan.window_options.proxy_bypass_list = Some(
+            crate::fingerprint_launch::build_proxy_bypass_list(&plan.proxy_blacklist),
+        );
+    }
     if !windows.entries.contains_key(id) {
         progress("正在准备窗口扩展".into());
         if let Err(err) = crate::extension::prepare_for_profile(host, &request.session, id, &mut plan.window_options, &cancelled) {
@@ -905,7 +976,25 @@ fn invoke_with_kernel(
             }
             eprintln!("无法准备窗口扩展: {err}");
         }
+        if !use_ordinary_settings {
+            if let Ok(Some(autofill_dir)) = crate::fingerprint_launch::prepare_autofill_extension(
+                &host.data_dir,
+                id,
+                &plan.platform,
+                &plan.url,
+                plan.account.as_ref(),
+                &plan.auto_fill_credentials,
+            ) {
+                plan.window_options.extension_paths.push(autofill_dir);
+            }
+        }
     }
+    let debug_port = if !windows.entries.contains_key(id) {
+        crate::cdp_client::pick_free_port().ok()
+    } else {
+        None
+    };
+    plan.window_options.debug_port = debug_port;
     if cancelled() {
         return Err(io::Error::new(io::ErrorKind::Interrupted, "已取消启动"));
     }
@@ -934,6 +1023,7 @@ fn invoke_with_kernel(
         None
     };
     let opened_here = !windows.entries.contains_key(id);
+    let profile_dir = root.join(id);
     let window = match windows.entries.entry(id.to_owned()) {
         std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
         std::collections::hash_map::Entry::Vacant(entry) => entry.insert(Window {
@@ -943,6 +1033,9 @@ fn invoke_with_kernel(
             receipt_namespace: None,
             seq: plan.seq,
             pid: None,
+            ws_endpoint: String::new(),
+            http_endpoint: String::new(),
+            profile_dir: profile_dir.clone(),
             registered: false,
             open_unconfirmed: false,
             abandoned_open: false,
@@ -1004,6 +1097,41 @@ fn invoke_with_kernel(
             return Err(reason);
         }
     };
+    if opened_here {
+        if let Some(port) = debug_port {
+            if let Ok((ws, http)) = crate::cdp_client::wait_for_cdp(port, &cancelled) {
+                window.ws_endpoint = ws.clone();
+                window.http_endpoint = http.clone();
+                if let Some((lat, lon, acc)) = geolocation_override {
+                    let _ = crate::cdp_client::set_geolocation(&http, lat, lon, acc);
+                }
+                let local_cookie = crate::local_cookies::get_local_cookie(&host.data_dir, id);
+                let effective_cookie = if !local_cookie.trim().is_empty() {
+                    local_cookie
+                } else {
+                    plan.legacy_cookie.trim().to_owned()
+                };
+                if !effective_cookie.is_empty() {
+                    let marker_path = profile_dir.join(".fingerbox_cookie_hash");
+                    let next_hash = crate::local_cookies::cookie_hash(&effective_cookie);
+                    let prev_hash = std::fs::read_to_string(&marker_path).unwrap_or_default();
+                    if prev_hash.trim() != next_hash {
+                        let fallback_url = if !plan.url.trim().is_empty() {
+                            plan.url.as_str()
+                        } else {
+                            plan.platform.as_str()
+                        };
+                        let cookies = crate::local_cookies::parse_cookies_for_cdp(&effective_cookie, fallback_url);
+                        if let Ok(injected) = crate::cdp_client::inject_cookies(&ws, &http, &cookies) {
+                            if injected > 0 {
+                                let _ = std::fs::write(&marker_path, &next_hash);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     if !window.registered {
         window.pid = Some(pid);
         if let Err(error) = window.report_open(host, id, pid, plan.receipt_scope.as_deref()) {
@@ -1020,9 +1148,9 @@ fn invoke_with_kernel(
         }
     }
     if request.method == "nativeOpenForRpa" && opened_here {
-        return Ok(json!({"id":id,"seq":window.seq,"pid":pid,"launchId":window.launch_id,"openedHere":true}));
+        return Ok(json!({"id":id,"seq":window.seq,"pid":pid,"launchId":window.launch_id,"openedHere":true,"ws":window.ws_endpoint,"http":window.http_endpoint}));
     }
-    Ok(json!({"id":id,"seq":window.seq,"pid":pid}))
+    Ok(json!({"id":id,"seq":window.seq,"pid":pid,"ws":window.ws_endpoint,"http":window.http_endpoint}))
 }
 
 pub(super) fn local_close_all(

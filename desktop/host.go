@@ -192,7 +192,7 @@ func (h *hostClient) invoke(method string, params map[string]any) (map[string]an
 		timeout = 0 // Each Rust service request has its own deadline.
 	case "nativeQueueOpenOrdinary":
 		timeout = 0 // Same cancellation and backend deadlines as the regular opening queue.
-	case "nativeListOpened", "nativeActivateOpened", "nativeOpenUrls", "nativeSyncStatus", "nativeStartSync", "nativeStopSync", "nativePauseSync", "nativeArrangeSyncTargets", "cloudSyncPush", "cloudSyncPull", "nativeQueueOpen", "nativeOpeningProgress", "nativeStopOpening", "nativeOpenExisting", "nativeCloseWindow", "nativeCloseAllWindows", "nativeBringToFront", "arrangeFlexable", "arrangeCustom":
+	case "nativeListOpened", "nativeActivateOpened", "nativeOpenUrls", "nativeSyncStatus", "nativeStartSync", "nativeStopSync", "nativePauseSync", "nativeArrangeSyncTargets", "cloudSyncPush", "cloudSyncPull", "nativeQueueOpen", "nativeOpeningProgress", "nativeStopOpening", "nativeOpenExisting", "nativeCloseWindow", "nativeCloseAllWindows", "nativeBringToFront", "arrangeFlexable", "arrangeCustom", "exportLiveCookies":
 		timeout = 0 // Each native operation bounds its wait; a timeout here would orphan other running windows.
 	case "fetchStoreExtension", "inspectExtensionDir":
 		timeout = 2 * time.Minute

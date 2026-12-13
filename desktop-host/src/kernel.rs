@@ -306,7 +306,7 @@ pub fn inventory(
 }
 
 pub(super) enum LaunchKernel {
-    Installed(PathBuf, u32),
+    Installed(PathBuf, u32, Option<String>),
     Download(String),
 }
 
@@ -325,19 +325,22 @@ pub(super) fn select_for_profile(
         .unwrap_or(148);
     let target = requested.max(minimum);
     let inventory = inventory(&host.catalog, &host.root, &host.bundled);
-    let installed = |path: &Path, major: u32| -> std::io::Result<LaunchKernel> {
+    let installed = |path: &Path, major: u32, _version: Option<String>| -> std::io::Result<LaunchKernel> {
         #[cfg(windows)]
-        let major = {
-            let actual = crate::custom_kernel::product_version(path)?[0];
+        let (major, version) = {
+            let v = crate::custom_kernel::product_version(path)?;
+            let actual = v[0];
             if major != actual {
                 return Err(std::io::Error::other(format!(
                     "内核目录标记为 Chrome {major}，文件实际版本为 {actual}，请修复内核"
                 )));
             }
-            actual
+            (actual, Some(format!("{}.{}.{}.{}", v[0], v[1], v[2], v[3])))
         };
+        #[cfg(not(windows))]
+        let version = _version;
         fingerbox_host::profile_version::require_compatible(minimum, major)?;
-        Ok(LaunchKernel::Installed(path.to_owned(), major))
+        Ok(LaunchKernel::Installed(path.to_owned(), major, version))
     };
     let target_key = target.to_string();
     let entry = host.catalog.iter().find(|entry| entry.major == target_key);
@@ -347,17 +350,22 @@ pub(super) fn select_for_profile(
         if exact.source == "bundled" && bundled_archive {
             return Ok(LaunchKernel::Download(target_key));
         }
-        return installed(&exact.path, target);
+        return installed(&exact.path, target, Some(exact.version.clone()));
     }
     let mut preferred_error = None;
     if let Some(path) = preferred.filter(|p| !p.as_os_str().is_empty()) {
         if let Some((major, entry)) = inventory.iter().find(|(_, entry)| entry.path == path) {
-            return installed(&entry.path, major.parse().map_err(std::io::Error::other)?);
+            return installed(
+                &entry.path,
+                major.parse().map_err(std::io::Error::other)?,
+                Some(entry.version.clone()),
+            );
         }
         match crate::custom_kernel::selected(&host.data_dir, Some(path)).and_then(
             |(path, version)| {
                 fingerbox_host::profile_version::require_compatible(minimum, version[0])?;
-                Ok(LaunchKernel::Installed(path, version[0]))
+                let ver_str = format!("{}.{}.{}.{}", version[0], version[1], version[2], version[3]);
+                Ok(LaunchKernel::Installed(path, version[0], Some(ver_str)))
             },
         ) {
             Ok(kernel) => return Ok(kernel),
@@ -378,7 +386,7 @@ pub(super) fn select_for_profile(
             })
             .max_by_key(|(major, _)| (*major == 148, *major));
         if let Some((major, entry)) = fallback {
-            return installed(&entry.path, major);
+            return installed(&entry.path, major, Some(entry.version.clone()));
         }
     }
     Err(preferred_error.unwrap_or_else(|| {

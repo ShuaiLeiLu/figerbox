@@ -670,17 +670,14 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
             }
           }
 
-          let mergedFp: BrowserFingerPrint = ORDINARY_WINDOW_FP;
-          if (!isMyGoDesktop) {
-            const baseFp = await api.randomFingerprint(item.fingerprint.osName || 'Windows');
-            const cleanPatch: Partial<BrowserFingerPrint> = {};
-            for (const [k, v] of Object.entries(item.fingerprint || {})) {
-              if (v !== undefined && v !== '') {
-                (cleanPatch as Record<string, unknown>)[k] = v;
-              }
+          const baseFp = await api.randomFingerprint(item.fingerprint.osName || 'Windows');
+          const cleanPatch: Partial<BrowserFingerPrint> = {};
+          for (const [k, v] of Object.entries(item.fingerprint || {})) {
+            if (v !== undefined && v !== '') {
+              (cleanPatch as Record<string, unknown>)[k] = v;
             }
-            mergedFp = { ...baseFp, ...cleanPatch };
           }
+          const mergedFp: BrowserFingerPrint = { ...baseFp, ...cleanPatch };
 
           assertCurrent();
           submitted = true;
@@ -690,11 +687,9 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
             platform: item.platform || '',
             url: item.url || '',
             username: item.username || '',
-            ...(!isMyGoDesktop ? {
-              password: item.password || '',
-              faSecretKey: item.faSecretKey || '',
-              cookie: item.cookie || '',
-            } : {}),
+            password: item.password || '',
+            faSecretKey: item.faSecretKey || '',
+            cookie: item.cookie || '',
             remark: item.remark || `外部导入 (${item.source})`,
             tags: item.tags || '',
             proxyMethod,
@@ -712,8 +707,8 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
           errors.delete(chosen[i]);
           ok++;
           assertCurrent();
-          if (!isMyGoDesktop && saved.localSaveWarning) localSaveFailures++;
-          else if (!isMyGoDesktop && item.cookie && saved.id) {
+          if (saved.localSaveWarning) localSaveFailures++;
+          else if (item.cookie && saved.id) {
             syncedCookies++;
             if (syncCookieBackup) {
               await api.backupBrowserCookie(saved.id, item.cookie).catch(() => {});
@@ -722,7 +717,7 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
 
           // Collect account credentials for AutoFill vault sync
           const credUrl = (item.url || item.platform || '').trim();
-          if (!isMyGoDesktop && syncAccountToAutoFill && credUrl && item.username) {
+          if (syncAccountToAutoFill && credUrl && item.username) {
             collectedCreds.push({
               id: `imp-${saved?.id || i}-${Date.now()}`,
               url: credUrl,
@@ -742,7 +737,7 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
       // Batch sync collected accounts (including any attached Chrome Password CSV) into AutoFill vault
       assertCurrent();
       let syncedCredCount = 0;
-      if (!isMyGoDesktop && syncAccountToAutoFill && collectedCreds.length > 0) {
+      if (syncAccountToAutoFill && collectedCreds.length > 0) {
         try {
           setImportProgress('正在同步账号密码到自动填充库...');
           const extCfg = await api.getExtendedSettings();

@@ -161,32 +161,30 @@ export const CloneWindowModal: React.FC<{
           className="field w-full"
         />
       </Field>
-      {!isMyGoDesktop && (
-        <Field label="指纹生成方式">
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={() => setRandomFp(true)}
-              className={`p-3 rounded-md border text-left transition-all ${
-                randomFp ? 'border-primary bg-primary-soft shadow-xs' : 'border-black/[0.08] bg-canvas hover:border-black/[0.15]'
-              }`}
-            >
-              <div className={`font-semibold ${randomFp ? 'text-primary' : 'text-ink'}`}>随机指纹</div>
-              <div className="text-fine text-ink-60 mt-0.5">随机生成全新 UA 与指纹参数</div>
-            </button>
-            <button
-              type="button"
-              onClick={() => setRandomFp(false)}
-              className={`p-3 rounded-md border text-left transition-all ${
-                !randomFp ? 'border-primary bg-primary-soft shadow-xs' : 'border-black/[0.08] bg-canvas hover:border-black/[0.15]'
-              }`}
-            >
-              <div className={`font-semibold ${!randomFp ? 'text-primary' : 'text-ink'}`}>克隆指纹</div>
-              <div className="text-fine text-ink-60 mt-0.5">复制原窗口 UA 与指纹参数</div>
-            </button>
-          </div>
-        </Field>
-      )}
+      <Field label="指纹生成方式">
+        <div className="grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => setRandomFp(true)}
+            className={`p-3 rounded-md border text-left transition-all ${
+              randomFp ? 'border-primary bg-primary-soft shadow-xs' : 'border-black/[0.08] bg-canvas hover:border-black/[0.15]'
+            }`}
+          >
+            <div className={`font-semibold ${randomFp ? 'text-primary' : 'text-ink'}`}>随机指纹</div>
+            <div className="text-fine text-ink-60 mt-0.5">随机生成全新 UA 与指纹参数</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setRandomFp(false)}
+            className={`p-3 rounded-md border text-left transition-all ${
+              !randomFp ? 'border-primary bg-primary-soft shadow-xs' : 'border-black/[0.08] bg-canvas hover:border-black/[0.15]'
+            }`}
+          >
+            <div className={`font-semibold ${!randomFp ? 'text-primary' : 'text-ink'}`}>克隆指纹</div>
+            <div className="text-fine text-ink-60 mt-0.5">复制原窗口 UA 与指纹参数</div>
+          </button>
+        </div>
+      </Field>
     </Modal>
   );
 };
@@ -216,15 +214,13 @@ export const BatchConfigModal: React.FC<{
 
   const submit = async () => {
     const patch: Record<string, unknown> = {};
-    if (!isMyGoDesktop) {
-      if (chkOs) patch.osName = osName;
-      if (chkUa) {
-        patch.uaMode = uaMode;
-        if (uaMode === 'equal') patch.customUa = customUa;
-      }
-      if (chkRes) patch.resolution = resolution;
-      if (chkWebrtc) patch.webRTC = webRTC;
+    if (chkOs) patch.osName = osName;
+    if (chkUa) {
+      patch.uaMode = uaMode;
+      if (uaMode === 'equal') patch.customUa = customUa;
     }
+    if (chkRes) patch.resolution = resolution;
+    if (chkWebrtc) patch.webRTC = webRTC;
     if (chkMute) patch.muteAudio = muteAudio;
     if (Object.keys(patch).length === 0) return onNotify('请至少勾选一项要修改的配置', 'info');
     setSubmitting(true);
@@ -256,7 +252,7 @@ export const BatchConfigModal: React.FC<{
       <p className="panel !py-2.5 text-fine text-ink-60">
         需要对哪项进行修改，请勾选该项最左侧的勾选框，届时所有选中窗口的该项配置值将同步更新。
       </p>
-      {!isMyGoDesktop && <>
+      <>
         <div className="flex items-center gap-3">
           <input type="checkbox" checked={chkOs} onChange={(e) => setChkOs(e.target.checked)} />
           <span className="w-24 text-ink">操作系统</span>
@@ -297,7 +293,7 @@ export const BatchConfigModal: React.FC<{
             <option value="2">禁用</option>
           </select>
         </div>
-      </>}
+      </>
       <div className="flex items-center gap-3">
         <input type="checkbox" checked={chkMute} onChange={(e) => setChkMute(e.target.checked)} />
         <span className="w-24 text-ink">静音模式</span>
@@ -325,15 +321,11 @@ export const ImportExportModal: React.FC<{
   const [groupId, setGroupId] = useState('');
   const [busy, setBusy] = useState(false);
 
-  if (mode === 'none' || (isMyGoDesktop && (mode === 'exportCookies' || mode === 'importCookies'))) return null;
+  if (mode === 'none') return null;
 
   const handleDownloadTemplate = () => {
-    const header = isMyGoDesktop
-      ? 'id,name,groupId,platform,url,tags,remark,proxyType,host,port,proxyUserName,proxyPassword'
-      : 'id,name,platform,url,username,password,tags,remark,proxyType,host,port,proxyUserName,proxyPassword,cookie';
-    const sample = isMyGoDesktop
-      ? ',示例窗口1,,https://example.com,,,备注示例,noproxy,,0,,'
-      : ',示例窗口1,https://example.com,,user01,pass123,,备注示例,noproxy,,0,,,';
+    const header = 'id,name,platform,url,username,password,tags,remark,proxyType,host,port,proxyUserName,proxyPassword,cookie';
+    const sample = ',示例窗口1,https://example.com,,user01,pass123,,备注示例,noproxy,,0,,,';
     downloadTextFile('导入窗口模板.csv', `${header}\n${sample}\n`);
     onNotify('已下载 CSV/Excel 导入模板', 'success');
   };
@@ -344,9 +336,7 @@ export const ImportExportModal: React.FC<{
     setBusy(true);
     try {
       const text = await file.text();
-      const rows = isMyGoDesktop
-        ? parseOrdinaryCsvRows(text)
-        : parseCsvRows(text).map((row) => ({ ...row, port: Number(row.port) || 0 }));
+      const rows = parseCsvRows(text).map((row) => ({ ...row, port: Number(row.port) || 0 }));
       if (rows.length === 0) throw new Error('文件为空或格式不正确');
       const res = await api.importBrowsers(rows, mode === 'batchUpdate');
       onNotify(`导入完成：成功 ${res.success} 条，失败 ${res.failed} 条`, 'success');
@@ -371,9 +361,7 @@ export const ImportExportModal: React.FC<{
           minSeq,
           maxSeq,
         });
-        const cols = isMyGoDesktop
-          ? ['id', 'seq', 'name', 'groupId', 'groupName', 'platform', 'url', 'tags', 'remark', 'proxyType', 'host', 'port', 'proxyUserName', 'proxyPassword']
-          : ['id', 'seq', 'name', 'groupName', 'platform', 'url', 'username', 'password', 'tags', 'remark', 'proxyType', 'host', 'port', 'proxyUserName', 'proxyPassword', 'cookie'];
+        const cols = ['id', 'seq', 'name', 'groupName', 'platform', 'url', 'username', 'password', 'tags', 'remark', 'proxyType', 'host', 'port', 'proxyUserName', 'proxyPassword', 'cookie'];
         const lines = [cols.join(',')];
         for (const p of list) {
           const rec = p as unknown as Record<string, unknown>;

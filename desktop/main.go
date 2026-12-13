@@ -254,7 +254,7 @@ func (s *Shell) ensureTray(win *mygo.Window) bool {
 }
 func (s *Shell) Invoke(method string, params map[string]any) (map[string]any, error) {
 	switch method {
-	case "fetchExternalLocalApi", "detectExternalBrowsers", "checkAgent", "checkProxyById", "nativeListOpened", "nativeActivateOpened", "nativeOpenUrls", "nativeSyncStatus", "nativeStartSync", "nativeStopSync", "nativePauseSync", "nativeArrangeSyncTargets", "arrangeFlexable", "arrangeCustom":
+	case "fetchExternalLocalApi", "detectExternalBrowsers", "checkAgent", "checkProxyById", "nativeListOpened", "nativeActivateOpened", "nativeOpenUrls", "nativeSyncStatus", "nativeStartSync", "nativeStopSync", "nativePauseSync", "nativeArrangeSyncTargets", "arrangeFlexable", "arrangeCustom", "getLocalProfileCookie", "saveLocalProfileCookie", "backupLocalProfileCookie", "restoreLocalProfileCookie", "exportLiveCookies":
 		s.authMu.RLock()
 		defer s.authMu.RUnlock()
 		return s.host.invoke(method, params)

@@ -46,11 +46,34 @@ impl TryFrom<String> for WindowFlag {
     type Error = &'static str;
 
     fn try_from(flag: String) -> Result<Self, Self::Error> {
-        match flag.as_str() {
-            "--force-dark-mode" | "--start-maximized" | "--start-fullscreen" | "--mute-audio"
-            | "--disable-gpu" => Ok(Self(flag)),
-            _ => Err("当前客户端不支持此启动参数"),
+        let trimmed = flag.trim();
+        if !trimmed.starts_with("--")
+            || trimmed.len() <= 2
+            || trimmed.len() > 512
+            || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err("启动参数格式无效");
         }
+        let lower = trimmed.to_ascii_lowercase();
+        let key = lower.split('=').next().unwrap_or(&lower);
+        const BLOCKED_PREFIXES: &[&str] = &[
+            "--user-data-dir",
+            "--proxy-server",
+            "--proxy-pac-url",
+            "--load-extension",
+            "--disable-extensions-except",
+            "--remote-debugging-port",
+            "--remote-debugging-pipe",
+            "--gpu-launcher",
+            "--utility-cmd-prefix",
+            "--renderer-cmd-prefix",
+            "--browser-subprocess-path",
+            "--ppapi-plugin-launcher",
+        ];
+        if BLOCKED_PREFIXES.contains(&key) {
+            return Err("出于安全考虑不支持覆盖此系统启动参数");
+        }
+        Ok(Self(trimmed.to_owned()))
     }
 }
 

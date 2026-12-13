@@ -921,8 +921,11 @@ async fn browser_open_plan(
     if !req.supports_ssh && plan.proxy.as_ref().is_some_and(|proxy| proxy.scheme == crate::native_launch::Scheme::Ssh) {
         return Ok(response(ApiResponse::err("此环境使用 SSH 隧道，请升级客户端后重试")));
     }
-    if plan.has_incompatible_fingerprint && !req.use_ordinary_settings {
-        return Ok(response(ApiResponse::err("该环境使用了旧版指纹配置，可在窗口菜单中选择“以普通模式打开”。")));
+    let mut fp: BrowserFingerPrint = serde_json::from_str(&plan.fingerprint_json).unwrap_or_default();
+    if fp.random_fingerprint_on_launch && !req.use_ordinary_settings {
+        let randomized = generate_random_fingerprint(Some(fp.os_name.as_str()));
+        fp.seed = randomized.seed;
+        let _ = st.db.update_profile_fingerprint(&auth.user, &req.id, &fp);
     }
     let cache_dir = desktop_cache_dir(&st, &auth)
         .map_err(|msg| api_error(StatusCode::SERVICE_UNAVAILABLE, msg))?;
@@ -937,8 +940,18 @@ async fn browser_open_plan(
         .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "团队书签配置格式异常"))?;
     let (active, _, active_launch_id) = st.browser.native_recovery_status(&req.id, &auth.user).await;
     let mut data = json!({
-        "id": req.id, "seq": plan.seq, "coreVersion": plan.core_version, "cacheDir": cache_dir, "url":plan.url,
+        "id": req.id, "seq": plan.seq, "profileName": plan.profile_name, "platform": plan.platform,
+        "coreVersion": plan.core_version, "cacheDir": cache_dir, "url":plan.url,
         "startupUrls": crate::fingerprint::native_startup_urls(&plan.platform, &plan.url),
+        "fingerprint": fp,
+        "account": {
+            "username": plan.username,
+            "password": plan.password,
+            "faSecretKey": plan.fa_secret_key,
+        },
+        "legacyCookie": plan.legacy_cookie,
+        "proxyBlacklist": settings["proxyBlacklist"].as_str().unwrap_or(""),
+        "autoFillCredentials": settings["autoFillCredentials"].as_array().cloned().unwrap_or_default(),
         "proxyAuthTag":proxy_auth_tag(&plan, &auth, &req.id), "proxyCredentials":plan.proxy_credentials,
         "cleanup":plan.cleanup, "requireProxyCheck":plan.require_proxy_check, "networkGuard":plan.network_guard,
         "active":active, "activeLaunchId":active_launch_id.map(|id| id.to_string()),
@@ -948,7 +961,7 @@ async fn browser_open_plan(
             "preferences":{"disableNotifications":plan.disable_notifications,"disableClipboard":plan.disable_clipboard,
                 "disableTranslatePopup":plan.disable_translate_popup,"memorySaver":plan.memory_saver,
                 "disablePasswordPrompt":plan.disable_password_prompt,"backgroundMode":plan.background_mode,
-                "blockGeolocation":plan.block_geolocation,"doNotTrack":plan.do_not_track},
+                "blockGeolocation":plan.block_geolocation,"geolocationSetting":plan.geolocation_setting,"doNotTrack":plan.do_not_track},
             "bookmarks":settings["bookmarks"].as_array().cloned().unwrap_or_default(),
             "replaceBookmarks":settings["bookmarksMode"] == "replace"},
         "launchId": uuid::Uuid::new_v4().to_string()
@@ -1250,8 +1263,12 @@ async fn browser_event_opened(
 #[serde(rename_all = "camelCase")]
 struct NativeOpenedReq {
     id: String, pid: u32, launch_id: Option<String>,
-    #[serde(default)] use_ordinary_settings: bool,
+    #[serde(default)]
+    #[allow(dead_code)]
+    use_ordinary_settings: bool,
     #[serde(default)] recovery_receipt: bool,
+    #[serde(default)] ws_endpoint: String,
+    #[serde(default)] http_endpoint: String,
     #[serde(default)] cleanup: crate::profile_cleanup::BeforeLaunchCleanup,
     proxy: Option<crate::native_launch::NativeProxy>,
     proxy_auth_tag: Option<String>,
@@ -1382,7 +1399,6 @@ async fn native_window_opened(
     }
     let plan = launch_identity(&st, &auth, &req.id)?;
     if !plan.unsupported_options.is_empty() || plan.cleanup != req.cleanup || plan.proxy != req.proxy
-        || (plan.has_incompatible_fingerprint && !req.use_ordinary_settings)
         || proxy_auth_tag(&plan, &auth, &req.id) != req.proxy_auth_tag
         || plan.flags != req.flags || (plan.require_proxy_check && !req.proxy_checked)
         || plan.network_guard != req.network_guard {
@@ -1395,7 +1411,9 @@ async fn native_window_opened(
     }
     st.browser.record_native_opened(&auth.user, RunningBrowser {
         launch_id,
-        id: req.id, seq: plan.seq, pid: req.pid, ws_endpoint: String::new(), http_endpoint: String::new(),
+        id: req.id, seq: plan.seq, pid: req.pid,
+        ws_endpoint: req.ws_endpoint,
+        http_endpoint: req.http_endpoint,
     }, req.recovery_receipt).await.map_err(|error| window_receipt_error(error, StatusCode::CONFLICT))?;
     Ok(Json(ApiResponse::ok_empty()))
 }
@@ -1484,7 +1502,6 @@ async fn browser_event_last_ip(
         let plan = launch_identity(&st, &auth, &req.id)?;
         if req.proxy.is_none() || req.proxy != plan.proxy || plan.network_guard != *guard
             || !plan.unsupported_options.is_empty()
-            || (plan.has_incompatible_fingerprint && !req.use_ordinary_settings)
             || proxy_auth_tag(&plan, &auth, &req.id) != req.proxy_auth_tag {
             return Err(api_error(StatusCode::CONFLICT, "窗口代理或网络规则已变更，请重新打开"));
         }

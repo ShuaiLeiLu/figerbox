@@ -12,7 +12,7 @@ import {
 import { api } from '../../api';
 import { isMyGoDesktop } from '../../desktopHost';
 import { Field, Modal, Segment, promptDialog } from '../ui';
-import { matchPlatformPreset, ORDINARY_WINDOW_FP } from './profile/constants';
+import { matchPlatformPreset } from './profile/constants';
 import { PlatformPicker } from './profile/PlatformPicker';
 import {
   DELIMITER_OPTIONS,
@@ -436,9 +436,7 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
             `正在创建含 Cookie 窗口 (${i + 1} / ${rowsWithCookie.length})：${item.row.name}`
           );
           try {
-            const fp = isMyGoDesktop
-              ? ORDINARY_WINDOW_FP
-              : await api.randomFingerprint(item.row.osName || 'Windows');
+            const fp = await api.randomFingerprint(item.row.osName || 'Windows');
             const saved = await api.saveBrowser({
               ...item.payload,
               cookie: item.row.cookie,
@@ -667,12 +665,10 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
 
               <Field label="操作系统">
                 <select
-                  disabled={isMyGoDesktop}
-                  value={isMyGoDesktop ? 'local' : osName}
+                  value={osName}
                   onChange={(e) => setOsName(e.target.value)}
                   className="field w-full"
                 >
-                  {isMyGoDesktop && <option value="local">使用本机系统</option>}
                   <option value="Windows">Windows</option>
                   <option value="macOS">macOS</option>
                   <option value="Linux">Linux</option>
@@ -764,12 +760,10 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
 
               <Field label="操作系统">
                 <select
-                  disabled={isMyGoDesktop}
-                  value={isMyGoDesktop ? 'local' : osName}
+                  value={osName}
                   onChange={(e) => setOsName(e.target.value)}
                   className="field w-full"
                 >
-                  {isMyGoDesktop && <option value="local">使用本机系统</option>}
                   <option value="Windows">Windows</option>
                   <option value="macOS">macOS</option>
                   <option value="Linux">Linux</option>
