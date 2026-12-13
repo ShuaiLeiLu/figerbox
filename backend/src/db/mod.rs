@@ -30,6 +30,11 @@ pub struct Database {
 pub struct NativeWindowPlan {
     pub seq: i64,
     pub profile_name: String,
+    pub group_name: String,
+    pub remark: String,
+    pub proxy_method: i64,
+    pub last_ip: String,
+    pub last_country: String,
     pub core_version: String,
     pub url: String,
     pub platform: String,
@@ -674,8 +679,13 @@ impl Database {
                 COALESCE(p.fingerprint_json::jsonb->>'doNotTrack', '0'),
                 p.name,
                 COALESCE(p.fingerprint_json, '{{}}'),
-                COALESCE(p.extra_json, '{{}}')
-            FROM selected p LEFT JOIN proxies px ON p.proxy_method = 3 AND px.id = p.proxy_id
+                COALESCE(p.extra_json, '{{}}'),
+                COALESCE(g.group_name, ''),
+                COALESCE(p.remark, ''),
+                p.proxy_method,
+                COALESCE(p.last_country, '')
+            FROM selected p LEFT JOIN groups g ON p.group_id = g.id AND p.team_id = g.team_id
+                LEFT JOIN proxies px ON p.proxy_method = 3 AND px.id = p.proxy_id
                 AND px.team_id = p.team_id AND (?::bigint <= 2 OR px.is_public = 1)
             CROSS JOIN LATERAL (VALUES (
                 lower(CASE WHEN p.proxy_method = 3 THEN px.proxy_type ELSE p.proxy_type END),
@@ -734,6 +744,11 @@ impl Database {
             pool_revision: r.get_str(28),
             seq: r.get_i64(0),
             profile_name: r.get_str(35),
+            group_name: r.get_str(38),
+            remark: r.get_str(39),
+            proxy_method: r.get_i64(40),
+            last_ip: r.get_str(25),
+            last_country: r.get_str(41),
             core_version: r.get_str(1), url: r.get_str(2), unsupported_options, proxy,
             has_incompatible_fingerprint: false,
             fingerprint_json: r.get_str(36),

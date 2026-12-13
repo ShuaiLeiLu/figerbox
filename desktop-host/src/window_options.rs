@@ -23,8 +23,11 @@ pub fn user_page_url(raw: &str) -> Option<reqwest::Url> {
 
 pub fn validate_startup_urls(urls: &[reqwest::Url]) -> io::Result<()> {
     for url in urls {
-        if url.as_str() != "about:blank" && !(matches!(url.scheme(), "http" | "https") && url.host().is_some()) {
-            return Err(io::Error::other("启动网址须为 HTTP、HTTPS 或 about:blank"));
+        let allowed = url.as_str() == "about:blank"
+            || (matches!(url.scheme(), "http" | "https") && url.host().is_some())
+            || (url.scheme() == "file" && url.path().ends_with(".html"));
+        if !allowed {
+            return Err(io::Error::other("启动网址须为 HTTP、HTTPS、about:blank 或本机工作台页面"));
         }
     }
     Ok(())

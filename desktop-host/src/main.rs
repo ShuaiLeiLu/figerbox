@@ -5,6 +5,7 @@ mod cdp_client;
 mod external_list;
 mod fingerprint_launch;
 mod local_cookies;
+mod workbench_page;
 mod cache_inventory;
 mod cookie_cleanup;
 #[cfg(unix)]

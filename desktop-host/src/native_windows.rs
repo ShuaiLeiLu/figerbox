@@ -90,6 +90,18 @@ struct OpenPlan {
     receipt_scope: Option<String>,
     seq: i64,
     #[serde(default)]
+    profile_name: String,
+    #[serde(default)]
+    group_name: String,
+    #[serde(default)]
+    remark: String,
+    #[serde(default)]
+    proxy_method: i64,
+    #[serde(default)]
+    last_ip: String,
+    #[serde(default)]
+    last_country: String,
+    #[serde(default)]
     platform: String,
     core_version: String,
     cache_dir: Option<PathBuf>,
@@ -1024,6 +1036,91 @@ fn invoke_with_kernel(
     };
     let opened_here = !windows.entries.contains_key(id);
     let profile_dir = root.join(id);
+    let launch_urls = if opened_here && !use_ordinary_settings && request.method != "nativeOpenForRpa" {
+        let open_urls = crate::workbench_page::collect_open_urls(&plan.platform, &plan.url);
+        let primary_url = open_urls.first().cloned().unwrap_or_default();
+        let has_proxy = plan.window_options.proxy.is_some();
+        let proxy_type = plan
+            .window_options
+            .proxy
+            .as_ref()
+            .map(|p| match p.scheme {
+                Scheme::Http => "http",
+                Scheme::Https => "https",
+                Scheme::Socks5 => "socks5",
+                Scheme::Ssh => "ssh",
+            })
+            .unwrap_or("noproxy")
+            .to_owned();
+        let proxy_source_label = if plan.proxy_method == 3 { "代理池" } else { "自有代理" }.to_owned();
+        let ip = resolved_geo
+            .as_ref()
+            .map(|g| g.ip.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| plan.last_ip.clone());
+        let country_name = resolved_geo
+            .as_ref()
+            .map(|g| g.country_name.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| plan.last_country.clone());
+        let city = resolved_geo
+            .as_ref()
+            .map(|g| g.city.clone())
+            .unwrap_or_default();
+        let time_zone = resolved_geo
+            .as_ref()
+            .map(|g| g.time_zone.clone())
+            .filter(|s| !s.is_empty())
+            .or_else(|| plan.fingerprint.as_ref().map(|fp| fp.time_zone.clone()))
+            .unwrap_or_default();
+        let local_cookie_raw = {
+            let local = crate::local_cookies::get_local_cookie(&host.data_dir, id);
+            if !local.trim().is_empty() { local } else { plan.legacy_cookie.clone() }
+        };
+        let fallback_url = if !plan.url.trim().is_empty() { plan.url.as_str() } else { plan.platform.as_str() };
+        let local_cookie_count = if local_cookie_raw.trim().is_empty() {
+            0
+        } else {
+            crate::local_cookies::parse_cookies_for_cdp(&local_cookie_raw, fallback_url).len()
+        };
+        let wb = crate::workbench_page::WorkbenchData {
+            id: id.to_owned(),
+            seq: plan.seq,
+            name: plan.profile_name.clone(),
+            group_name: plan.group_name.clone(),
+            remark: plan.remark.clone(),
+            platform: plan.platform.clone(),
+            username: plan.account.as_ref().map(|a| a.username.clone()).unwrap_or_default(),
+            fa_secret_key: plan.account.as_ref().map(|a| a.fa_secret_key.clone()).unwrap_or_default(),
+            open_urls,
+            primary_url,
+            has_proxy,
+            proxy_type,
+            proxy_source_label,
+            proxy_ok: !has_proxy || !ip.is_empty(),
+            ip,
+            country_name,
+            city,
+            time_zone,
+            core_version: kernel_major.to_string(),
+            os_name: plan
+                .fingerprint
+                .as_ref()
+                .map(|fp| fp.os_name.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Windows".into()),
+            local_cookie_count,
+        };
+        match crate::workbench_page::write_workbench_page(&host.data_dir, &wb)
+            .ok()
+            .and_then(|path| reqwest::Url::from_file_path(path).ok())
+        {
+            Some(wb_url) => vec![wb_url],
+            None => urls,
+        }
+    } else {
+        urls
+    };
     let window = match windows.entries.entry(id.to_owned()) {
         std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
         std::collections::hash_map::Entry::Vacant(entry) => entry.insert(Window {
@@ -1057,7 +1154,7 @@ fn invoke_with_kernel(
                 id,
                 &kernel_path,
                 kernel_major,
-                &urls,
+                &launch_urls,
                 &plan.window_options,
                 #[cfg(unix)]
                 legacy.as_ref(),

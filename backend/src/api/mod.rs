@@ -939,9 +939,34 @@ async fn browser_open_plan(
     let settings: Value = serde_json::from_str(settings.as_deref().unwrap_or("{}"))
         .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "团队书签配置格式异常"))?;
     let (active, _, active_launch_id) = st.browser.native_recovery_status(&req.id, &auth.user).await;
+    let window_options = json!({
+        "position": position,
+        "size": size,
+        "muteAudio": plan.mute_audio,
+        "disableGpu": plan.disable_gpu,
+        "proxy": plan.proxy,
+        "flags": plan.flags,
+        "blockImages": plan.block_images,
+        "restrictAutoplay": plan.restrict_autoplay,
+        "preferences": {
+            "disableNotifications": plan.disable_notifications,
+            "disableClipboard": plan.disable_clipboard,
+            "disableTranslatePopup": plan.disable_translate_popup,
+            "memorySaver": plan.memory_saver,
+            "disablePasswordPrompt": plan.disable_password_prompt,
+            "backgroundMode": plan.background_mode,
+            "blockGeolocation": plan.block_geolocation,
+            "geolocationSetting": plan.geolocation_setting,
+            "doNotTrack": plan.do_not_track,
+        },
+        "bookmarks": settings["bookmarks"].as_array().cloned().unwrap_or_default(),
+        "replaceBookmarks": settings["bookmarksMode"] == "replace",
+    });
     let mut data = json!({
-        "id": req.id, "seq": plan.seq, "profileName": plan.profile_name, "platform": plan.platform,
-        "coreVersion": plan.core_version, "cacheDir": cache_dir, "url":plan.url,
+        "id": req.id, "seq": plan.seq, "profileName": plan.profile_name, "groupName": plan.group_name,
+        "remark": plan.remark, "proxyMethod": plan.proxy_method, "lastIp": plan.last_ip, "lastCountry": plan.last_country,
+        "platform": plan.platform,
+        "coreVersion": plan.core_version, "cacheDir": cache_dir, "url": plan.url,
         "startupUrls": crate::fingerprint::native_startup_urls(&plan.platform, &plan.url),
         "fingerprint": fp,
         "account": {
@@ -952,18 +977,11 @@ async fn browser_open_plan(
         "legacyCookie": plan.legacy_cookie,
         "proxyBlacklist": settings["proxyBlacklist"].as_str().unwrap_or(""),
         "autoFillCredentials": settings["autoFillCredentials"].as_array().cloned().unwrap_or_default(),
-        "proxyAuthTag":proxy_auth_tag(&plan, &auth, &req.id), "proxyCredentials":plan.proxy_credentials,
-        "cleanup":plan.cleanup, "requireProxyCheck":plan.require_proxy_check, "networkGuard":plan.network_guard,
-        "active":active, "activeLaunchId":active_launch_id.map(|id| id.to_string()),
-        "receiptScope":native_receipt_scope(&auth),
-        "windowOptions": {"position":position,"size":size,"muteAudio":plan.mute_audio,"disableGpu":plan.disable_gpu,"proxy":plan.proxy,"flags":plan.flags,
-            "blockImages":plan.block_images, "restrictAutoplay":plan.restrict_autoplay,
-            "preferences":{"disableNotifications":plan.disable_notifications,"disableClipboard":plan.disable_clipboard,
-                "disableTranslatePopup":plan.disable_translate_popup,"memorySaver":plan.memory_saver,
-                "disablePasswordPrompt":plan.disable_password_prompt,"backgroundMode":plan.background_mode,
-                "blockGeolocation":plan.block_geolocation,"geolocationSetting":plan.geolocation_setting,"doNotTrack":plan.do_not_track},
-            "bookmarks":settings["bookmarks"].as_array().cloned().unwrap_or_default(),
-            "replaceBookmarks":settings["bookmarksMode"] == "replace"},
+        "proxyAuthTag": proxy_auth_tag(&plan, &auth, &req.id), "proxyCredentials": plan.proxy_credentials,
+        "cleanup": plan.cleanup, "requireProxyCheck": plan.require_proxy_check, "networkGuard": plan.network_guard,
+        "active": active, "activeLaunchId": active_launch_id.map(|id| id.to_string()),
+        "receiptScope": native_receipt_scope(&auth),
+        "windowOptions": window_options,
         "launchId": uuid::Uuid::new_v4().to_string()
     });
     if req.use_ordinary_settings {
