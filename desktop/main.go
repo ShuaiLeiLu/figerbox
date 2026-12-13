@@ -254,10 +254,15 @@ func (s *Shell) ensureTray(win *mygo.Window) bool {
 }
 func (s *Shell) Invoke(method string, params map[string]any) (map[string]any, error) {
 	switch method {
-	case "fetchExternalLocalApi", "detectExternalBrowsers", "checkAgent", "checkProxyById", "nativeListOpened", "nativeActivateOpened", "nativeOpenUrls", "nativeSyncStatus", "nativeStartSync", "nativeStopSync", "nativePauseSync", "nativeArrangeSyncTargets", "arrangeFlexable", "arrangeCustom", "getLocalProfileCookie", "saveLocalProfileCookie", "backupLocalProfileCookie", "restoreLocalProfileCookie", "exportLiveCookies":
+	case "fetchExternalLocalApi", "deepCaptureExternalProfiles", "detectExternalBrowsers", "checkAgent", "checkProxyById", "nativeListOpened", "nativeActivateOpened", "nativeOpenUrls", "nativeSyncStatus", "nativeStartSync", "nativeStopSync", "nativePauseSync", "nativeArrangeSyncTargets", "arrangeFlexable", "arrangeCustom", "getLocalProfileCookie", "saveLocalProfileCookie", "backupLocalProfileCookie", "restoreLocalProfileCookie", "exportLiveCookies", "syncStatus", "syncStart", "syncStop", "syncPause", "syncInputText", "syncTabsAction", "stopRpaTask":
 		s.authMu.RLock()
 		defer s.authMu.RUnlock()
 		return s.host.invoke(method, params)
+	case "runRpaTask":
+		s.authMu.RLock()
+		defer s.authMu.RUnlock()
+		merged := map[string]any{"task": params["task"], "chosenCacheDir": s.chosenCacheDir}
+		return s.host.invoke(method, merged)
 	case "nativeRunRpa", "nativeRpaProgress", "nativeStopRpa":
 		s.authMu.RLock()
 		defer s.authMu.RUnlock()

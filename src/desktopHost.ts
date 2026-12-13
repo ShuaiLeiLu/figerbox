@@ -94,7 +94,16 @@ function createMyGoBridge(): DesktopBridge {
     restoreLocalProfileCookie: id => call('Invoke','restoreLocalProfileCookie',{id}),
     cloudSyncPush: id => call('Invoke', 'cloudSyncPush', {id}),
     fetchExternalLocalApi: async options => (await call<{items: Awaited<ReturnType<DesktopBridge['fetchExternalLocalApi']>>}>('Invoke','fetchExternalLocalApi',options)).items,
+    deepCaptureExternalProfiles: async options => (await call<{items: Awaited<ReturnType<DesktopBridge['deepCaptureExternalProfiles']>>}>('Invoke','deepCaptureExternalProfiles',options)).items,
     detectExternalBrowsers: () => call('Invoke', 'detectExternalBrowsers', {}),
+    syncStatus: () => call('Invoke', 'syncStatus', {}),
+    syncStart: opts => call('Invoke', 'syncStart', opts),
+    syncStop: () => call('Invoke', 'syncStop', {}),
+    syncPause: paused => call('Invoke', 'syncPause', { paused }),
+    syncInputText: opts => call('Invoke', 'syncInputText', opts),
+    syncTabsAction: opts => call('Invoke', 'syncTabsAction', opts),
+    runRpaTask: task => call('Invoke', 'runRpaTask', { task }),
+    stopRpaTask: taskId => call('Invoke', 'stopRpaTask', { taskId }),
     setAuthToken: async token => {
       if (session !== token) {
         session = token;

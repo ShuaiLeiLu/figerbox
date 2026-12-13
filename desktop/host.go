@@ -185,8 +185,10 @@ func (h *hostClient) invoke(method string, params map[string]any) (map[string]an
 		timeout = 0 // Rust closes the owned processes and confirms their exits.
 	case "nativeResetOpening":
 		timeout = 0 // Reconnecting windows uses the Rust service request deadlines.
-	case "fetchExternalLocalApi", "checkAgent", "checkProxyById":
+	case "fetchExternalLocalApi", "deepCaptureExternalProfiles", "checkAgent", "checkProxyById":
 		timeout = 0 // The Rust diagnostic and each HTTP request have their own deadlines.
+	case "syncStatus", "syncStart", "syncStop", "syncPause", "syncInputText", "syncTabsAction", "runRpaTask", "stopRpaTask":
+		timeout = 0 // CDP sync and RPA commands manage their own deadlines.
 	case "nativeRunRpa", "nativeRpaProgress", "nativeStopRpa", "nativeManualTabs",
 		"nativePreviewMasterTab", "nativeApplyMasterTab", "nativeInsertSyncText":
 		timeout = 0 // Each Rust service request has its own deadline.

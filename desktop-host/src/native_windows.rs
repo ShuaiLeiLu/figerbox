@@ -528,6 +528,31 @@ fn can_load_manual_tabs(path: &std::path::Path) -> bool {
         && path.join("worker.js").is_file()
 }
 
+#[derive(Clone)]
+pub(crate) struct OpenedEndpoint {
+    pub seq: i64,
+    pub ws: String,
+    pub http: String,
+}
+
+pub(crate) fn opened_cdp_endpoints(host: &Host, session: &str) -> HashMap<String, OpenedEndpoint> {
+    let mut windows = host.windows.lock().unwrap();
+    let mut out = HashMap::new();
+    for (id, w) in &mut windows.entries {
+        if w.session == session && w.registered && w.process.running().unwrap_or(false) {
+            out.insert(
+                id.clone(),
+                OpenedEndpoint {
+                    seq: w.seq,
+                    ws: w.ws_endpoint.clone(),
+                    http: w.http_endpoint.clone(),
+                },
+            );
+        }
+    }
+    out
+}
+
 pub(super) fn invoke(host: &Arc<Host>, request: &Request) -> io::Result<Value> {
     match request.method.as_str() {
         "nativePrepareQuit" => host.jobs.reset(),

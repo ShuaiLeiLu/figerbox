@@ -2,6 +2,8 @@
 use fingerbox_host::cache_paths;
 mod browser_inventory;
 mod cdp_client;
+mod cdp_rpa;
+mod cdp_sync;
 mod external_list;
 mod fingerprint_launch;
 mod local_cookies;
@@ -89,6 +91,8 @@ struct Host {
     windows: Mutex<native_windows::Windows>,
     jobs: native_windows::queue::Jobs,
     manual_rpa: native_windows::manual_rpa::Runs,
+    cdp_sync: cdp_sync::CdpSynchronizer,
+    cdp_rpa: cdp_rpa::CdpRpaRunner,
     manual_tabs: tab_control::TabControl,
     manual_tab_assets: PathBuf,
 }
@@ -375,12 +379,22 @@ impl Host {
                 browser_inventory::detect(self.local_api.status())
             }
             "fetchExternalLocalApi" if request.logged_in => external_list::fetch(&request.params),
+            "deepCaptureExternalProfiles" if request.logged_in => external_list::deep_capture(&request.params),
+            "syncStatus" if request.logged_in => Ok(self.cdp_sync.status()),
+            "syncStart" if request.logged_in => cdp_sync::CdpSynchronizer::start(self, request),
+            "syncStop" if request.logged_in => Ok(self.cdp_sync.stop()),
+            "syncPause" if request.logged_in => Ok(self.cdp_sync.pause(request.params["paused"].as_bool().unwrap_or(false))),
+            "syncInputText" if request.logged_in => cdp_sync::CdpSynchronizer::input_text(self, request),
+            "syncTabsAction" if request.logged_in => cdp_sync::CdpSynchronizer::tabs_action(self, request),
+            "runRpaTask" if request.logged_in => cdp_rpa::CdpRpaRunner::run_task(self, request),
+            "stopRpaTask" if request.logged_in => Ok(self.cdp_rpa.stop(request.params["taskId"].as_str().unwrap_or(""))),
             "checkAgent" | "checkProxyById" => proxy_check::run(self, request),
             #[cfg(windows)]
             "cloudSyncPush" | "cloudSyncPull" => profile_sync::run(self, request),
             #[cfg(unix)]
             "cloudSyncPush" | "cloudSyncPull" => profile_sync_unix::run(self, request),
             "nativeResetOpening" => {
+                self.cdp_sync.stop();
                 self.jobs.reset();
                 self.manual_rpa.cancel_all();
                 self.windows.lock().unwrap().reset_session(&request.session);
@@ -418,6 +432,7 @@ impl Host {
             | "arrangeFlexable"
             | "arrangeCustom" => native_windows::invoke(self, request),
             "nativePrepareQuit" => {
+                self.cdp_sync.stop();
                 self.local_api.set_quitting(true);
                 self.manual_rpa.cancel_all();
                 let result = native_windows::invoke(self, request);
@@ -549,6 +564,8 @@ fn main() -> io::Result<()> {
         windows: Mutex::default(),
         jobs: Default::default(),
         manual_rpa: Default::default(),
+        cdp_sync: Default::default(),
+        cdp_rpa: Default::default(),
         manual_tabs: Default::default(),
         manual_tab_assets: runtime.join("manual-tabs"),
     });

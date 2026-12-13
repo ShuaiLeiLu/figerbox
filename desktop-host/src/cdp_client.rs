@@ -46,7 +46,7 @@ pub fn wait_for_cdp(
     }
 }
 
-fn first_page_ws(http_endpoint: &str) -> io::Result<Option<String>> {
+pub fn list_pages(http_endpoint: &str) -> io::Result<Vec<Value>> {
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(3))
@@ -59,18 +59,73 @@ fn first_page_ws(http_endpoint: &str) -> io::Result<Option<String>> {
         .map_err(io::Error::other)?
         .json()
         .map_err(io::Error::other)?;
-    for target in &targets {
-        if target.get("type").and_then(Value::as_str) == Some("page") {
-            if let Some(ws) = target
-                .get("webSocketDebuggerUrl")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                return Ok(Some(ws.to_owned()));
-            }
-        }
-    }
-    Ok(None)
+    Ok(targets
+        .into_iter()
+        .filter(|t| t.get("type").and_then(Value::as_str) == Some("page"))
+        .collect())
+}
+
+pub fn first_page(http_endpoint: &str) -> io::Result<Option<Value>> {
+    let pages = list_pages(http_endpoint)?;
+    Ok(pages.into_iter().next())
+}
+
+fn first_page_ws(http_endpoint: &str) -> io::Result<Option<String>> {
+    Ok(first_page(http_endpoint)?.and_then(|target| {
+        target
+            .get("webSocketDebuggerUrl")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    }))
+}
+
+pub fn eval_on_page(http_endpoint: &str, expression: &str) -> io::Result<Value> {
+    let Some(page_ws) = first_page_ws(http_endpoint)? else {
+        return Err(io::Error::other("未找到可调试的浏览器标签页"));
+    };
+    cdp_send(
+        &page_ws,
+        "Runtime.evaluate",
+        json!({
+            "expression": expression,
+            "awaitPromise": false,
+            "returnByValue": true,
+        }),
+        Duration::from_secs(6),
+    )
+}
+
+pub fn dispatch_mouse(http_endpoint: &str, event_type: &str, x: i64, y: i64) -> io::Result<()> {
+    let Some(page_ws) = first_page_ws(http_endpoint)? else {
+        return Ok(());
+    };
+    let _ = cdp_send(
+        &page_ws,
+        "Input.dispatchMouseEvent",
+        json!({
+            "type": event_type,
+            "x": x,
+            "y": y,
+            "button": "left",
+            "clickCount": 1,
+        }),
+        Duration::from_secs(3),
+    )?;
+    Ok(())
+}
+
+pub fn navigate_page(http_endpoint: &str, url: &str) -> io::Result<()> {
+    let Some(page_ws) = first_page_ws(http_endpoint)? else {
+        return Err(io::Error::other("未找到可导航的浏览器标签页"));
+    };
+    let _ = cdp_send(
+        &page_ws,
+        "Page.navigate",
+        json!({ "url": url }),
+        Duration::from_secs(6),
+    )?;
+    Ok(())
 }
 
 fn parse_loopback_ws_url(ws_url: &str) -> io::Result<(String, u16, String)> {

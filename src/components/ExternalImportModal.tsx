@@ -186,7 +186,6 @@ function normalizeClientObject(item: Record<string, unknown>, source: string): N
     proxyPassword,
     fingerprint: {},
   };
-  if (isMyGoDesktop) return profile;
 
   const fpObj = (item.browserFingerPrint || item.fingerprint_config || item.fingerprint || item.fingerPrint || {}) as Record<string, unknown>;
   const webglCfg = (fpObj.webgl_config || item.webglInfo || {}) as Record<string, unknown>;
@@ -260,7 +259,7 @@ function parseExternalText(text: string, source: string): NormalizedExternalProf
   }
 
   // 2. CSV / TSV
-  const lines = (isMyGoDesktop ? splitCsvRecords(trimmed) : trimmed.split(/\r?\n/)).filter((l) => l.trim());
+  const lines = splitCsvRecords(trimmed).filter((l) => l.trim());
   if (lines.length < 2) throw new Error('CSV/TSV 至少需要包含表头行与 1 行数据');
   const sep = lines[0].includes('\t') ? '\t' : ',';
   const headers = parseCsvLine(lines[0].replace(/^\uFEFF/, ''), sep);
@@ -295,7 +294,6 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
   const [customMethod, setCustomMethod] = useState<'GET' | 'POST'>('POST');
   const [fetching, setFetching] = useState(false);
   const sourceGeneration = useRef(0);
-  const metadataOnly = isMyGoDesktop && tab === 'api';
   const invalidatePreview = useCallback(() => {
     sourceGeneration.current++;
     setFetching(false);
@@ -572,7 +570,7 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
     let syncedProxies = 0;
     let syncedCookies = 0;
     let localSaveFailures = 0;
-    const collectedCreds: AutoFillCredential[] = isMyGoDesktop ? [] : [...extraChromeCreds];
+    const collectedCreds: AutoFillCredential[] = [...extraChromeCreds];
 
     const groupCache = new Map<string, string>();
     for (const g of groups) {
@@ -593,7 +591,7 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
         let item = chosen[i];
         // Auto deep-capture real hardware fingerprint + full HttpOnly cookies if not already captured
         if (
-          !isMyGoDesktop && autoDeepCapture &&
+          autoDeepCapture &&
           tab === 'api' &&
           ['yunlogin', 'bitbrowser', 'adspower'].includes(provider) &&
           desktopHost?.deepCaptureExternalProfiles &&
@@ -841,13 +839,13 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
                 <span>导出文件导入 (CSV/JSON)</span>
               </span>,
             ],
-            ...(!isMyGoDesktop ? [[
+            [
               'probe',
               <span key="probe" className="inline-flex items-center gap-1.5">
                 <Terminal className="w-3.5 h-3.5" />
                 <span>运行时指纹采集</span>
               </span>,
-            ] as const] : []),
+            ],
           ]}
         />
       </div>
@@ -954,7 +952,7 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
           </div>
 
           <p className="text-fine text-ink-60">
-            {isMyGoDesktop ? '请开启来源客户端的本地 API。轻量版可预览名称、分组、平台、启动网址、备注和标签，导入后使用普通窗口配置。' : '请先在本机打开目标浏览器并开启 Local API，也可以通过导出文件导入。'}
+            请先在本机打开目标浏览器并开启 Local API，也可以通过导出文件或运行时采集导入。
           </p>
         </div>
       )}
@@ -988,18 +986,11 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
               if (isMyGoDesktop) invalidatePreview();
               setFileText(e.target.value);
             }}
-            placeholder={isMyGoDesktop
-              ? '粘贴 CSV、TSV 或 JSON 内容，也可直接选择导出文件。'
-              : '直接选择文件，或粘贴 CSV / JSON 内容。\n自动识别中英文列名：店铺名称/窗口名称、分组、代理类型、代理IP、代理端口、代理账号、代理密码、UA、分辨率、WebGL厂商、WebGL显卡、时区、语言、Cookie、备注等（Excel 表格请先另存为 CSV UTF-8）'}
+            placeholder={'直接选择文件，或粘贴 CSV / JSON 内容。\n自动识别中英文列名：店铺名称/窗口名称、分组、代理类型、代理IP、代理端口、代理账号、代理密码、UA、分辨率、WebGL厂商、WebGL显卡、时区、语言、Cookie、备注等（Excel 表格请先另存为 CSV UTF-8）'}
             className="field w-full font-mono text-fine"
           />
-          {isMyGoDesktop && (
-            <p className="text-fine text-ink-60">
-              可导入窗口名称、分组、平台、账号名称、启动网址、代理、备注和标签。历史文件中的 Cookie、网站密码、2FA 密钥和指纹配置会跳过。
-            </p>
-          )}
           <div className="flex justify-end">
-            <button type="button" disabled={isMyGoDesktop && !fileText.trim()} onClick={handleParseFile} className="btn btn-primary">
+            <button type="button" disabled={!fileText.trim()} onClick={handleParseFile} className="btn btn-primary">
               解析并预览
             </button>
           </div>
@@ -1007,7 +998,7 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
       )}
 
       {/* Tab 3: Runtime Fingerprint Probe */}
-      {!isMyGoDesktop && tab === 'probe' && (
+      {tab === 'probe' && (
         <div className="space-y-3">
           <div className="panel space-y-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -1058,7 +1049,7 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
               </span>
             </div>
             <div className="flex items-center gap-2 flex-wrap text-fine">
-              {!isMyGoDesktop && tab === 'api' && ['yunlogin', 'bitbrowser', 'adspower'].includes(provider) && (
+              {tab === 'api' && ['yunlogin', 'bitbrowser', 'adspower'].includes(provider) && (
                 <button
                   type="button"
                   disabled={capturing || importing || selectedIdx.size === 0}
@@ -1070,13 +1061,13 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
                   <span>{capturing ? '采集中...' : '深度采集指纹与Cookie'}</span>
                 </button>
               )}
-              {!isMyGoDesktop && <label className="btn btn-pearl btn-sm cursor-pointer">
+              <label className="btn btn-pearl btn-sm cursor-pointer">
                 <Upload className="w-3.5 h-3.5 text-ink-60" />
                 <span>
                   {extraChromeCreds.length > 0 ? `已附加 Chrome 密码 (${extraChromeCreds.length})` : '附加 Chrome 密码 CSV'}
                 </span>
                 <input type="file" accept=".csv,.tsv,.txt" onChange={handleChromePwdUpload} className="hidden" />
-              </label>}
+              </label>
               <span className="text-ink-60">目标分组：</span>
               <select
                 value={targetGroupMode}
@@ -1095,8 +1086,8 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
           </div>
 
           {/* All-in-one sync checkboxes */}
-          {!metadataOnly && <div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-3.5 py-2.5 rounded-sm bg-parchment border border-black/[0.04] text-fine text-ink-80">
-            {!isMyGoDesktop && tab === 'api' && ['yunlogin', 'bitbrowser', 'adspower'].includes(provider) && (
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-3.5 py-2.5 rounded-sm bg-parchment border border-black/[0.04] text-fine text-ink-80">
+            {tab === 'api' && ['yunlogin', 'bitbrowser', 'adspower'].includes(provider) && (
               <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-primary">
                 <input
                   type="checkbox"
@@ -1114,27 +1105,23 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
               />
               <span>代理同步入代理池并绑定</span>
             </label>
-            {!isMyGoDesktop && (
-              <>
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={syncAccountToAutoFill}
-                    onChange={(e) => setSyncAccountToAutoFill(e.target.checked)}
-                  />
-                  <span>账号密码同步入自动填充库</span>
-                </label>
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={syncCookieBackup}
-                    onChange={(e) => setSyncCookieBackup(e.target.checked)}
-                  />
-                  <span>保留 Cookie（仅存本机，不上传服务端，启动自动注入）</span>
-                </label>
-              </>
-            )}
-          </div>}
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={syncAccountToAutoFill}
+                onChange={(e) => setSyncAccountToAutoFill(e.target.checked)}
+              />
+              <span>账号密码同步入自动填充库</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={syncCookieBackup}
+                onChange={(e) => setSyncCookieBackup(e.target.checked)}
+              />
+              <span>保留 Cookie（仅存本机，不上传服务端，启动自动注入）</span>
+            </label>
+          </div>
 
           <div className="max-h-[240px] overflow-auto rounded-md border border-hairline">
             <table className="data-table">
@@ -1151,9 +1138,9 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
                   </th>
                   <th>窗口名称</th>
                   <th>平台账号</th>
-                  <th>{isMyGoDesktop ? '启动网址' : '系统 / 硬件指纹'}</th>
+                  <th>系统 / 硬件指纹</th>
                   <th>代理</th>
-                  {!isMyGoDesktop && <th className="text-center !pr-3">Cookie</th>}
+                  <th className="text-center !pr-3">Cookie</th>
                 </tr>
               </thead>
               <tbody>
@@ -1179,7 +1166,7 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
                       {item.groupName && <span className="ml-1.5 tag">{item.groupName}</span>}
                     </td>
                     <td className="text-ink-80 max-w-[130px] truncate" title={item.username || ''}>
-                      {isMyGoDesktop ? [item.platform, item.username].filter(Boolean).join(' · ') || '—' : item.username ? (
+                      {item.username ? (
                         <span className="inline-flex items-center gap-1">
                           <span>{item.username}</span>
                           {item.faSecretKey && <span className="tag tag-warning">2FA</span>}
@@ -1188,9 +1175,7 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
                         <span className="text-ink-48">—</span>
                       )}
                     </td>
-                    {isMyGoDesktop ? (
-                      <td className="text-ink-60 text-fine max-w-[230px] truncate" title={item.url}>{item.url || '—'}</td>
-                    ) : <td
+                    <td
                       className="text-ink-60 text-fine max-w-[230px] truncate"
                       title={[
                         item.fingerprint.osName || 'Windows',
@@ -1210,11 +1195,11 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
                       ]
                         .filter(Boolean)
                         .join(' · ')}
-                    </td>}
+                    </td>
                     <td className="text-ink-60 font-mono text-micro tnum">
                       {item.host && item.port ? `${item.proxyType}://${item.host}:${item.port}` : '直连'}
                     </td>
-                    {!isMyGoDesktop && <td className="text-center !pr-3">
+                    <td className="text-center !pr-3">
                       {item.cookie ? (
                         <span className="tag tag-success">
                           {(() => {
@@ -1228,7 +1213,7 @@ export const ExternalImportModal: React.FC<ExternalImportModalProps> = ({
                       ) : (
                         <span className="text-ink-48">—</span>
                       )}
-                    </td>}
+                    </td>
                   </tr>
                 ))}
               </tbody>

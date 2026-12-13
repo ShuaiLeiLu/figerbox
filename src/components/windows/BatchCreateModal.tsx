@@ -10,7 +10,6 @@ import {
   Upload,
 } from 'lucide-react';
 import { api } from '../../api';
-import { isMyGoDesktop } from '../../desktopHost';
 import { Field, Modal, Segment, promptDialog } from '../ui';
 import { matchPlatformPreset } from './profile/constants';
 import { PlatformPicker } from './profile/PlatformPicker';
