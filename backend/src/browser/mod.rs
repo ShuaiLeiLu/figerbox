@@ -60,6 +60,10 @@ impl WindowOwner {
         }
     }
 
+    fn is_native(&self) -> bool {
+        self.native_team_id.is_some()
+    }
+
     fn matches_native(&self, user: &UserAccount) -> bool {
         self.account_id == user.id && self.native_team_id.as_deref() == Some(user.team_id.as_str())
     }
@@ -84,8 +88,6 @@ impl BrowserStateStore {
             && window.id == id
             && window.pid == pid
             && window.launch_id == Some(launch_id)
-            && window.ws_endpoint.is_empty()
-            && window.http_endpoint.is_empty()
             && registered.matches_native(owner))
         .then_some((window.seq, registered.durable))
     }
@@ -211,7 +213,10 @@ impl BrowserManager {
     pub async fn record_external_opened(&self, owner: &str, window: RunningBrowser) -> Result<()> {
         {
             let mut st = self.state.lock().await;
-            anyhow::ensure!(!st.opened.get(&window.id).is_some_and(|old| old.ws_endpoint.is_empty()), "窗口已由本机客户端打开");
+            anyhow::ensure!(
+                !st.external_owners.get(&window.id).is_some_and(WindowOwner::is_native),
+                "窗口已由本机客户端打开"
+            );
             st.opening_ids.remove(&window.id);
             st.external_owners.insert(window.id.clone(), WindowOwner::legacy(owner));
             if st.opened.get(&window.id).is_some_and(|old| old.ws_endpoint == window.ws_endpoint) {
@@ -231,10 +236,7 @@ impl BrowserManager {
         recovery_receipt: bool,
     ) -> Result<()> {
         anyhow::ensure!(
-            window.pid != 0
-                && window.launch_id.is_none_or(|id| !id.is_nil())
-                && window.ws_endpoint.is_empty()
-                && window.http_endpoint.is_empty(),
+            window.pid != 0 && window.launch_id.is_none_or(|id| !id.is_nil()),
             "原生窗口启动身份无效"
         );
         let durable_launch = if recovery_receipt {
@@ -247,8 +249,6 @@ impl BrowserManager {
             anyhow::ensure!(
                 current.pid == window.pid
                     && current.launch_id == window.launch_id
-                    && current.ws_endpoint.is_empty()
-                    && current.http_endpoint.is_empty()
                     && state.external_owners.get(&window.id)
                         .is_some_and(|registered| registered.matches_native(owner)),
                 "窗口已由另一个桌面进程打开"
@@ -296,8 +296,7 @@ impl BrowserManager {
         let mut state = self.state.lock().await;
         let reported: HashSet<_> = windows.iter().map(|window| window.id.as_str()).collect();
         let closed: Vec<_> = state.external_owners.iter()
-            .filter(|(id, user)| user.account_id == owner && !reported.contains(id.as_str())
-                && state.opened.get(*id).is_some_and(|w| !w.ws_endpoint.is_empty()))
+            .filter(|(id, user)| user.account_id == owner && !user.is_native() && !reported.contains(id.as_str()))
             .map(|(id, _)| id.clone())
             .collect();
         for id in closed {
@@ -307,7 +306,7 @@ impl BrowserManager {
             }
         }
         for window in windows {
-            if state.opened.get(&window.id).is_some_and(|old| old.ws_endpoint.is_empty()) {
+            if state.external_owners.get(&window.id).is_some_and(WindowOwner::is_native) {
                 continue;
             }
             state.external_owners.insert(window.id.clone(), WindowOwner::legacy(owner));
@@ -347,7 +346,7 @@ impl BrowserManager {
             return Ok(false);
         }
         anyhow::ensure!(registered_owner.account_id == owner.id, "窗口由其他账号的桌面客户端打开");
-        if pid.is_none() && st.opened.get(id).is_some_and(|current| current.ws_endpoint.is_empty()) {
+        if pid.is_none() && registered_owner.is_native() {
             return Ok(false);
         }
         if pid.is_some_and(|pid| st.opened.get(id).is_none_or(|current| pid != current.pid)) {
@@ -419,7 +418,6 @@ impl BrowserManager {
         let opening = state.opening_ids.contains(id);
         let active = opening || state.opened.contains_key(id);
         let launch_id = state.opened.get(id)
-            .filter(|window| window.http_endpoint.is_empty() && window.ws_endpoint.is_empty())
             .filter(|_| state.external_owners.get(id).is_some_and(|recorded| recorded.matches_native(owner)))
             .and_then(|window| window.launch_id);
         (active, opening, launch_id)
