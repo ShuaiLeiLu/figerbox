@@ -5,7 +5,19 @@
     "sizeMb": 184,
     "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/150.0.7871.186/ungoogled-chromium_150.0.7871.186-1.1_windows_x64.zip",
     "sha256": {
-      "win32": "4d549c326e51ebbabf562fd365eb5380d9d4a81200da2c60f075c688d9a77e03"
+      "win32": "4d549c326e51ebbabf562fd365eb5380d9d4a81200da2c60f075c688d9a77e03",
+      "linux": "48eff860053efd9ad498d51370f0a1f59f983df39c02a72ad2a8682cdead4055",
+      "linux-aarch64": "ba26ebca80a2f1474f8a1f525e77d9f62e1f02f2cee4973815e0c696365bf565"
+    },
+    "unixArchives": {
+      "linux-x86_64": {
+        "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/150.0.7871.186/ungoogled-chromium-150.0.7871.186-1-x86_64_linux.tar.xz",
+        "bytes": 145806232
+      },
+      "linux-aarch64": {
+        "url": "https://github.com/ShuaiLeiLu/figerbox/releases/download/kernel-150.0.7871.186-linux-arm64/ungoogled-chromium-150.0.7871.186-1-aarch64_linux.tar.xz",
+        "bytes": 112949956
+      }
     }
   },
   {
