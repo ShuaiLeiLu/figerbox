@@ -30,6 +30,10 @@ pub(crate) fn archive_for_platform(entry: &Entry) -> Option<Archive<'_>> {
             let archive = entry.unix_archives.get("linux-x86_64")?;
             ("linux", archive.url.as_str(), archive.bytes, true)
         }
+        ("linux", "aarch64") => {
+            let archive = entry.unix_archives.get("linux-aarch64")?;
+            ("linux-aarch64", archive.url.as_str(), archive.bytes, true)
+        }
         ("macos", "aarch64") => {
             let archive = entry.unix_archives.get("macos-aarch64")?;
             ("darwin", archive.url.as_str(), archive.bytes, true)

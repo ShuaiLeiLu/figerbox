@@ -121,7 +121,11 @@ try {
       } finally {
         rmSync(validationRoot, { recursive: true, force: true, maxRetries: 3 });
       }
-      kernelArchive = { file, bytes: unixArchive.bytes, sha256: offlineEntry.sha256[process.platform].toLowerCase() };
+      kernelArchive = {
+        file,
+        bytes: unixArchive.bytes,
+        sha256: (offlineEntry.sha256[unixArchiveKey] ?? offlineEntry.sha256[process.platform]).toLowerCase(),
+      };
     } else {
       const target = path.join(resources, 'runtime', 'chrome-bin', offlineEntry.major);
       if (archive) {

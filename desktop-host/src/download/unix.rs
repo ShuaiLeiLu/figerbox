@@ -75,9 +75,18 @@ fn unpack_tar(file: fs::File, target: &Path) -> io::Result<()> {
 fn check_architecture(mut file: fs::File) -> io::Result<()> {
     let mut header = [0; 20];
     file.read_exact(&mut header)?;
-    // ELF64, little endian, EM_X86_64.
-    if &header[..6] != b"\x7fELF\x02\x01" || header[18..20] != [62, 0] {
-        return Err(io::Error::other("内核程序架构与 Linux x64 不匹配"));
+    // ELF64, little endian, EM_X86_64 (62) or EM_AARCH64 (183).
+    let (expected_machine, label) = match std::env::consts::ARCH {
+        "x86_64" => ([62, 0], "Linux x64"),
+        "aarch64" => ([183, 0], "Linux ARM64"),
+        arch => {
+            return Err(io::Error::other(format!(
+                "当前 Linux 架构 {arch} 不支持内核检查"
+            )))
+        }
+    };
+    if &header[..6] != b"\x7fELF\x02\x01" || header[18..20] != expected_machine {
+        return Err(io::Error::other(format!("内核程序架构与 {label} 不匹配")));
     }
     Ok(())
 }
