@@ -46,17 +46,20 @@ function describeAsset(filename) {
   const f = filename.toLowerCase();
   if (f === 'update-manifest.json') return { platform: '客户端内更新', desc: 'Ed25519 签名更新清单（供客户端内一键更新自动拉取校验）' };
   if (f.startsWith('fingerbox-lite-') && f.endsWith('.exe')) {
-    return { platform: 'Windows (x64 轻量版)', desc: f.includes('offline') ? 'MyGo 离线安装包（内置 Chromium 148 内核）' : 'MyGo 在线安装包（首次打开按需拉取 Chromium 内核）' };
+    const archLabel = f.includes('arm64') ? 'Windows (ARM64)' : 'Windows (x64)';
+    return { platform: archLabel, desc: f.includes('offline') ? 'MyGo 离线安装包（内置 Chromium 148 内核）' : 'MyGo 在线安装包（首次打开按需拉取 Chromium 内核）' };
   }
   if (f.startsWith('fingerbox-lite-') && f.endsWith('.dmg')) {
-    const archLabel = f.includes('arm64') ? 'macOS (Apple Silicon 轻量版)' : 'macOS (Intel x64 轻量版)';
+    const archLabel = f.includes('arm64') ? 'macOS (Apple Silicon)' : 'macOS (Intel x64)';
     return { platform: archLabel, desc: f.includes('offline') ? 'MyGo 离线 DMG 安装镜像' : 'MyGo 在线 DMG 安装镜像' };
   }
   if (f.startsWith('fingerbox-lite-') && f.endsWith('.tar.gz')) {
-    return { platform: 'Linux (x64 轻量版)', desc: 'MyGo 便携归档（支持客户端内无感一键更新）' };
+    const archLabel = f.includes('arm64') ? 'Linux (ARM64)' : 'Linux (x64)';
+    return { platform: archLabel, desc: 'MyGo 便携归档（支持客户端内无感一键更新）' };
   }
-  if (f.startsWith('fingerbox-lite-') && f.endsWith('.deb')) {
-    return { platform: 'Linux (Debian / Ubuntu x64 轻量版)', desc: f.includes('offline') ? 'MyGo 离线 DEB 系统安装包' : 'MyGo 在线 DEB 系统安装包' };
+  if ((f.startsWith('fingerbox-lite-') || f.startsWith('fingerbox-lite_')) && f.endsWith('.deb')) {
+    const archLabel = f.includes('arm64') ? 'Linux (Debian / Ubuntu ARM64)' : 'Linux (Debian / Ubuntu x64)';
+    return { platform: archLabel, desc: f.includes('offline') ? 'MyGo 离线 DEB 系统安装包' : 'MyGo 在线 DEB 系统安装包' };
   }
   if (f.endsWith('.exe')) return { platform: 'Windows (x64)', desc: 'NSIS 安装程序（内置 Chromium 148 指纹内核）' };
   if (f.includes('mac') && f.includes('arm64') && f.endsWith('.dmg')) {
@@ -214,14 +217,15 @@ function main() {
 
   lines.push('## 💡 安装与校验提示');
   lines.push('');
-  lines.push('- **Windows**：下载 `FingerBox-Setup-*-x64.exe` 直接安装；覆盖升级前请先完全退出正在运行的智纹浏览器。');
-  lines.push('- **macOS**：下载 `.dmg` 拖入「应用程序」文件夹。因未使用商业 Apple 开发者证书签名，首次打开若提示「已损坏」或「无法验证开发者」，在终端执行以下命令即可正常启动：');
+  lines.push('- **Windows**：下载对应架构安装包（x64 选 `*-amd64.exe`，ARM64 选 `*-arm64.exe`）直接安装；覆盖升级前请先完全退出正在运行的智纹浏览器。');
+  lines.push('- **macOS**：下载对应架构 `.dmg`（Apple Silicon 选 `*-arm64.dmg`，Intel 选 `*-amd64.dmg`）拖入「应用程序」文件夹。因未使用商业 Apple 开发者证书签名，首次打开若提示「已损坏」或「无法验证开发者」，在终端执行以下命令即可正常启动：');
   lines.push('  ```bash');
-  lines.push('  xattr -cr "/Applications/智纹浏览器.app"');
+  lines.push('  xattr -cr "/Applications/FingerBox Lite.app"');
   lines.push('  ```');
-  lines.push('- **Linux**：');
-  lines.push('  - `AppImage`：`chmod +x FingerBox-*-linux-x86_64.AppImage && ./FingerBox-*-linux-x86_64.AppImage`');
-  lines.push('  - `DEB`（Ubuntu/Debian）：`sudo apt install ./FingerBox-*-linux-amd64.deb`');
+  lines.push('- **Linux（x64 / ARM64）**：');
+  lines.push('  - `DEB`（Ubuntu/Debian）：`sudo apt install ./fingerbox-lite_*_amd64.deb`（ARM64 选 `*_arm64.deb`）');
+  lines.push('  - `tar.gz`（便携版，支持客户端内一键更新）：解压后直接运行目录中的可执行文件');
+  lines.push('  - 注：Linux ARM64 上游暂未提供预编译 C++ 指纹内核包，启动后请在「内核配置」中选择本机安装的 ARM64 Chromium / 自编译指纹内核路径。');
   lines.push('- **完整性校验**：下载后可对照 `SHA256SUMS.txt` 核验各安装包 SHA-256 哈希值。');
   lines.push('');
 

@@ -20,7 +20,7 @@ pub(crate) struct Archive<'a> {
 
 pub(crate) fn archive_for_platform(entry: &Entry) -> Option<Archive<'_>> {
     let (platform, url, bytes, exact_size) = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("windows", "x86_64") => (
+        ("windows", "x86_64") | ("windows", "aarch64") => (
             "win32",
             entry.url.as_str(),
             u64::from(entry.size_mb) * 1048576,

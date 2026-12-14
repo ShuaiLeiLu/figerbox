@@ -59,7 +59,15 @@ jobs:
 
   build-windows:
     needs: plan
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            target: windows-amd64
+          - runner: windows-11-arm
+            target: windows-arm64
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
     env:
@@ -78,16 +86,17 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
         shell: pwsh
       - run: npm run dist:win:mygo
         shell: pwsh
       - uses: actions/upload-artifact@v7
         with:
-          name: mygo-release-windows-amd64
+          name: mygo-release-${{ matrix.target }}
           path: |
-            release/mygo/windows-amd64/*setup*.exe
-            release/mygo/windows-amd64/installer.json
+            release/mygo/${{ matrix.target }}/*setup*.exe
+            release/mygo/${{ matrix.target }}/installer.json
           if-no-files-found: error
           compression-level: 0
 
@@ -99,6 +108,8 @@ jobs:
         include:
           - runner: ubuntu-24.04
             target: linux-amd64
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64
           - runner: macos-15
             target: darwin-arm64
           - runner: macos-15-intel
@@ -116,6 +127,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Ensure Linux OpenSSL build headers
+        if: startsWith(matrix.target, 'linux-')
+        run: |
+          if ! pkg-config --exists openssl 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y pkg-config libssl-dev
+          fi
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
@@ -123,6 +141,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
       - run: npm run dist:mygo
       - uses: actions/upload-artifact@v7

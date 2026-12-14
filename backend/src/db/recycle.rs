@@ -163,7 +163,12 @@ impl Database {
     }
 
     fn recycled_filter(user: &UserAccount, include_shares: bool, ids: Option<&[String]>, params: &mut Vec<SqlVal>) -> Result<String> {
-        let scope = Self::profile_visibility(user, params, include_shares);
+        let mut scope = Self::profile_visibility(user, params, include_shares);
+        if user.user_type > 2 && !include_shares {
+            scope = format!("(({scope}) OR (p.team_id = ? AND p.deleted_by = ?))");
+            params.push(user.team_id.clone().into());
+            params.push(user.id.clone().into());
+        }
         let mut filter = format!("p.deleted_at != '' AND {scope}");
         if let Some(ids) = ids {
             filter.push_str(" AND p.id IN (SELECT jsonb_array_elements_text(?::text::jsonb))");
@@ -180,12 +185,35 @@ impl Database {
 
         let mut filters = Vec::new();
         let filter = Self::recycled_filter(user, ids.is_some(), ids, &mut filters)?;
-        let group = group.trim().to_owned();
+        let raw_group = group.trim();
+        let keep_original = raw_group == "__original__";
+        let target_group = if raw_group == "none" {
+            String::new()
+        } else {
+            raw_group.to_owned()
+        };
         let user = user.clone();
         let all = ids.is_none();
         let recovered = self.conn.run(move |client| {
             let mut tx = client.transaction()?;
-            if group.is_empty() || Self::lock_profile_group(&mut tx, &user, &group)?.is_none() {
+            if keep_original {
+                let sql = numbered_parameters(&format!(
+                    "UPDATE profiles p SET deleted_at='', deleted_by='',
+                     group_id = CASE
+                         WHEN p.group_id != '' AND EXISTS (
+                             SELECT 1 FROM groups g WHERE g.id = p.group_id AND g.team_id = p.team_id
+                         ) THEN p.group_id
+                         ELSE ''
+                     END
+                     WHERE {filter} RETURNING p.id"
+                ));
+                let bound: Vec<&(dyn ToSql + Sync)> = filters.iter().map(|value| value as _).collect();
+                let rows = tx.query(&sql, &bound)?;
+                let recovered = rows.into_iter().map(|row| row.get::<_, String>(0)).collect();
+                tx.commit()?;
+                return Ok(recovered);
+            }
+            if !target_group.is_empty() && Self::lock_profile_group(&mut tx, &user, &target_group)?.is_none() {
                 if all {
                     let exists = numbered_parameters(&format!("SELECT 1 FROM profiles p WHERE {filter} LIMIT 1"));
                     let bound: Vec<&(dyn ToSql + Sync)> = filters.iter().map(|value| value as _).collect();
@@ -193,15 +221,12 @@ impl Database {
                         return Ok(Vec::new());
                     }
                 }
-                if group.is_empty() {
-                    return Err(anyhow!("请选择要恢复到的目标分组"));
-                }
                 return Err(anyhow!("目标分组不存在或无权使用"));
             }
             let sql = numbered_parameters(&format!(
                 "UPDATE profiles p SET deleted_at='', deleted_by='', group_id=? WHERE {filter} RETURNING p.id"
             ));
-            let mut params = vec![group.into()];
+            let mut params = vec![target_group.into()];
             params.extend(filters);
             let bound: Vec<&(dyn ToSql + Sync)> = params.iter().map(|value| value as _).collect();
             let rows = tx.query(&sql, &bound)?;

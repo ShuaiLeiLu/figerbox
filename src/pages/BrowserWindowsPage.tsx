@@ -305,46 +305,25 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
       return onNotify('所选窗口中包含已打开的窗口，请先关闭窗口后再进行操作', 'error');
     }
     const ok = await confirmDialog({
-      title: `删除 ${ids.length} 个窗口`,
-      message: '删除后会放进窗口回收站，可以恢复。',
-      confirmText: '删除',
+      title: `移至回收站（${ids.length} 个窗口）`,
+      message: '移入窗口回收站后可随时恢复，如需彻底清除请在「窗口回收站」内操作。',
+      confirmText: '移至回收站',
       danger: true,
     });
     if (!ok) return;
     try {
-      await api.recycleBrowsers(ids);
+      const res = await api.recycleBrowsers(ids);
+      const moved = res?.count ?? 0;
       setSelectedIds((prev) => prev.filter((x) => !ids.includes(x)));
       onStatsChange();
       await loadList();
-      onNotify('窗口回收成功', 'success');
+      if (moved > 0) {
+        onNotify(`已将 ${moved} 个窗口移至回收站`, 'success');
+      } else {
+        onNotify('未能将所选窗口移至回收站，请刷新后重试', 'error');
+      }
     } catch (e: unknown) {
       onNotify(String((e as Error).message || e), 'error');
-    }
-  };
-
-  const handleBatchDeleteForever = async (ids: string[]) => {
-    if (!ids.length) return onNotify('请先勾选要删除的窗口', 'info');
-    if (list.some((x) => ids.includes(x.id) && x.status === 1)) {
-      return onNotify('所选窗口中包含已打开的窗口，请先关闭窗口后再进行操作', 'error');
-    }
-    const ok = await confirmDialog({
-      title: `彻底删除 ${ids.length} 个窗口`,
-      message: '彻底删除后不可恢复，也不会进入回收站。',
-      confirmText: '彻底删除',
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      const result = await api.deleteBrowsers(ids);
-      const removed = new Set(result?.ids ?? ids);
-      setSelectedIds((prev) => prev.filter((x) => !removed.has(x)));
-      const message = result ? `已删除 ${removed.size} 个窗口` : '删除请求已处理';
-      onNotify(result?.cacheWarning ? message + '。' + result.cacheWarning : message, result?.cacheWarning ? 'error' : 'success');
-    } catch (e: unknown) {
-      onNotify(String((e as Error).message || e), 'error');
-    } finally {
-      onStatsChange();
-      await loadList();
     }
   };
 
@@ -549,11 +528,6 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
     hasPerm('browser:transform') && { label: '转移窗口', onSelect: () => setTransferTarget(item) },
     canRecycle && 'divider',
     canRecycle && { label: '移至回收站', danger: true, onSelect: () => handleMoveToRecycle([item.id]) },
-    hasPerm('browser:delete:forever') && {
-      label: '彻底删除',
-      danger: true,
-      onSelect: () => handleBatchDeleteForever([item.id]),
-    },
   ];
 
   return (
@@ -750,7 +724,7 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
         </Menu>
         <button onClick={() => handleMoveToRecycle(selectedIds)} className="btn btn-danger">
           <Trash2 className="w-4 h-4" />
-          <span>删除</span>
+          <span>移至回收站</span>
         </button>
       </SelectionBar>
 

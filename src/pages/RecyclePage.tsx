@@ -18,6 +18,7 @@ import type { Group, RecycledProfile, UserAccount } from '../types';
 interface RecyclePageProps {
   currentUser: UserAccount;
   groups: Group[];
+  refreshToken?: number;
   onJumpToGroups: () => void;
   onStatsChange: () => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
@@ -26,6 +27,7 @@ interface RecyclePageProps {
 export const RecyclePage: React.FC<RecyclePageProps> = ({
   currentUser,
   groups,
+  refreshToken = 0,
   onJumpToGroups,
   onStatsChange,
   onNotify,
@@ -58,6 +60,14 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
     mode: 'none' | 'selection' | 'all';
     ids: string[];
   }>({ mode: 'none', ids: [] });
+  const [requireDeletePwd, setRequireDeletePwd] = useState(false);
+  const [deletePwd, setDeletePwd] = useState('');
+
+  useEffect(() => {
+    api.getSecurity()
+      .then((info) => setRequireDeletePwd(Boolean(info.requireDeletePwd)))
+      .catch(() => {});
+  }, []);
 
   const hasPerm = (code: string) =>
     currentUser.userType === 1 || currentUser.permissions.includes(code);
@@ -88,7 +98,7 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
 
   useEffect(() => {
     loadList();
-  }, [loadList]);
+  }, [loadList, refreshToken]);
 
   const allChecked = list.length > 0 && selectedIds.length === list.length;
   const toggleAll = () => {
@@ -104,25 +114,20 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
     }
     setRecoverMode(mode);
     setRecoverTargets(ids);
-    setRecoverGroupId(groups[0]?.id || '');
+    setRecoverGroupId('__original__');
   };
 
   const handleConfirmRecover = async () => {
-    if (!recoverGroupId) {
-      return onNotify('请选择分组', 'error');
-    }
     setSubmitting(true);
     try {
-      if (recoverMode === 'all') {
-        await api.recoverAllRecycle(recoverGroupId);
-      } else {
-        await api.recoverRecycle(recoverTargets, recoverGroupId);
-      }
+      const res = recoverMode === 'all'
+        ? await api.recoverAllRecycle(recoverGroupId)
+        : await api.recoverRecycle(recoverTargets, recoverGroupId);
       setRecoverMode('none');
       setSelectedIds([]);
       onStatsChange();
       await loadList();
-      onNotify('恢复成功', 'success');
+      onNotify(`已恢复 ${res.count} 个窗口`, 'success');
     } catch (e: unknown) {
       onNotify(String((e as Error).message || e), 'error');
     } finally {
@@ -130,13 +135,36 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
     }
   };
 
+  const openDeleteDialog = (mode: 'selection' | 'all', ids: string[] = []) => {
+    setDeletePwd('');
+    setDeleteDialog({ mode, ids });
+  };
+
   const handleConfirmDelete = async () => {
-    setSubmitting(true);
+    if (requireDeletePwd) {
+      if (!deletePwd.trim()) {
+        return onNotify('请输入登录密码确认彻底删除', 'error');
+      }
+      setSubmitting(true);
+      try {
+        const check = await api.verifyPassword(deletePwd);
+        if (!check.valid) {
+          setSubmitting(false);
+          return onNotify('登录密码不正确，已取消删除', 'error');
+        }
+      } catch (e: unknown) {
+        setSubmitting(false);
+        return onNotify(String((e as Error).message || e), 'error');
+      }
+    } else {
+      setSubmitting(true);
+    }
     try {
       const result = deleteDialog.mode === 'all'
         ? await api.deleteAllRecycleForever()
         : await api.deleteRecycleForever(deleteDialog.ids);
       setDeleteDialog({ mode: 'none', ids: [] });
+      setDeletePwd('');
       setSelectedIds([]);
       onStatsChange();
       await loadList();
@@ -180,7 +208,7 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
       >
         {hasPerm('recycle:delete:all') && (
           <button
-            onClick={() => setDeleteDialog({ mode: 'all', ids: [] })}
+            onClick={() => openDeleteDialog('all')}
             disabled={total === 0}
             className="btn btn-danger"
           >
@@ -327,7 +355,7 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
                       )}
                       {hasPerm('recycle:delete:selection') && (
                         <button
-                          onClick={() => setDeleteDialog({ mode: 'selection', ids: [item.id] })}
+                          onClick={() => openDeleteDialog('selection', [item.id])}
                           className="link-danger text-fine"
                         >
                           彻底删除
@@ -350,7 +378,7 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
           </button>
         )}
         {hasPerm('recycle:delete:selection') && (
-          <button onClick={() => setDeleteDialog({ mode: 'selection', ids: selectedIds })} className="btn btn-danger">
+          <button onClick={() => openDeleteDialog('selection', selectedIds)} className="btn btn-danger">
             <Trash2 className="w-4 h-4" />
             <span>彻底删除</span>
           </button>
@@ -384,7 +412,7 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
               取消
             </button>
             <button
-              disabled={submitting || !recoverGroupId}
+              disabled={submitting}
               onClick={handleConfirmRecover}
               className="btn btn-primary"
             >
@@ -393,7 +421,7 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
           </>}
         >
           <p className="panel !py-2.5 text-fine text-ink-60 leading-relaxed">
-            注意：此操作将恢复{recoverMode === 'all' ? '全部' : `选中的 ${recoverTargets.length} 个`}窗口至以下分组，若无分组，请前往{' '}
+            注意：此操作将恢复{recoverMode === 'all' ? '全部' : `选中的 ${recoverTargets.length} 个`}窗口至指定分组（支持保持原分组或默认分组），如需新建分组可前往{' '}
             <button
               type="button"
               onClick={() => {
@@ -412,7 +440,8 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
               onChange={(e) => setRecoverGroupId(e.target.value)}
               className="field w-full"
             >
-              <option value="">请选择分组</option>
+              <option value="__original__">保持原分组（原分组已删除时回默认分组）</option>
+              <option value="">默认分组（未分组）</option>
               {groups.map((g) => (
                 <option key={g.id} value={g.id}>
                   {g.groupName}
@@ -429,17 +458,17 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
           title="彻底删除确认"
           icon={<AlertTriangle className="w-5 h-5 text-danger" />}
           width={420}
-          onClose={() => setDeleteDialog({ mode: 'none', ids: [] })}
-          bodyClassName=""
+          onClose={() => { setDeleteDialog({ mode: 'none', ids: [] }); setDeletePwd(''); }}
+          bodyClassName="space-y-3"
           footer={<>
             <button
-              onClick={() => setDeleteDialog({ mode: 'none', ids: [] })}
+              onClick={() => { setDeleteDialog({ mode: 'none', ids: [] }); setDeletePwd(''); }}
               className="btn btn-pearl"
             >
               取消
             </button>
             <button
-              disabled={submitting}
+              disabled={submitting || (requireDeletePwd && !deletePwd.trim())}
               onClick={handleConfirmDelete}
               className="btn btn-danger-solid"
             >
@@ -452,6 +481,19 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
               ? '窗口删除后不可恢复，确认要删除回收站中的全部窗口吗？'
               : `窗口删除后不可恢复，确认要彻底删除已选择的 ${deleteDialog.ids.length} 个窗口吗？`}
           </div>
+          {requireDeletePwd && (
+            <Field label="登录密码校验（已开启删除保护）">
+              <input
+                type="password"
+                value={deletePwd}
+                onChange={(e) => setDeletePwd(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && deletePwd.trim() && handleConfirmDelete()}
+                placeholder="请输入当前账号登录密码"
+                autoFocus
+                className="field w-full"
+              />
+            </Field>
+          )}
         </Modal>
       )}
     </div>

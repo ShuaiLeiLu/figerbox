@@ -8,17 +8,20 @@ import path from 'node:path';
 const offline = process.argv.includes('--offline');
 const platform = { win32: 'windows', linux: 'linux', darwin: 'darwin' }[process.platform];
 if (process.argv.includes('--windows') && platform !== 'windows') {
-  throw new Error('Windows 候选包需要在 Windows x64 构建');
+  throw new Error('Windows 候选包需要在 Windows 平台构建');
 }
 const arch = { x64: 'amd64', arm64: 'arm64' }[process.arch];
-if (!platform || !arch || (arch === 'arm64' && platform !== 'darwin')) {
-  throw new Error('支持的原生构建平台为 Windows x64、Linux x64 和 macOS Intel / Apple Silicon');
+if (!platform || !arch) {
+  throw new Error('支持的原生构建平台为 Windows / Linux / macOS 的 x64 与 ARM64 架构');
 }
 const offlineEntry = offline
   ? JSON.parse(readFileSync('config/kernel-catalog.json', 'utf8')).find(item => item.major === '148')
   : null;
 if (offline && !offlineEntry) throw new Error('内核目录缺少离线版本');
-const unixArchiveKey = {darwin: arch === 'arm64' ? 'macos-aarch64' : 'macos-x86_64', linux: 'linux-x86_64'}[platform];
+const unixArchiveKey = {
+  darwin: arch === 'arm64' ? 'macos-aarch64' : 'macos-x86_64',
+  linux: arch === 'arm64' ? 'linux-aarch64' : 'linux-x86_64',
+}[platform];
 const unixArchive = offlineEntry?.unixArchives?.[unixArchiveKey];
 if (offline && platform !== 'windows' && !unixArchive) {
   throw new Error('此平台与架构暂未提供已校验的离线内核');

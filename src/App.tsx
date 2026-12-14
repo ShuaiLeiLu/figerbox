@@ -365,6 +365,7 @@ export const App: React.FC = () => {
                 <RecyclePage
                   currentUser={user}
                   groups={groups}
+                  refreshToken={refreshToken}
                   onJumpToGroups={() => setActiveTab('groups')}
                   onStatsChange={() => {
                     loadMeta();
