@@ -11,7 +11,12 @@ fn publish(output: &Path, staged: &Path) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("missing staging directory"))?;
     if !matches!(
         name,
-        "windows-amd64" | "linux-amd64" | "darwin-amd64" | "darwin-arm64"
+        "windows-amd64"
+            | "windows-arm64"
+            | "linux-amd64"
+            | "linux-arm64"
+            | "darwin-amd64"
+            | "darwin-arm64"
     ) || parent.parent() != Some(output.as_path())
         || !parent
             .file_name()

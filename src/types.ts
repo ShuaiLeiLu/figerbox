@@ -731,8 +731,4 @@ export interface AppUpdateStatus {
   configured: boolean;
 }
 
-declare global {
-  interface Window {
-    bitElectron?: DesktopBridge;
-  }
-}
+

@@ -118,7 +118,6 @@ jobs:
     permissions:
       contents: read
     env:
-      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       FINGERBOX_VERSION_OVERRIDE: ${{ needs.plan.outputs.version }}
       FINGERBOX_UPDATE_MANIFEST_URL: ${{ needs.plan.outputs.manifest_url }}
       FINGERBOX_UPDATE_PUBLIC_KEY: ${{ vars.FINGERBOX_UPDATE_PUBLIC_KEY }}

@@ -163,9 +163,9 @@ function createMyGoBridge(): DesktopBridge {
   });
 }
 
-export const isMyGoDesktop = !window.bitElectron && (location.protocol === 'mygo:' ||
-  location.hostname === 'mygo.localhost' || Boolean(mygo()));
-export const desktopHost = window.bitElectron ?? (isMyGoDesktop ? createMyGoBridge() : undefined);
+export const isMyGoDesktop = location.protocol === 'mygo:' ||
+  location.hostname === 'mygo.localhost' || Boolean(mygo());
+export const desktopHost = isMyGoDesktop ? createMyGoBridge() : undefined;
 
 type NativeSyncStatus = Pick<Awaited<ReturnType<DesktopBridge['syncStatus']>>, 'active' | 'paused' | 'masterId' | 'followerIds'> & {
   arrangeWarning?: string;
