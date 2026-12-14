@@ -127,7 +127,7 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let router = build_router(state);
-    info!("BitBrowser Lite Rust backend listening on http://127.0.0.1:{}", port);
+    info!("FingerBox Rust backend listening on http://127.0.0.1:{}", port);
     // Print machine-readable ready line for Electron parent process
     println!("BACKEND_READY port={}", port);
 

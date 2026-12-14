@@ -65,7 +65,7 @@ async function stageWebView2Installer(stage, source, expectedSha256) {
     ...artifact,
     architecture: 'x64',
     publisher: 'Microsoft Corporation',
-    note: '若离线电脑尚未安装 WebView2 Runtime，请先运行此独立安装器，再安装 FingerBox Lite。',
+    note: '若离线电脑尚未安装 WebView2 Runtime，请先运行此独立安装器，再安装 FingerBox。',
   };
 }
 

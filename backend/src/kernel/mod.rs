@@ -147,7 +147,7 @@ impl KernelManager {
 
     async fn download_inner(&self) -> Result<PathBuf> {
         let client = reqwest::Client::builder()
-            .user_agent("BitBrowser-Lite/7.2.0")
+            .user_agent("FingerBox/7.2.0")
             .build()?;
 
         let rel: serde_json::Value = client

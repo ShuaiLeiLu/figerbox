@@ -1,5 +1,5 @@
 # ==============================================================================
-# BitBrowser Lite - Rust Backend (Linux Docker Container)
+# FingerBox - Rust Backend (Linux Docker Container)
 # ==============================================================================
 FROM rust:1-slim-bookworm AS builder
 

@@ -1,7 +1,7 @@
 {
-  "name": "FingerBox Lite",
-  "slug": "fingerbox-lite",
-  "identifier": "com.fingerbox.browser.lite",
+  "name": "FingerBox",
+  "slug": "fingerbox",
+  "identifier": "com.fingerbox.browser",
   "version": "1.0.0",
   "main": "./desktop",
   "frontendDist": "dist-renderer",

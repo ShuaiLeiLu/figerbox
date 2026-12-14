@@ -48,7 +48,7 @@ const version = (args.version || tag.replace(/^v/, '')).trim();
 const channel = (args.channel || 'stable').trim();
 const notes = args['notes-file']
   ? fs.readFileSync(path.resolve(args['notes-file']), 'utf8').trim()
-  : (args.notes || `FingerBox Lite v${version}`).trim();
+  : (args.notes || `FingerBox v${version}`).trim();
 const outPath = path.resolve(args.out || 'manifest.raw.json');
 
 if (!inputsDir || !tag || !/^\d+\.\d+\.\d+$/.test(version) || !/^[^/\s]+\/[^/\s]+$/.test(repo)) {

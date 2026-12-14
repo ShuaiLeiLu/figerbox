@@ -782,7 +782,7 @@ fn invoke_with_kernel(
             if !args.as_array().is_some_and(|items| items.len() <= 64) {
                 return Err(io::Error::other("启动参数须为最多 64 项的数组"));
             }
-            serde_json::from_value(args.clone()).map_err(|_| io::Error::other("启动参数无效或当前轻量版尚未支持"))?
+            serde_json::from_value(args.clone()).map_err(|_| io::Error::other("启动参数无效"))?
         }
         _ => Vec::new(),
     };

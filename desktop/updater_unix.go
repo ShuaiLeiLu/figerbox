@@ -130,7 +130,7 @@ func launchDarwinUpdater(stagedPath, kind, exePath string, pid int, errLogPath s
 	if kind != "dmg" && kind != "tar.gz" {
 		return fmt.Errorf("macOS 暂不支持的更新包类型：%s", kind)
 	}
-	// Locate enclosing .app bundle: .../FingerBox Lite.app/Contents/MacOS/<bin>
+	// Locate enclosing .app bundle: .../FingerBox.app/Contents/MacOS/<bin>
 	appBundle := exePath
 	for i := 0; i < 4; i++ {
 		if strings.HasSuffix(appBundle, ".app") {

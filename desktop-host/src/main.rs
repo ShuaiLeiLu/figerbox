@@ -153,7 +153,7 @@ impl Host {
         if status == reqwest::StatusCode::NOT_FOUND {
             match route {
                 "/browser/open/plan" | "/browser/close/status" =>
-                    return Err(io::Error::other("服务端未启用轻量版普通窗口启停，请使用正式客户端")),
+                    return Err(io::Error::other("服务端未启用当前窗口启停接口，请升级服务端后重试")),
                 "/cache/clear/plan" | "/browser/cookies/clear-plan" | "/browser/delete/plan" | "/recycle/delete/plan" =>
                     return Err(io::Error::other("服务端尚未支持此项预检，请升级服务端后重试")),
                 "/browser/delete/commit" =>

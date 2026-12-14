@@ -158,7 +158,7 @@ function createMyGoBridge(): DesktopBridge {
     get(target, key) {
       if (typeof key !== 'string' || key === 'then') return undefined;
       if (Object.hasOwn(target,key)) return Reflect.get(target,key);
-      return () => Promise.reject(new Error(`当前轻量桌面预览版尚未支持此操作（${key}）`));
+      return () => Promise.reject(new Error(`当前桌面端尚未支持此操作（${key}）`));
     },
   });
 }
@@ -296,6 +296,6 @@ export function deferMyGoAppUpdate() {
 // before submitting. An unsupported action cannot be rolled back by the UI.
 export function requireLocalFeatures(label: string, ...methods: (keyof DesktopBridge)[]) {
   if (isMyGoDesktop && methods.some(method => !Object.hasOwn(desktopHost!, method))) {
-    throw new Error(`请在正式客户端完成“${label}”，轻量版所需的本机功能仍在迁移。`);
+    throw new Error(`请在桌面客户端完成“${label}”。`);
   }
 }

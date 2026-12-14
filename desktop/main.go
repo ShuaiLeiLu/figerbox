@@ -373,7 +373,7 @@ func runUpdaterCLIIfRequested() bool {
 		userData := os.Getenv("FINGERBOX_UPDATE_DATA_DIR")
 		if userData == "" {
 			if dir, err := os.UserConfigDir(); err == nil {
-				userData = filepath.Join(dir, "FingerBox Lite")
+				userData = filepath.Join(dir, "FingerBox")
 			}
 		}
 		u := newAppUpdater(mygo.App.Version(), resources, userData, exePath)

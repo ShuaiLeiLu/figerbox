@@ -79,7 +79,7 @@ func TestAppUpdaterFullMatrix(t *testing.T) {
 	pubHex := hex.EncodeToString(pub)
 
 	pkgBytes := makeTestTarGz(t, map[string][]byte{
-		"fingerbox-lite": []byte("#!/bin/sh\necho 1.0.1\n"),
+		"fingerbox": []byte("#!/bin/sh\necho 1.0.1\n"),
 	})
 	sum := sha256.Sum256(pkgBytes)
 	pkgSHA := hex.EncodeToString(sum[:])
@@ -128,7 +128,7 @@ func TestAppUpdaterFullMatrix(t *testing.T) {
 	if err := os.MkdirAll(installDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	exePath := filepath.Join(installDir, "fingerbox-lite")
+	exePath := filepath.Join(installDir, "fingerbox")
 	if err := os.WriteFile(exePath, []byte("old-1.0.0"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestAppUpdaterFullMatrix(t *testing.T) {
 		Notes:   "新增客户端内一键更新",
 		Artifacts: []updateArtifact{{
 			Platform: runtime.GOOS, Arch: runtime.GOARCH, Kind: kind,
-			File: "fingerbox-lite-1.0.1.tar.gz", URL: srv.URL + "/pkg", Bytes: int64(len(pkgBytes)), SHA256: pkgSHA,
+			File: "fingerbox-1.0.1.tar.gz", URL: srv.URL + "/pkg", Bytes: int64(len(pkgBytes)), SHA256: pkgSHA,
 		}},
 	})
 	failManifestOnce.Store(true)
