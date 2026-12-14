@@ -91,7 +91,7 @@ const ProxyCell: React.FC<{ item: BrowserProfile }> = ({ item }) => {
       <div className="flex items-center gap-1.5 min-w-0">
         <span className="tag uppercase">{direct ? '直连' : item.proxyType}</span>
         {location && (
-          <span className="text-micro text-ink-60 truncate max-w-[150px]" title={location}>
+          <span className="text-micro text-ink-60 truncate min-w-0 flex-1" title={location}>
             {location}
           </span>
         )}
@@ -175,22 +175,22 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
 
   return (
     <div className="flex-1 overflow-auto bg-canvas">
-      <table className="data-table has-actions table-fixed min-w-[1140px]">
+      <table className="data-table has-actions table-fixed min-w-[1120px]">
         <thead>
           <tr>
-            <th className="w-12 !py-3">
+            <th className="w-11 !py-3">
               <input type="checkbox" aria-label="全选本页" checked={allChecked} onChange={props.onToggleAll} />
             </th>
-            {sortHeader('seq', '序号', 'w-14 !py-3')}
-            <th className="w-28 !py-3">分组</th>
-            <th className="w-[220px] !py-3">名称</th>
-            <th className="w-[180px] !py-3">备注</th>
-            <th className="w-24 !py-3">状态</th>
-            <th className="w-16 text-center !py-3">2FA</th>
-            <th className="w-[180px] !py-3">代理信息</th>
-            {sortHeader('createdTime', '创建时间', 'w-28 !py-3')}
-            <th className="w-14 text-center !py-3">常用</th>
-            {sortHeader('lastOpenTime', '操作', 'w-36 !py-3')}
+            {sortHeader('seq', '序号', 'w-12 !py-3')}
+            <th className="w-24 !py-3">分组</th>
+            <th className="w-[190px] !py-3">名称</th>
+            <th className="w-[140px] !py-3">备注</th>
+            <th className="w-[84px] !py-3">状态</th>
+            <th className="w-14 text-center !py-3">2FA</th>
+            <th className="w-[164px] !py-3">代理信息</th>
+            {sortHeader('createdTime', '创建时间', 'w-24 !py-3')}
+            <th className="w-12 text-center !py-3">常用</th>
+            {sortHeader('lastOpenTime', '操作', 'w-[172px] !pl-3 !py-3')}
           </tr>
         </thead>
         <tbody>
@@ -415,62 +415,63 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
                     </button>
                   </td>
 
-                  <td className="!py-3.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex flex-col items-start min-w-0">
-                        <div className="flex items-center gap-1">
-                          {item.status === 1 ? (
-                            <>
-                              <button
-                                onClick={() => props.onClose(item)}
-                                className="inline-flex items-center justify-center gap-1.5 h-7 px-3.5 rounded-full bg-danger-soft text-danger text-fine font-semibold hover:bg-danger hover:text-white whitespace-nowrap"
-                              >
-                                <Square className="w-2.5 h-2.5 fill-current" />
-                                <span>关闭</span>
-                              </button>
-                              <button
-                                onClick={() => props.onBringToFront(item)}
-                                title="把窗口放到最前面"
-                                aria-label="把窗口放到最前面"
-                                className="w-7 h-7 inline-flex items-center justify-center rounded-full text-ink-60 hover:bg-black/[0.06] hover:text-ink"
-                              >
-                                <ExternalLink className="w-3.5 h-3.5" />
-                              </button>
-                            </>
-                          ) : item.status === 2 ? (
-                            <button
-                              onClick={() => props.onStopOpening(item)}
-                              title="点击停止启动"
-                              className="inline-flex items-center justify-center gap-1.5 h-7 px-3.5 rounded-full bg-warning-soft text-warning text-fine font-semibold hover:opacity-85 whitespace-nowrap"
-                            >
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                              <span>启动中</span>
-                            </button>
-                          ) : (
-                            <button
-                              onClick={() => props.onOpen(item)}
-                              className="inline-flex items-center justify-center gap-1.5 h-7 px-3.5 rounded-full bg-primary text-white text-fine font-semibold hover:bg-primary-focus whitespace-nowrap"
-                            >
-                              <Play className="w-2.5 h-2.5 fill-current" />
-                              <span>启动</span>
-                            </button>
-                          )}
-                        </div>
-                        {lastOpen && (
-                          <span className="mt-1 text-micro text-ink-48 tnum whitespace-nowrap" title={`最近打开：${item.lastOpenTime}`}>
-                            {lastOpen}
-                          </span>
+                  <td className="!py-3 !pl-3">
+                    <div className="flex flex-col items-start">
+                      <div className="flex items-center gap-1.5 w-full">
+                        {item.status === 1 ? (
+                          <button
+                            onClick={() => props.onClose(item)}
+                            className="inline-flex items-center justify-center gap-1.5 w-[76px] h-7 rounded-full bg-danger-soft text-danger text-fine font-semibold hover:bg-danger hover:text-white whitespace-nowrap shrink-0 transition-colors"
+                          >
+                            <Square className="w-2.5 h-2.5 fill-current" />
+                            <span>关闭</span>
+                          </button>
+                        ) : item.status === 2 ? (
+                          <button
+                            onClick={() => props.onStopOpening(item)}
+                            title="点击停止启动"
+                            className="inline-flex items-center justify-center gap-1.5 w-[76px] h-7 rounded-full bg-warning-soft text-warning text-fine font-semibold hover:opacity-85 whitespace-nowrap shrink-0 transition-opacity"
+                          >
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            <span>启动中</span>
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => props.onOpen(item)}
+                            className="inline-flex items-center justify-center gap-1.5 w-[76px] h-7 rounded-full bg-primary text-white text-fine font-semibold hover:bg-primary-focus whitespace-nowrap shrink-0 transition-colors"
+                          >
+                            <Play className="w-2.5 h-2.5 fill-current" />
+                            <span>启动</span>
+                          </button>
                         )}
-                      </div>
 
-                      <Menu
-                        title={`窗口「${item.name}」的更多操作`}
-                        className="btn-icon shrink-0"
-                        width={148}
-                        items={props.rowMenu(item)}
-                      >
-                        <MoreVertical className="w-4 h-4" />
-                      </Menu>
+                        {item.status === 1 ? (
+                          <button
+                            onClick={() => props.onBringToFront(item)}
+                            title="把窗口放到最前面"
+                            aria-label="把窗口放到最前面"
+                            className="w-7 h-7 inline-flex items-center justify-center rounded-full text-ink-60 hover:bg-black/[0.06] hover:text-ink shrink-0 transition-colors"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </button>
+                        ) : (
+                          <span className="w-7 h-7 shrink-0" aria-hidden="true" />
+                        )}
+
+                        <Menu
+                          title={`窗口「${item.name}」的更多操作`}
+                          className="w-7 h-7 inline-flex items-center justify-center rounded-full text-ink-60 hover:bg-black/[0.06] hover:text-ink shrink-0 transition-colors"
+                          width={148}
+                          items={props.rowMenu(item)}
+                        >
+                          <MoreVertical className="w-4 h-4" />
+                        </Menu>
+                      </div>
+                      {lastOpen && (
+                        <span className="mt-1 text-micro text-ink-48 tnum leading-tight whitespace-nowrap" title={`最近打开：${item.lastOpenTime}`}>
+                          {lastOpen}
+                        </span>
+                      )}
                     </div>
                   </td>
                 </tr>

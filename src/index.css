@@ -244,11 +244,13 @@
   }
   /* 操作列固定在右侧，窗口窄时不会被挤出去 */
   .data-table.has-actions tr > :last-child {
-    @apply sticky right-0;
+    @apply sticky right-0 z-[1];
     background: inherit;
+    box-shadow: -8px 0 12px -10px rgba(15, 23, 42, 0.14);
+    border-left: 1px solid rgba(0, 0, 0, 0.04);
   }
   .data-table.has-actions thead tr > :last-child {
-    @apply bg-pearl;
+    @apply bg-pearl z-[2];
   }
   .data-table tbody tr:hover {
     @apply bg-pearl;
