@@ -21,11 +21,14 @@ use std::{
     net::Shutdown,
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
-        unix::{ffi::OsStrExt, fs::MetadataExt, net::UnixStream},
+        unix::{ffi::OsStrExt, fs::MetadataExt, net::UnixStream, process::ExitStatusExt},
     },
     path::Path,
-    process::{Child, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
+    process::{Child, ChildStderr, Command, ExitStatus, Stdio},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc, OnceLock,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -100,9 +103,208 @@ fn update_document(default: &File, target: &str, read_existing: bool,
     result
 }
 
+const STARTUP_STDERR_LIMIT: usize = 16 * 1024;
+
+fn drain_stderr_in_background(stderr: ChildStderr) {
+    static DRAINER: OnceLock<mpsc::Sender<ChildStderr>> = OnceLock::new();
+    let tx = DRAINER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<ChildStderr>();
+        let _ = thread::Builder::new()
+            .name("fingerbox-stderr-drain".into())
+            .spawn(move || {
+                let mut pipes: Vec<ChildStderr> = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    if pipes.is_empty() {
+                        match rx.recv() {
+                            Ok(pipe) => {
+                                let _ = at::fcntl_setfl(&pipe, OFlags::NONBLOCK);
+                                pipes.push(pipe);
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    while let Ok(pipe) = rx.try_recv() {
+                        let _ = at::fcntl_setfl(&pipe, OFlags::NONBLOCK);
+                        pipes.push(pipe);
+                    }
+                    let mut pollfds: Vec<libc::pollfd> = pipes
+                        .iter()
+                        .map(|pipe| libc::pollfd {
+                            fd: pipe.as_raw_fd(),
+                            events: libc::POLLIN,
+                            revents: 0,
+                        })
+                        .collect();
+                    // SAFETY: pollfds points to a valid slice for the duration of poll.
+                    let ready = unsafe {
+                        libc::poll(
+                            pollfds.as_mut_ptr(),
+                            pollfds.len() as libc::nfds_t,
+                            250,
+                        )
+                    };
+                    if ready <= 0 {
+                        continue;
+                    }
+                    for index in (0..pipes.len()).rev() {
+                        let revents = pollfds[index].revents;
+                        if revents == 0 {
+                            continue;
+                        }
+                        if revents & libc::POLLNVAL != 0 {
+                            pipes.swap_remove(index);
+                            continue;
+                        }
+                        let mut eof = false;
+                        loop {
+                            match pipes[index].read(&mut buf) {
+                                Ok(0) => {
+                                    eof = true;
+                                    break;
+                                }
+                                Ok(_) => continue,
+                                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                                Err(_) => {
+                                    eof = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if eof {
+                            pipes.swap_remove(index);
+                        }
+                    }
+                }
+            });
+        tx
+    });
+    let _ = tx.send(stderr);
+}
+
+fn spawn_with_stderr(command: &mut Command) -> io::Result<(Child, Option<ChildStderr>)> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stderr = child.stderr.take().and_then(|pipe| {
+        if at::fcntl_setfl(&pipe, OFlags::NONBLOCK).is_ok() {
+            Some(pipe)
+        } else {
+            drain_stderr_in_background(pipe);
+            None
+        }
+    });
+    Ok((child, stderr))
+}
+
+fn read_stderr_nonblocking(stderr: &mut Option<ChildStderr>, captured: &mut Vec<u8>) {
+    let Some(pipe) = stderr.as_mut() else {
+        return;
+    };
+    let mut buf = [0u8; 4096];
+    let mut closed = false;
+    loop {
+        match pipe.read(&mut buf) {
+            Ok(0) => {
+                closed = true;
+                break;
+            }
+            Ok(count) => {
+                let remaining = STARTUP_STDERR_LIMIT.saturating_sub(captured.len());
+                if remaining > 0 {
+                    captured.extend_from_slice(&buf[..count.min(remaining)]);
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+            Err(_) => {
+                closed = true;
+                break;
+            }
+        }
+    }
+    if closed {
+        *stderr = None;
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_sandbox_failure(stderr: &str) -> bool {
+    stderr.contains("No usable sandbox!")
+        || stderr.contains("Running as root without --no-sandbox")
+        || stderr.contains(
+            "The SUID sandbox helper binary was found, but is not configured correctly",
+        )
+        || (stderr.contains("zygote_host_impl_linux") && stderr.contains("--no-sandbox"))
+}
+
+fn summarize_stderr(stderr: &str) -> Option<String> {
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let chosen = lines
+        .iter()
+        .copied()
+        .find(|line| {
+            line.contains("FATAL:")
+                || line.contains("error while loading shared libraries")
+                || line.contains("Missing X server")
+                || line.contains("cannot open display")
+        })
+        .or_else(|| {
+            lines
+                .iter()
+                .rev()
+                .copied()
+                .find(|line| line.contains("ERROR:") || line.contains("error:"))
+        })
+        .unwrap_or_else(|| *lines.last().unwrap());
+    let mut summary: String = chosen.chars().take(220).collect();
+    if chosen.chars().count() > 220 {
+        summary.push_str("...");
+    }
+    Some(summary)
+}
+
+fn format_exit_error(status: ExitStatus, stderr: &str) -> String {
+    let detail = if let Some(code) = status.code() {
+        format!("退出码 {code}")
+    } else if let Some(signal) = status.signal() {
+        format!("信号 {signal}")
+    } else {
+        String::new()
+    };
+    let summary = summarize_stderr(stderr);
+    match (detail.is_empty(), summary) {
+        (false, Some(summary)) => format!("内核在取得资料目录前退出（{detail}）：{summary}"),
+        (false, None) => format!("内核在取得资料目录前退出（{detail}）"),
+        (true, Some(summary)) => format!("内核在取得资料目录前退出：{summary}"),
+        (true, None) => "内核在取得资料目录前退出".to_owned(),
+    }
+}
+
 pub(super) struct ProfileProcess {
     child: Child,
     profile: File,
+    stderr: Option<ChildStderr>,
+    #[cfg(target_os = "linux")]
+    fallback_command: Option<Command>,
+}
+
+impl Drop for ProfileProcess {
+    fn drop(&mut self) {
+        if let Some(stderr) = self.stderr.take() {
+            drain_stderr_in_background(stderr);
+        }
+    }
 }
 
 fn lock_profile(profile: &File) -> io::Result<()> {
@@ -386,12 +588,17 @@ impl ProfileProcess {
         if options.manual_tab_env.is_some() && tab_registration::register(&profile).is_err() {
             command.env_remove(fingerbox_host::window_options::MANUAL_TAB_ENV);
         }
-        let child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        Ok(Self { child, profile })
+        let (child, stderr) = spawn_with_stderr(&mut command)?;
+        #[cfg(target_os = "linux")]
+        let fallback_command =
+            (!command.get_args().any(|arg| arg == "--no-sandbox")).then_some(command);
+        Ok(Self {
+            child,
+            profile,
+            stderr,
+            #[cfg(target_os = "linux")]
+            fallback_command,
+        })
     }
 
     pub(super) fn running(&mut self) -> io::Result<bool> {
@@ -575,8 +782,8 @@ impl ProfileProcess {
     }
 
     pub(super) fn wait_ready_until(&mut self, cancelled: &dyn Fn() -> bool) -> io::Result<u32> {
-        let until = Instant::now() + Duration::from_secs(20);
-        let pid = self.child.id();
+        let mut until = Instant::now() + Duration::from_secs(20);
+        let mut pid = self.child.id();
         let mut hostname = [0u8; 256];
         if unsafe { libc::gethostname(hostname.as_mut_ptr().cast(), hostname.len()) } != 0 {
             return Err(io::Error::last_os_error());
@@ -585,13 +792,43 @@ impl ProfileProcess {
             .map_err(io::Error::other)?
             .to_bytes()
             .to_vec();
+        let hostname_len = expected.len();
         expected.extend_from_slice(format!("-{pid}").as_bytes());
+        let mut captured_stderr = Vec::new();
         loop {
+            read_stderr_nonblocking(&mut self.stderr, &mut captured_stderr);
             if cancelled() {
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "已取消启动"));
             }
-            if !self.running()? {
-                return Err(io::Error::other("内核在取得资料目录前退出"));
+            if let Some(status) = self.child.try_wait()? {
+                read_stderr_nonblocking(&mut self.stderr, &mut captured_stderr);
+                let stderr_text = String::from_utf8_lossy(&captured_stderr);
+                #[cfg(target_os = "linux")]
+                if is_sandbox_failure(&stderr_text) {
+                    if let Some(mut fallback) = self.fallback_command.take() {
+                        remove_stale_singleton_files(&self.profile, Some(pid));
+                        self.stderr = None;
+                        if cancelled() {
+                            return Err(io::Error::new(io::ErrorKind::Interrupted, "已取消启动"));
+                        }
+                        fallback.arg("--no-sandbox");
+                        let (child, stderr) = spawn_with_stderr(&mut fallback)?;
+                        self.child = child;
+                        self.stderr = stderr;
+                        pid = self.child.id();
+                        expected.truncate(hostname_len);
+                        expected.extend_from_slice(format!("-{pid}").as_bytes());
+                        captured_stderr.clear();
+                        until = Instant::now() + Duration::from_secs(20);
+                        continue;
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    self.fallback_command = None;
+                }
+                self.stderr = None;
+                return Err(io::Error::other(format_exit_error(status, &stderr_text)));
             }
             // Chromium's lock points to hostname-PID. A forwarded launch must
             // never register an already-running browser owned by another client.
@@ -600,6 +837,13 @@ impl ProfileProcess {
                     && at::statat(&self.profile, "SingletonSocket", AtFlags::empty())
                         .is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::Socket)
                 {
+                    #[cfg(target_os = "linux")]
+                    {
+                        self.fallback_command = None;
+                    }
+                    if let Some(stderr) = self.stderr.take() {
+                        drain_stderr_in_background(stderr);
+                    }
                     return Ok(pid);
                 }
             }
@@ -709,4 +953,126 @@ pub(super) fn memory_percent() -> io::Result<u128> {
         return Err(invalid());
     }
     Ok(((total - available) * 100 + total / 2) / total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn summarizes_fatal_and_error_stderr_lines() {
+        let fatal = "warning: noisy\n[1:1:FATAL:zygote_host_impl_linux.cc:128] No usable sandbox!\n";
+        assert_eq!(
+            summarize_stderr(fatal).as_deref(),
+            Some("[1:1:FATAL:zygote_host_impl_linux.cc:128] No usable sandbox!")
+        );
+
+        let shared_lib = "/opt/chrome: error while loading shared libraries: libgbm.so.1: cannot open shared object file\n";
+        assert_eq!(
+            summarize_stderr(shared_lib).as_deref(),
+            Some("/opt/chrome: error while loading shared libraries: libgbm.so.1: cannot open shared object file")
+        );
+
+        assert_eq!(summarize_stderr("   \n\t\n"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detects_chromium_linux_sandbox_failures() {
+        assert!(is_sandbox_failure(
+            "[234:234:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:128] No usable sandbox!"
+        ));
+        assert!(is_sandbox_failure(
+            "Running as root without --no-sandbox is not supported."
+        ));
+        assert!(!is_sandbox_failure(
+            "error while loading shared libraries: libnss3.so"
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn retries_with_no_sandbox_when_linux_sandbox_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("profiles");
+        let kernel = temp.path().join("fake-chrome");
+        let attempts_file = temp.path().join("attempts.log");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import os, socket, sys, time
+user_data = None
+has_no_sandbox = False
+for arg in sys.argv[1:]:
+    if arg.startswith("--user-data-dir="):
+        user_data = arg.split("=", 1)[1]
+    elif arg == "--no-sandbox":
+        has_no_sandbox = True
+with open({attempts:?}, "a", encoding="utf-8") as f:
+    f.write("no-sandbox\n" if has_no_sandbox else "sandbox\n")
+if not has_no_sandbox:
+    sys.stderr.write("[1:1:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:128] No usable sandbox!\n")
+    sys.stderr.flush()
+    sys.exit(133)
+sock_path = os.path.join(user_data, "real.sock")
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sock_path)
+srv.listen(1)
+os.symlink(f"{{socket.gethostname()}}-{{os.getpid()}}", os.path.join(user_data, "SingletonLock"))
+os.symlink(sock_path, os.path.join(user_data, "SingletonSocket"))
+time.sleep(10)
+"#,
+            attempts = attempts_file.to_string_lossy().as_ref()
+        );
+        std::fs::write(&kernel, script).unwrap();
+        std::fs::set_permissions(&kernel, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let options = WindowOptions::default();
+        let mut process = ProfileProcess::start(
+            &root,
+            "profile1",
+            &kernel,
+            148,
+            &[],
+            &options,
+            None,
+            |_, _, _, _| Ok(()),
+        )
+        .unwrap();
+
+        let pid = process.wait_ready_until(&|| false).unwrap();
+        assert_eq!(pid, process.child.id());
+        process.close().unwrap();
+
+        let attempts = std::fs::read_to_string(&attempts_file).unwrap();
+        assert_eq!(attempts, "sandbox\nno-sandbox\n");
+    }
+
+    #[test]
+    fn surfaces_stderr_detail_when_kernel_exits_unexpectedly() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("profiles");
+        let kernel = temp.path().join("broken-chrome");
+        let script = "#!/bin/sh\necho 'error while loading shared libraries: libmissing.so' >&2\nexit 127\n";
+        std::fs::write(&kernel, script).unwrap();
+        std::fs::set_permissions(&kernel, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let options = WindowOptions::default();
+        let mut process = ProfileProcess::start(
+            &root,
+            "profile2",
+            &kernel,
+            148,
+            &[],
+            &options,
+            None,
+            |_, _, _, _| Ok(()),
+        )
+        .unwrap();
+
+        let err = process.wait_ready_until(&|| false).unwrap_err().to_string();
+        assert!(err.contains("内核在取得资料目录前退出"), "err={err}");
+        assert!(err.contains("退出码 127"), "err={err}");
+        assert!(err.contains("libmissing.so"), "err={err}");
+    }
 }

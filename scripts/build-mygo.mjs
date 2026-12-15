@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, cpSync, createReadStream, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { copyVerifiedKernel, verifyKernelTree } from './verified-kernel-tree.mjs';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,6 +35,71 @@ const webView2Sha256 = windowsOffline ? process.env.FINGERBOX_WEBVIEW2_X64_SHA25
 if ((webView2Installer !== undefined || webView2Sha256 !== undefined)
     && (!webView2Installer || !/^[0-9a-f]{64}$/.test(webView2Sha256 ?? ''))) {
   throw new Error('请同时提供 FINGERBOX_WEBVIEW2_X64_INSTALLER 和已固定的 FINGERBOX_WEBVIEW2_X64_SHA256');
+}
+
+function buildLinuxAppArmorProfile(slug) {
+  return [
+    '# Allow FingerBox managed Chromium kernels to use unprivileged user',
+    '# namespaces under Ubuntu 23.10+ AppArmor restrictions.',
+    '',
+    'abi <abi/4.0>,',
+    'include <tunables/global>',
+    '',
+    `profile fingerbox-chrome /{home/*/.config/FingerBox,root/.config/FingerBox,opt/${slug}/runtime}/chrome-bin/**/{chrome,chromium,chrome-wrapper} flags=(unconfined) {`,
+    '  userns,',
+    '',
+    '  include if exists <local/fingerbox-chrome>',
+    '}',
+    '',
+  ].join('\n');
+}
+
+function appendDebScript(scriptPath, snippet) {
+  const existing = existsSync(scriptPath) ? readFileSync(scriptPath, 'utf8') : '#!/bin/sh\nset -e\n';
+  const separator = existing.endsWith('\n') ? '' : '\n';
+  writeFileSync(scriptPath, `${existing}${separator}${snippet}`);
+  chmodSync(scriptPath, 0o755);
+}
+
+function injectDebAppArmorScripts(debPath, slug) {
+  const workDir = mkdtempSync(path.join(os.tmpdir(), 'fingerbox-deb-apparmor-'));
+  const rebuilt = `${debPath}.repacked`;
+  try {
+    execFileSync('dpkg-deb', ['-R', debPath, workDir], { stdio: 'inherit' });
+    const debianDir = path.join(workDir, 'DEBIAN');
+    const profileSrc = `/opt/${slug}/runtime/fingerbox-chrome.apparmor`;
+    appendDebScript(
+      path.join(debianDir, 'postinst'),
+      [
+        `if [ "$1" = "configure" ] && [ -e /etc/apparmor.d/abi/4.0 ] && [ -d /etc/apparmor.d ] && [ -f ${profileSrc} ]; then`,
+        `  install -m 0644 ${profileSrc} /etc/apparmor.d/fingerbox-chrome`,
+        '  if command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ]; then',
+        '    apparmor_parser -r -T -W /etc/apparmor.d/fingerbox-chrome || true',
+        '  fi',
+        'fi',
+        '',
+      ].join('\n'),
+    );
+    appendDebScript(
+      path.join(debianDir, 'postrm'),
+      [
+        'if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then',
+        '  if [ -f /etc/apparmor.d/fingerbox-chrome ]; then',
+        '    if command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ]; then',
+        '      apparmor_parser -R /etc/apparmor.d/fingerbox-chrome || true',
+        '    fi',
+        '    rm -f /etc/apparmor.d/fingerbox-chrome',
+        '  fi',
+        'fi',
+        '',
+      ].join('\n'),
+    );
+    execFileSync('dpkg-deb', ['--root-owner-group', '-b', workDir, rebuilt], { stdio: 'inherit' });
+    renameSync(rebuilt, debPath);
+  } finally {
+    rmSync(rebuilt, { force: true });
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 3 });
+  }
 }
 
 async function describe(file, fullPath) {
@@ -107,6 +172,13 @@ try {
     copyFileSync('desktop-host/tab-extension/windows-host.json',
       path.join(resources, 'bin', 'com.fingerbox.manual_tabs.json'));
   }
+  if (platform === 'linux') {
+    mkdirSync(path.join(resources, 'runtime'), { recursive: true });
+    writeFileSync(
+      path.join(resources, 'runtime', 'fingerbox-chrome.apparmor'),
+      buildLinuxAppArmorProfile(config.slug),
+    );
+  }
   let kernelArchive;
   if (offline) {
     const archive = process.env.FINGERBOX_KERNEL_ARCHIVE;
@@ -165,6 +237,9 @@ try {
     const renamed = `${config.slug}-offline-${version}-linux-${arch}.deb`;
     renameSync(path.join(dir, debs[0]), path.join(dir, renamed));
     debs[0] = renamed;
+  }
+  if (platform === 'linux') {
+    injectDebAppArmorScripts(path.join(dir, debs[0]), config.slug);
   }
   let packagedHost = builtHost;
   if (platform === 'darwin') {
