@@ -282,3 +282,54 @@ func TestAppUpdaterRedirectPolicy(t *testing.T) {
 		t.Fatal("expected non-loopback HTTP redirect to be rejected")
 	}
 }
+
+func TestSelectArtifactLinuxDebAndTarGz(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux-only artifact selection test")
+	}
+	sha := strings.Repeat("a", 64)
+	manifest := &updateManifest{
+		Version: "1.0.48",
+		Channel: "stable",
+		Artifacts: []updateArtifact{
+			{
+				Platform: "linux", Arch: runtime.GOARCH, Kind: "deb",
+				File: "fingerbox_1.0.48_arm64.deb", URL: "https://example.com/fingerbox.deb", Bytes: 1024, SHA256: sha,
+			},
+			{
+				Platform: "linux", Arch: runtime.GOARCH, Kind: "tar.gz",
+				File: "fingerbox-1.0.48-linux-arm64.tar.gz", URL: "https://example.com/fingerbox.tar.gz", Bytes: 1024, SHA256: sha,
+			},
+		},
+	}
+
+	// Writable portable install selects tar.gz even when deb appears first.
+	portableDir := filepath.Join(t.TempDir(), "fingerbox")
+	if err := os.MkdirAll(portableDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	portableUpdater := &appUpdater{
+		config:     updateConfig{Channel: "stable"},
+		platform:   "linux",
+		arch:       runtime.GOARCH,
+		installDir: portableDir,
+		exePath:    filepath.Join(portableDir, "fingerbox"),
+	}
+	art, err := portableUpdater.selectArtifact(manifest)
+	if err != nil || art.Kind != "tar.gz" {
+		t.Fatalf("expected portable install to select tar.gz, got art=%+v err=%v", art, err)
+	}
+
+	// Non-writable system install (e.g. /opt/fingerbox) selects deb.
+	systemUpdater := &appUpdater{
+		config:     updateConfig{Channel: "stable"},
+		platform:   "linux",
+		arch:       runtime.GOARCH,
+		installDir: "/nonexistent-root-owned/fingerbox",
+		exePath:    "/nonexistent-root-owned/fingerbox/fingerbox",
+	}
+	art, err = systemUpdater.selectArtifact(manifest)
+	if err != nil || art.Kind != "deb" {
+		t.Fatalf("expected system install to select deb, got art=%+v err=%v", art, err)
+	}
+}

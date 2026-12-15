@@ -312,10 +312,56 @@ func newUpdateHTTPClient(timeout time.Duration) *http.Client {
 	}
 }
 
+func isDirWritableForUpdate(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	probe, err := os.CreateTemp(dir, ".fingerbox-write-check-*")
+	if err != nil {
+		return false
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(name)
+	return true
+}
+
+func isLinuxDebManaged(exePath string) bool {
+	if exePath == "" {
+		return false
+	}
+	raw, err := os.ReadFile("/var/lib/dpkg/info/fingerbox.list")
+	if err != nil {
+		return false
+	}
+	clean := filepath.Clean(exePath)
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.TrimSpace(line) == clean {
+			return true
+		}
+	}
+	return false
+}
+
+func (u *appUpdater) preferredArtifactKind() string {
+	if u.platform != "linux" {
+		return ""
+	}
+	if isLinuxDebManaged(u.exePath) {
+		return "deb"
+	}
+	if u.installDir != "" && isDirWritableForUpdate(filepath.Dir(u.installDir)) && isDirWritableForUpdate(u.installDir) {
+		return "tar.gz"
+	}
+	return "deb"
+}
+
 func (u *appUpdater) selectArtifact(manifest *updateManifest) (*updateArtifact, error) {
 	if manifest.Channel != u.config.Channel {
 		return nil, fmt.Errorf("更新渠道不匹配（期望 %s，清单为 %s）", u.config.Channel, manifest.Channel)
 	}
+	preferred := u.preferredArtifactKind()
+	var fallback *updateArtifact
 	for i := range manifest.Artifacts {
 		a := &manifest.Artifacts[i]
 		if a.Platform == u.platform && a.Arch == u.arch {
@@ -337,8 +383,16 @@ func (u *appUpdater) selectArtifact(manifest *updateManifest) (*updateArtifact, 
 			}
 			copyArt := *a
 			copyArt.SHA256 = hash
-			return &copyArt, nil
+			if preferred != "" && copyArt.Kind == preferred {
+				return &copyArt, nil
+			}
+			if fallback == nil {
+				fallback = &copyArt
+			}
 		}
+	}
+	if fallback != nil {
+		return fallback, nil
 	}
 	return nil, fmt.Errorf("更新源中缺少适配当前系统与架构的安装包（%s/%s）", u.platform, u.arch)
 }

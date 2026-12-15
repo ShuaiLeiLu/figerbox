@@ -31,11 +31,14 @@ func launchLinuxUpdater(stagedPath, kind, installDir, exePath string, pid int, e
 		if _, err := exec.LookPath("pkexec"); err != nil {
 			return errors.New("安装 .deb 更新包需要管理员权限（pkexec），或请使用便携 tar.gz 更新通道")
 		}
+		relaunchCmd := fmt.Sprintf("nohup %s >/dev/null 2>&1 &", shQuote(exePath))
+		if os.Getenv("FINGERBOX_UPDATE_NO_RELAUNCH") == "1" {
+			relaunchCmd = ":"
+		}
 		script := fmt.Sprintf(`#!/usr/bin/env bash
 set -euo pipefail
 PID=%d
 DEB=%s
-EXE=%s
 ERRLOG=%s
 for _ in $(seq 1 120); do
   kill -0 "$PID" 2>/dev/null || break
@@ -45,8 +48,8 @@ if ! pkexec dpkg -i "$DEB"; then
   printf 'dpkg 安装更新失败，已保留原版本\n' > "$ERRLOG"
   exit 1
 fi
-nohup "$EXE" >/dev/null 2>&1 &
-`, pid, shQuote(stagedPath), shQuote(exePath), shQuote(errLogPath))
+%s
+`, pid, shQuote(stagedPath), shQuote(errLogPath), relaunchCmd)
 		return spawnDetachedBash(script)
 	}
 

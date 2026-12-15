@@ -62,30 +62,21 @@ if (manifestFiles.length === 0) {
 
 const archMap = { x64: 'amd64', amd64: 'amd64', arm64: 'arm64' };
 const kindByPlatform = { windows: 'nsis', darwin: 'dmg', linux: 'tar.gz' };
+const kindPriority = { deb: 0, nsis: 0, dmg: 0, 'tar.gz': 1 };
 const seen = new Set();
 const artifacts = [];
 
-for (const mf of manifestFiles) {
-  const data = JSON.parse(fs.readFileSync(mf, 'utf8'));
-  const platform = String(data.platform || '').trim();
-  const arch = archMap[String(data.architecture || '').trim()];
-  const kind = kindByPlatform[platform];
-  if (!platform || !arch || !kind) {
-    throw new Error(`Unsupported platform/arch in ${mf}: ${data.platform}/${data.architecture}`);
-  }
-  if (data.version !== version) {
-    throw new Error(`Manifest version mismatch in ${mf}: expected ${version}, got ${data.version}`);
-  }
-  const key = `${platform}/${arch}`;
+function pushArtifact(mf, platform, arch, kind, meta) {
+  const key = `${platform}/${arch}/${kind}`;
   if (seen.has(key)) {
     throw new Error(`Duplicate artifact entry for ${key} (${mf})`);
   }
   seen.add(key);
-  const file = String(data.file || '').trim();
-  const bytes = Number(data.bytes);
-  const sha256 = String(data.sha256 || '').trim().toLowerCase();
+  const file = String(meta?.file || '').trim();
+  const bytes = Number(meta?.bytes);
+  const sha256 = String(meta?.sha256 || '').trim().toLowerCase();
   if (!file || !Number.isSafeInteger(bytes) || bytes <= 0 || !/^[0-9a-f]{64}$/.test(sha256)) {
-    throw new Error(`Invalid artifact metadata in ${mf}`);
+    throw new Error(`Invalid ${kind} artifact metadata in ${mf}`);
   }
   artifacts.push({
     platform,
@@ -98,7 +89,31 @@ for (const mf of manifestFiles) {
   });
 }
 
-artifacts.sort((a, b) => `${a.platform}/${a.arch}`.localeCompare(`${b.platform}/${b.arch}`));
+for (const mf of manifestFiles) {
+  const data = JSON.parse(fs.readFileSync(mf, 'utf8'));
+  const platform = String(data.platform || '').trim();
+  const arch = archMap[String(data.architecture || '').trim()];
+  const kind = kindByPlatform[platform];
+  if (!platform || !arch || !kind) {
+    throw new Error(`Unsupported platform/arch in ${mf}: ${data.platform}/${data.architecture}`);
+  }
+  if (data.version !== version) {
+    throw new Error(`Manifest version mismatch in ${mf}: expected ${version}, got ${data.version}`);
+  }
+  // Emit .deb ahead of .tar.gz on Linux so older clients (which pick the first
+  // matching linux/<arch> entry) upgrade system /opt/fingerbox .deb installs via
+  // pkexec dpkg -i instead of failing with permission denied on /opt.
+  if (platform === 'linux' && data.deb) {
+    pushArtifact(mf, platform, arch, 'deb', data.deb);
+  }
+  pushArtifact(mf, platform, arch, kind, data);
+}
+
+artifacts.sort((a, b) => {
+  const byTarget = `${a.platform}/${a.arch}`.localeCompare(`${b.platform}/${b.arch}`);
+  if (byTarget !== 0) return byTarget;
+  return (kindPriority[a.kind] ?? 9) - (kindPriority[b.kind] ?? 9);
+});
 
 const manifest = {
   version,
