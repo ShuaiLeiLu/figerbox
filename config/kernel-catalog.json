@@ -55,7 +55,19 @@
     "sizeMb": 168,
     "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/144.0.7559.132/ungoogled-chromium_144.0.7559.132-1.1_windows_x64.zip",
     "sha256": {
-      "win32": "ab409667ca7ec3d67a060f1ffea8bd3a450b71ed54d17b361024986e7edd0996"
+      "win32": "ab409667ca7ec3d67a060f1ffea8bd3a450b71ed54d17b361024986e7edd0996",
+      "linux": "bb4c44840bae7e881f6258ed5b33f972f284384d898b6289e1f0c0bf47555ede",
+      "linux-aarch64": "fbeb5b73a45eca4b0a415982fc1bfc9d950d8d0e567ae092892b700f92a06de1"
+    },
+    "unixArchives": {
+      "linux-x86_64": {
+        "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/144.0.7559.132/ungoogled-chromium-144.0.7559.132-1-x86_64_linux.tar.xz",
+        "bytes": 133493680
+      },
+      "linux-aarch64": {
+        "url": "https://github.com/ShuaiLeiLu/figerbox/releases/download/kernel-144.0.7559.132-linux-arm64/ungoogled-chromium-144.0.7559.132-1-aarch64_linux.tar.xz",
+        "bytes": 103496724
+      }
     }
   },
   {
@@ -64,7 +76,24 @@
     "sizeMb": 391,
     "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/142.0.7444.175/ungoogled-chromium_142.0.7444.175-1.1_windows_x64.zip",
     "sha256": {
-      "win32": "c99406fe2822cd6b7281b8eb54469bb59b2f1ec13e8d4d0f1f16e871fa25e7ab"
+      "win32": "c99406fe2822cd6b7281b8eb54469bb59b2f1ec13e8d4d0f1f16e871fa25e7ab",
+      "darwin": "ae3349a2d6368406543a84e43c783d019ac0743bf4fe08f6391933d207a65696",
+      "linux": "d8cabb277a557a13db4166a320beb044cdea2eca51cde82d497f09c15dc0a25e",
+      "linux-aarch64": "f9e6cb683951c8ac7799499b9d21b5344346e5a792c526f758e5796c0809d7d2"
+    },
+    "unixArchives": {
+      "linux-x86_64": {
+        "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/142.0.7444.175/ungoogled-chromium-142.0.7444.175-1-x86_64_linux.tar.xz",
+        "bytes": 132048760
+      },
+      "linux-aarch64": {
+        "url": "https://github.com/ShuaiLeiLu/figerbox/releases/download/kernel-142.0.7444.175-linux-arm64/ungoogled-chromium-142.0.7444.175-1-aarch64_linux.tar.xz",
+        "bytes": 102306488
+      },
+      "macos-aarch64": {
+        "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/142.0.7444.175/ungoogled-chromium_142.0.7444.175-1.1_macos.dmg",
+        "bytes": 130929159
+      }
     }
   },
   {
@@ -73,7 +102,24 @@
     "sizeMb": 385,
     "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/139.0.7258.154/ungoogled-chromium_139.0.7258.154-1.1_windows_x64.zip",
     "sha256": {
-      "win32": "d3991ba80f165936c3a01f2bfbfcbe5d6134fc0c5f2ef317ff3aedfa6b20d7c2"
+      "win32": "d3991ba80f165936c3a01f2bfbfcbe5d6134fc0c5f2ef317ff3aedfa6b20d7c2",
+      "darwin": "0cc679d6cf83fef5cc0e413719dae58a4afdf75e9ba976bad66cd37aa0236603",
+      "linux": "de96cd5a692053556e2d3828da7591be3cc98b18dedee7ff5bcef5cc8dc3a6f9",
+      "linux-aarch64": "31af58fe209ccc560a26c0490a1b4e0e5a89bf5096a0a5c7f4505171a61765f0"
+    },
+    "unixArchives": {
+      "linux-x86_64": {
+        "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/139.0.7258.154/ungoogled-chromium-139.0.7258.154-1-x86_64_linux.tar.xz",
+        "bytes": 131364556
+      },
+      "linux-aarch64": {
+        "url": "https://github.com/ShuaiLeiLu/figerbox/releases/download/kernel-139.0.7258.154-linux-arm64/ungoogled-chromium-139.0.7258.154-1-aarch64_linux.tar.xz",
+        "bytes": 102277680
+      },
+      "macos-aarch64": {
+        "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/139.0.7258.154/ungoogled-chromium_139.0.7258.154-1.1_macos.dmg",
+        "bytes": 129973813
+      }
     }
   },
   {
