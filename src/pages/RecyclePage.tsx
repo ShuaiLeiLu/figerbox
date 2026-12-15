@@ -69,8 +69,17 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
       .catch(() => {});
   }, []);
 
+  const isPrimaryOwner = currentUser.userType === 1;
   const hasPerm = (code: string) =>
-    currentUser.userType === 1 || currentUser.permissions.includes(code);
+    isPrimaryOwner || currentUser.permissions.includes(code);
+  const canManageRecycled = (item: RecycledProfile) =>
+    isPrimaryOwner || item.ownerId === currentUser.id;
+  const allSelectedManageable =
+    selectedIds.length > 0 &&
+    selectedIds.every((id) => {
+      const target = list.find((x) => x.id === id);
+      return target ? canManageRecycled(target) : false;
+    });
 
   const loadList = useCallback(async () => {
     setLoading(true);
@@ -345,7 +354,7 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
                   <td className="text-ink-60 tnum text-fine">{item.deletedTime}</td>
                   <td>
                     <div className="inline-flex items-center gap-2.5">
-                      {hasPerm('recycle:recover:selection') && (
+                      {hasPerm('recycle:recover:selection') && canManageRecycled(item) && (
                         <button
                           onClick={() => openRecoverModal('selection', [item.id])}
                           className="inline-flex items-center justify-center h-7 px-3 rounded-full bg-primary-soft text-primary text-fine font-semibold hover:bg-primary hover:text-white whitespace-nowrap"
@@ -353,7 +362,7 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
                           恢复
                         </button>
                       )}
-                      {hasPerm('recycle:delete:selection') && (
+                      {hasPerm('recycle:delete:selection') && canManageRecycled(item) && (
                         <button
                           onClick={() => openDeleteDialog('selection', [item.id])}
                           className="link-danger text-fine"
@@ -371,13 +380,13 @@ export const RecyclePage: React.FC<RecyclePageProps> = ({
       </div>
 
       <SelectionBar count={selectedIds.length} unit="个窗口" onClear={() => setSelectedIds([])}>
-        {hasPerm('recycle:recover:selection') && (
+        {hasPerm('recycle:recover:selection') && allSelectedManageable && (
           <button onClick={() => openRecoverModal('selection', selectedIds)} className="btn btn-pearl">
             <RotateCcw className="w-4 h-4" />
             <span>恢复</span>
           </button>
         )}
-        {hasPerm('recycle:delete:selection') && (
+        {hasPerm('recycle:delete:selection') && allSelectedManageable && (
           <button onClick={() => openDeleteDialog('selection', selectedIds)} className="btn btn-danger">
             <Trash2 className="w-4 h-4" />
             <span>彻底删除</span>

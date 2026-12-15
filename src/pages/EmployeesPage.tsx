@@ -667,7 +667,7 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
           </div>
 
           {uType >= 3 && (
-            <Field label="授权分组（可多选，该员工可查看并操作授权分组内的窗口）">
+            <Field label="授权分组（可多选，该员工可查看并打开授权分组内的窗口，不可编辑或删除他人窗口）">
               {groups.length === 0 ? (
                 <div className="text-fine text-ink-60 p-2.5 rounded-md bg-parchment/80 border border-black/[0.06]">
                   暂无分组可授权

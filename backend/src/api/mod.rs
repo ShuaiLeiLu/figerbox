@@ -83,6 +83,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/browser/share/list", post(auth_routes::browser_share_list))
         .route("/browser/share/remove", post(auth_routes::browser_share_remove))
         .route("/browser/transfer", post(auth_routes::browser_transfer))
+        .route("/browser/gift", post(auth_routes::browser_gift))
         // SSE & Stats
         .route("/sse", get(sse_handler))
         .route("/stats", get(get_stats))
@@ -518,8 +519,8 @@ fn save_browser_profile(
         if !auth.has_perm("browser:update:single") {
             return Json(ApiResponse::err("无操作权限，联系主账号授权！"));
         }
-        if !st.db.can_access_profile(&auth.user, &profile.id).unwrap_or(false) {
-            return Json(ApiResponse::err("无权编辑该窗口"));
+        if !st.db.can_edit_profile(&auth.user, &profile.id).unwrap_or(false) {
+            return Json(ApiResponse::err("无权编辑该窗口，被授权窗口仅支持打开使用"));
         }
     }
     let prev_size = if !is_new {
@@ -642,8 +643,8 @@ async fn browser_delete(
     if !auth.has_perm("browser:delete:forever") {
         return Json(ApiResponse::err("无操作权限，联系主账号授权！"));
     }
-    if !st.db.can_access_profile(&auth.user, &req.id).unwrap_or(false) {
-        return Json(ApiResponse::err("无权删除该窗口"));
+    if !st.db.can_edit_profile(&auth.user, &req.id).unwrap_or(false) {
+        return Json(ApiResponse::err("无权删除该窗口，被授权窗口仅支持打开使用"));
     }
     if let Err(message) = close_for_deletion(&st, &auth, &req.id).await {
         return Json(ApiResponse::err(message));
@@ -675,10 +676,13 @@ async fn browser_delete_plan(
     if !auth.has_perm("browser:delete:forever") {
         return Json(ApiResponse::err("无操作权限，联系主账号授权！"));
     }
-    let mut allowed = match st.db.visible_profile_ids(&auth.user, &req.ids, false) {
+    let mut allowed = match st.db.editable_profile_ids(&auth.user, &req.ids, false) {
         Ok(ids) => ids,
         Err(_) => return Json(ApiResponse::err("无法确认窗口权限")),
     };
+    if !req.ids.is_empty() && allowed.is_empty() {
+        return Json(ApiResponse::err("无权删除所选窗口"));
+    }
     let selected_count = allowed.len();
     st.browser.retain_closed_windows(&mut allowed).await;
     if allowed.len() != selected_count {
@@ -704,7 +708,7 @@ async fn browser_delete_commit(
     if req.ids.is_empty() {
         return Json(ApiResponse::ok(json!({ "ids": [] })));
     }
-    let allowed = match st.db.visible_profile_ids(&auth.user, &req.ids, false) {
+    let allowed = match st.db.editable_profile_ids(&auth.user, &req.ids, false) {
         Ok(ids) => ids,
         Err(_) => return Json(ApiResponse::err("无法确认窗口权限")),
     };
@@ -737,7 +741,7 @@ async fn browser_delete_ids(
     if !auth.has_perm("browser:delete:forever") {
         return Json(ApiResponse::err("无操作权限，联系主账号授权！"));
     }
-    let allowed = match st.db.visible_profile_ids(&auth.user, &req.ids, false) {
+    let allowed = match st.db.editable_profile_ids(&auth.user, &req.ids, false) {
         Ok(ids) => ids,
         Err(_) => return Json(ApiResponse::err("无法确认窗口权限")),
     };
@@ -925,7 +929,7 @@ async fn browser_open_plan(
     if fp.random_fingerprint_on_launch && !req.use_ordinary_settings {
         let randomized = generate_random_fingerprint(Some(fp.os_name.as_str()));
         fp.seed = randomized.seed;
-        let _ = st.db.update_profile_fingerprint(&auth.user, &req.id, &fp);
+        let _ = st.db.update_profile_fingerprint_on_launch(&auth.user, &req.id, &fp);
     }
     let cache_dir = desktop_cache_dir(&st, &auth)
         .map_err(|msg| api_error(StatusCode::SERVICE_UNAVAILABLE, msg))?;

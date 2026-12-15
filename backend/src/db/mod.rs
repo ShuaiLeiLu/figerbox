@@ -633,13 +633,29 @@ impl Database {
                     p.stop_while_net_error, p.stop_while_ip_change, p.stop_while_country_change,
                     p.clear_cache_files_before_launch, p.fingerprint_json, p.created_time, p.last_open_time,
                     COALESCE(g.group_name, '') AS group_name,
-                    COALESCE(p.extra_json, '{}') AS extra_json
+                    COALESCE(p.extra_json, '{}') AS extra_json,
+                    COALESCE(p.owner_id, '') AS owner_id,
+                    COALESCE(u.username, '') AS owner_name,
+                    COALESCE(p.is_favorite, 0) AS is_favorite,
+                    COALESCE(p.sort_num, 0) AS sort_num
              FROM profiles p
              LEFT JOIN groups g ON p.group_id = g.id AND p.team_id = g.team_id
+             LEFT JOIN users u ON p.owner_id = u.id
              WHERE p.id = ?",
             &[id.into()],
         )?;
-        Ok(row.map(Self::row_to_profile))
+        Ok(row.map(|r| {
+            let owner_id = r.get_str(27);
+            let owner_name = r.get_str(28);
+            let is_favorite = r.get_bool(29);
+            let sort_num = r.get_i64(30);
+            let mut p = Self::row_to_profile(r);
+            p.owner_id = owner_id;
+            p.owner_name = owner_name;
+            p.is_favorite = is_favorite;
+            p.sort_num = sort_num;
+            p
+        }))
     }
 
     /// Return only the connection options used by the desktop browser.
@@ -788,6 +804,13 @@ impl Database {
     }
 
     pub fn update_profile_fingerprint(&self, user: &UserAccount, id: &str, fp: &BrowserFingerPrint) -> Result<bool> {
+        let mut params = vec![serde_json::to_string(fp)?.into(), id.into()];
+        let scope = Self::profile_edit_scope(user, &mut params);
+        let sql = format!("UPDATE profiles p SET fingerprint_json = ? WHERE p.id = ? AND p.deleted_at = '' AND {scope}");
+        Ok(self.conn.execute(&sql, &params)? == 1)
+    }
+
+    pub fn update_profile_fingerprint_on_launch(&self, user: &UserAccount, id: &str, fp: &BrowserFingerPrint) -> Result<bool> {
         let mut params = vec![serde_json::to_string(fp)?.into(), id.into()];
         let scope = Self::profile_access_scope(user, &mut params);
         let sql = format!("UPDATE profiles p SET fingerprint_json = ? WHERE p.id = ? AND p.deleted_at = '' AND {scope}");
@@ -1039,7 +1062,7 @@ impl Database {
             extra_json.into(),
             id.clone().into(),
         ];
-        let scope = Self::profile_access_scope(actor, &mut params);
+        let scope = Self::profile_edit_scope(actor, &mut params);
         let sql = format!("UPDATE profiles p SET
                 group_id=?, name=?, remark=?, platform=?, url=?, proxy_method=?, proxy_id=?,
                 proxy_type=?, host=?, port=?, proxy_user_name=?, proxy_password=?, enable_socks5_udp=?,
@@ -1074,7 +1097,7 @@ impl Database {
         }
         let actor = actor.clone();
         let mut params = vec![group_id.into(), serde_json::to_string(ids)?.into()];
-        let scope = Self::profile_access_scope(&actor, &mut params);
+        let scope = Self::profile_edit_scope(&actor, &mut params);
         let sql = postgres_db::numbered_parameters(&format!(
             "UPDATE profiles p SET group_id=?
              WHERE p.id IN (SELECT jsonb_array_elements_text(?::text::jsonb))
@@ -1133,7 +1156,7 @@ impl Database {
             ud = px.enable_socks5_udp;
         }
         let mut params = vec![serde_json::to_string(ids)?.into()];
-        let scope = Self::profile_access_scope(actor, &mut params);
+        let scope = Self::profile_edit_scope(actor, &mut params);
         let sql = format!("WITH requested AS (SELECT DISTINCT jsonb_array_elements_text(?::text::jsonb) AS id),
             allowed AS (SELECT p.id FROM profiles p JOIN requested r ON r.id=p.id
                         WHERE p.deleted_at='' AND {scope} FOR UPDATE OF p)
@@ -1193,12 +1216,23 @@ impl Database {
         Ok(self.conn.query(&sql, &params)?.into_iter().map(|row| row.get_str(0)).collect())
     }
 
+    pub fn editable_profile_ids(&self, user: &UserAccount, ids: &[String], include_recycled: bool) -> Result<Vec<String>> {
+        let mut params = vec![serde_json::to_string(ids)?.into()];
+        let scope = Self::profile_edit_scope(user, &mut params);
+        let active = if include_recycled { "" } else { "AND p.deleted_at=''" };
+        let sql = format!("SELECT p.id FROM profiles p JOIN (
+            SELECT id, MIN(ord) AS first_pos FROM jsonb_array_elements_text(?::text::jsonb)
+            WITH ORDINALITY AS selection(id, ord) GROUP BY id
+        ) requested ON requested.id=p.id WHERE {scope} {active} ORDER BY requested.first_pos");
+        Ok(self.conn.query(&sql, &params)?.into_iter().map(|row| row.get_str(0)).collect())
+    }
+
     pub fn delete_profiles(&self, user: &UserAccount, ids: &[String]) -> Result<Vec<String>> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
         let mut params = vec![serde_json::to_string(ids)?.into()];
-        let scope = Self::profile_access_scope(user, &mut params);
+        let scope = Self::profile_edit_scope(user, &mut params);
         let filter = format!("p.id IN (SELECT jsonb_array_elements_text(?::text::jsonb)) AND {scope} AND p.deleted_at=''");
         self.delete_matching_profiles(&filter, &params)
     }

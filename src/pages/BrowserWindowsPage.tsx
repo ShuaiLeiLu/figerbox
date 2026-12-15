@@ -20,6 +20,7 @@ import { WindowTable, type SortColumn } from '../components/windows/WindowTable'
 import {
   BatchGroupDialog,
   BatchProxyDialog,
+  GiftDialog,
   ShareDialog,
   TransferDialog,
 } from '../components/windows/WindowActionDialogs';
@@ -74,6 +75,7 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
 
   const [filterTab, setFilterTab] = useState<'all' | 'mine' | 'favorite' | 'opened' | 'shared'>('all');
   const [batchCreateOpen, setBatchCreateOpen] = useState(false);
+  const [batchCreateInitialMode, setBatchCreateInitialMode] = useState<'count' | 'text' | undefined>(undefined);
   const [cloneTarget, setCloneTarget] = useState<BrowserProfile | null>(null);
   const [batchConfigOpen, setBatchConfigOpen] = useState(false);
   const [ioMode, setIoMode] = useState<'none' | 'import' | 'batchUpdate' | 'export' | 'exportCookies' | 'importCookies'>('none');
@@ -116,9 +118,27 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
 
   const [shareTarget, setShareTarget] = useState<BrowserProfile | null>(null);
   const [transferTarget, setTransferTarget] = useState<BrowserProfile | null>(null);
+  const [giftTargets, setGiftTargets] = useState<BrowserProfile[]>([]);
 
+  const isPrimaryOwner = currentUser.userType === 1;
   const hasPerm = (code: string) =>
-    currentUser.userType === 1 || currentUser.permissions.includes(code);
+    isPrimaryOwner || currentUser.permissions.includes(code);
+  const canCreateWindow = hasPerm('browser:create:single');
+  const canUpdatePerm = hasPerm('browser:update:single');
+  const canRecyclePerm = hasPerm('browser:delete:recycle') || hasPerm('browser:delete:forever');
+  const canClearCachePerm = hasPerm('browser:clear:cache');
+  const canCreateGroup = hasPerm('group:add');
+
+  const isOwnWindow = (item: BrowserProfile) =>
+    Boolean(item.ownerId) && item.ownerId === currentUser.id;
+  const canEditWindow = (item: BrowserProfile) =>
+    isPrimaryOwner || (canUpdatePerm && isOwnWindow(item));
+  const canDeleteWindow = (item: BrowserProfile) =>
+    isPrimaryOwner || (canRecyclePerm && isOwnWindow(item));
+  const canShareWindow = (item: BrowserProfile) =>
+    isPrimaryOwner || (hasPerm('browser:share') && isOwnWindow(item));
+  const canTransferWindow = (item: BrowserProfile) =>
+    isPrimaryOwner || (hasPerm('browser:transform') && isOwnWindow(item));
 
   useEffect(() => {
     if (initialGroupFilter !== undefined) {
@@ -301,6 +321,12 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
 
   const handleMoveToRecycle = async (ids: string[]) => {
     if (!ids.length) return onNotify('请选择窗口', 'info');
+    if (ids.some((id) => {
+      const target = list.find((x) => x.id === id);
+      return target ? !canDeleteWindow(target) : !isPrimaryOwner;
+    })) {
+      return onNotify('无权删除他人授权窗口，仅主账号或窗口创建者可删除', 'error');
+    }
     if (list.some((x) => ids.includes(x.id) && x.status === 1)) {
       return onNotify('所选窗口中包含已打开的窗口，请先关闭窗口后再进行操作', 'error');
     }
@@ -371,6 +397,14 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
   };
 
   const openEditor = (item: BrowserProfile | null) => {
+    if (item && !canEditWindow(item)) {
+      onNotify('无权编辑该窗口，被授权窗口仅支持打开使用', 'error');
+      return;
+    }
+    if (!item && !canCreateWindow) {
+      onNotify('无创建窗口权限，请联系账号管理员开通', 'error');
+      return;
+    }
     setEditingProfile(item);
     setProfileModalOpen(true);
   };
@@ -450,6 +484,10 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
   };
 
   const handleInlineChangeGroup = async (item: BrowserProfile, newGroupId: string) => {
+    if (!canEditWindow(item)) {
+      onNotify('无权编辑该窗口，被授权窗口仅支持打开使用', 'error');
+      return;
+    }
     const targetName = newGroupId ? groups.find((g) => g.id === newGroupId)?.groupName || '' : '';
     const prevList = list;
     setList((curr) =>
@@ -471,6 +509,10 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
   };
 
   const handleQuickCreateGroup = async (item: BrowserProfile, groupName: string) => {
+    if (!canEditWindow(item) || !canCreateGroup) {
+      onNotify('无权编辑该窗口或新建分组', 'error');
+      return;
+    }
     try {
       const existing = groups.find((g) => g.groupName.trim().toLowerCase() === groupName.trim().toLowerCase());
       const created = existing || (await api.addGroup({ groupName: groupName.trim(), sortNum: 0, remark: '' }));
@@ -488,6 +530,10 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
   };
 
   const handleInlineUpdateRemark = async (item: BrowserProfile, remark: string) => {
+    if (!canEditWindow(item)) {
+      onNotify('无权编辑该窗口，被授权窗口仅支持打开使用', 'error');
+      return;
+    }
     const prevList = list;
     setList((curr) => curr.map((row) => (row.id === item.id ? { ...row, remark } : row)));
     try {
@@ -500,6 +546,10 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
   };
 
   const handleRandomFingerprint = async (item: BrowserProfile) => {
+    if (!canEditWindow(item)) {
+      onNotify('无权编辑该窗口，被授权窗口仅支持打开使用', 'error');
+      return;
+    }
     try {
       await api.randomFingerprint(item.browserFingerPrint.osName, item.id);
       await loadList();
@@ -516,19 +566,60 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
   };
 
   const single = selectedIds.length === 1;
-  const canRecycle = hasPerm('browser:delete:recycle') || hasPerm('browser:delete:forever');
+  const selectedItems = useMemo(
+    () => list.filter((x) => selectedIds.includes(x.id)),
+    [list, selectedIds]
+  );
+  const allSelectedEditable =
+    selectedIds.length > 0 &&
+    selectedItems.length === selectedIds.length &&
+    selectedItems.every(canEditWindow);
+  const allSelectedDeletable =
+    selectedIds.length > 0 &&
+    selectedItems.length === selectedIds.length &&
+    selectedItems.every(canDeleteWindow);
+  const allSelectedTransferable =
+    selectedIds.length > 0 &&
+    selectedItems.length === selectedIds.length &&
+    selectedItems.every(canTransferWindow);
 
-  const rowMenu = (item: BrowserProfile): MenuEntry[] => [
-    { label: '编辑窗口', onSelect: () => openEditor(item) },
-    { label: '随机新指纹', onSelect: () => handleRandomFingerprint(item) },
-    { label: '复制窗口', onSelect: () => handleDuplicate(item) },
-    { label: '清理缓存', onSelect: () => handleBatchClearCache([item.id]) },
-    { label: '清除 Cookie', onSelect: () => handleBatchClearCookies([item.id]) },
-    hasPerm('browser:share') && { label: '分享窗口', onSelect: () => setShareTarget(item) },
-    hasPerm('browser:transform') && { label: '转移窗口', onSelect: () => setTransferTarget(item) },
-    canRecycle && 'divider',
-    canRecycle && { label: '移至回收站', danger: true, onSelect: () => handleMoveToRecycle([item.id]) },
+  const headerBatchMenuItems: MenuEntry[] = [
+    canCreateWindow && {
+      label: '批量创建窗口',
+      onSelect: () => {
+        setBatchCreateInitialMode(undefined);
+        setBatchCreateOpen(true);
+      },
+    },
+    canCreateWindow && { label: '批量导入 (CSV / TXT)', onSelect: () => setIoMode('import') },
+    canCreateWindow && { label: '从其他指纹浏览器导入…', onSelect: () => setExternalImportOpen(true) },
+    canCreateWindow && canUpdatePerm && 'divider',
+    canUpdatePerm && { label: '批量更新窗口信息', onSelect: () => setIoMode('batchUpdate') },
   ];
+  const hasHeaderBatchMenu = headerBatchMenuItems.some((item) => Boolean(item) && item !== 'divider');
+
+  const rowMenu = (item: BrowserProfile): MenuEntry[] => {
+    const editable = canEditWindow(item);
+    const deletable = canDeleteWindow(item);
+    const shareable = canShareWindow(item);
+    const transferable = canTransferWindow(item);
+    const primaryItems: MenuEntry[] = [
+      editable && { label: '编辑窗口', onSelect: () => openEditor(item) },
+      editable && { label: '随机新指纹', onSelect: () => handleRandomFingerprint(item) },
+      canCreateWindow && { label: '复制窗口', onSelect: () => handleDuplicate(item) },
+      canClearCachePerm && { label: '清理缓存', onSelect: () => handleBatchClearCache([item.id]) },
+      (canClearCachePerm || editable) && { label: '清除 Cookie', onSelect: () => handleBatchClearCookies([item.id]) },
+      shareable && { label: '分享窗口', onSelect: () => setShareTarget(item) },
+      transferable && { label: '转移窗口（团队内）', onSelect: () => setTransferTarget(item) },
+      transferable && { label: '赠送窗口（全局）', onSelect: () => setGiftTargets([item]) },
+    ];
+    const hasPrimary = primaryItems.some(Boolean);
+    return [
+      ...primaryItems,
+      hasPrimary && deletable && 'divider',
+      deletable && { label: '移至回收站', danger: true, onSelect: () => handleMoveToRecycle([item.id]) },
+    ];
+  };
 
   return (
     <div className="page">
@@ -549,23 +640,18 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
           />
         }
       >
-        <Menu
-          width={184}
-          items={[
-            { label: '批量创建窗口', onSelect: () => setBatchCreateOpen(true) },
-            { label: '批量导入 (CSV)', onSelect: () => setIoMode('import') },
-            { label: '从其他指纹浏览器导入…', onSelect: () => setExternalImportOpen(true) },
-            'divider',
-            { label: '批量更新窗口信息', onSelect: () => setIoMode('batchUpdate') },
-          ]}
-        >
-          <span>批量与导入</span>
-          <ChevronDown className="w-4 h-4" />
-        </Menu>
-        <button onClick={() => openEditor(null)} className="btn btn-primary">
-          <Plus className="w-4 h-4" />
-          <span>创建窗口</span>
-        </button>
+        {hasHeaderBatchMenu && (
+          <Menu width={184} items={headerBatchMenuItems}>
+            <span>批量与导入</span>
+            <ChevronDown className="w-4 h-4" />
+          </Menu>
+        )}
+        {canCreateWindow && (
+          <button onClick={() => openEditor(null)} className="btn btn-primary">
+            <Plus className="w-4 h-4" />
+            <span>创建窗口</span>
+          </button>
+        )}
       </PageHeader>
 
       <div className="toolbar">
@@ -638,12 +724,12 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
           <Menu
             width={160}
             items={[
-              { label: '标签管理', onSelect: openTagManager },
+              (canUpdatePerm || canCreateWindow) && { label: '标签管理', onSelect: openTagManager },
               hasPerm('recycle:list') && onOpenRecycle && { label: '窗口回收站', onSelect: onOpenRecycle },
-              'divider',
+              ((canUpdatePerm || canCreateWindow) || (hasPerm('recycle:list') && Boolean(onOpenRecycle))) && 'divider',
               { label: '导出窗口', onSelect: () => setIoMode('export') },
               { label: '导出 Cookie', onSelect: () => setIoMode('exportCookies') },
-              { label: '更新 Cookie', onSelect: () => setIoMode('importCookies') },
+              canUpdatePerm && { label: '更新 Cookie', onSelect: () => setIoMode('importCookies') },
             ]}
           >
             <span>更多</span>
@@ -659,6 +745,9 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
         loading={loading}
         filtered={filterTab !== 'all' || Boolean(groupId || ownerId || keyword)}
         showOwner={currentUser.userType <= 3}
+        canCreate={canCreateWindow}
+        canCreateGroup={canCreateGroup}
+        canEdit={canEditWindow}
         selectedIds={selectedIds}
         sortBy={sortBy}
         sortDir={sortDir}
@@ -690,31 +779,40 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
           <Square className="w-4 h-4" />
           <span>关闭</span>
         </button>
-        <button onClick={() => setBatchGroupOpen(true)} className="btn btn-pearl">
-          <FolderInput className="w-4 h-4" />
-          <span>分组</span>
-        </button>
-        <button onClick={() => setBatchProxyOpen(true)} className="btn btn-pearl">
-          <Globe className="w-4 h-4" />
-          <span>代理</span>
-        </button>
-        <button onClick={() => handleBatchClearCookies(selectedIds)} className="btn btn-pearl">
-          <Cookie className="w-4 h-4" />
-          <span>清 Cookie</span>
-        </button>
-        <button onClick={() => handleBatchClearCache(selectedIds)} className="btn btn-pearl">
-          <Eraser className="w-4 h-4" />
-          <span>清缓存</span>
-        </button>
+        {allSelectedEditable && (
+          <button onClick={() => setBatchGroupOpen(true)} className="btn btn-pearl">
+            <FolderInput className="w-4 h-4" />
+            <span>分组</span>
+          </button>
+        )}
+        {allSelectedEditable && (
+          <button onClick={() => setBatchProxyOpen(true)} className="btn btn-pearl">
+            <Globe className="w-4 h-4" />
+            <span>代理</span>
+          </button>
+        )}
+        {(canClearCachePerm || allSelectedEditable) && (
+          <button onClick={() => handleBatchClearCookies(selectedIds)} className="btn btn-pearl">
+            <Cookie className="w-4 h-4" />
+            <span>清 Cookie</span>
+          </button>
+        )}
+        {canClearCachePerm && (
+          <button onClick={() => handleBatchClearCache(selectedIds)} className="btn btn-pearl">
+            <Eraser className="w-4 h-4" />
+            <span>清缓存</span>
+          </button>
+        )}
         <Menu
           width={184}
           items={[
             { label: '重启', onSelect: handleBatchRestart },
-            { label: '修改配置 / UA', onSelect: () => setBatchConfigOpen(true) },
+            allSelectedEditable && { label: '修改配置 / UA', onSelect: () => setBatchConfigOpen(true) },
             { label: '设为常用', onSelect: () => handleBatchFavorite(true) },
             { label: '取消常用', onSelect: () => handleBatchFavorite(false) },
             'divider',
-            { label: '克隆', disabled: !single, hint: '只能选一个窗口', onSelect: handleClone },
+            canCreateWindow && { label: '克隆', disabled: !single, hint: '只能选一个窗口', onSelect: handleClone },
+            allSelectedTransferable && { label: '赠送窗口（全局）', onSelect: () => setGiftTargets(selectedItems) },
             { label: '上传云端环境快照', disabled: !single, hint: '只能选一个窗口', onSelect: handlePushSync },
             { label: '拉取云端环境快照', disabled: !single, hint: '只能选一个窗口', onSelect: handlePullSync },
           ]}
@@ -722,10 +820,12 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
           <span>更多</span>
           <ChevronDown className="w-4 h-4" />
         </Menu>
-        <button onClick={() => handleMoveToRecycle(selectedIds)} className="btn btn-danger">
-          <Trash2 className="w-4 h-4" />
-          <span>移至回收站</span>
-        </button>
+        {allSelectedDeletable && (
+          <button onClick={() => handleMoveToRecycle(selectedIds)} className="btn btn-danger">
+            <Trash2 className="w-4 h-4" />
+            <span>移至回收站</span>
+          </button>
+        )}
       </SelectionBar>
 
       <Pagination
@@ -784,12 +884,28 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
           onNotify={onNotify}
         />
       )}
+      {giftTargets.length > 0 && (
+        <GiftDialog
+          targets={giftTargets}
+          currentUser={currentUser}
+          onClose={() => setGiftTargets([])}
+          onDone={(giftedIds) => {
+            setSelectedIds((prev) => prev.filter((id) => !giftedIds.includes(id)));
+            refreshAll();
+          }}
+          onNotify={onNotify}
+        />
+      )}
 
       <BatchCreateModal
         open={batchCreateOpen}
+        initialMode={batchCreateInitialMode}
         groups={groups}
         proxies={proxies}
-        onClose={() => setBatchCreateOpen(false)}
+        onClose={() => {
+          setBatchCreateOpen(false);
+          setBatchCreateInitialMode(undefined);
+        }}
         onSuccess={() => {
           onStatsChange();
           loadList();
@@ -824,6 +940,11 @@ export const BrowserWindowsPage: React.FC<BrowserWindowsPageProps> = ({
           loadList();
         }}
         onNotify={onNotify}
+        onSwitchToTextImport={() => {
+          setIoMode('none');
+          setBatchCreateInitialMode('text');
+          setBatchCreateOpen(true);
+        }}
       />
       <TagManagerModal
         open={tagModalOpen}

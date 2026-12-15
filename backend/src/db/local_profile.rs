@@ -381,7 +381,7 @@ fn edit_profile(
     proxy_patch: Option<LocalProfileProxyPatch>,
 ) -> Result<Row> {
     let mut params = vec![id.into()];
-    let scope = Database::profile_access_scope(user, &mut params);
+    let scope = Database::profile_edit_scope(user, &mut params);
     let filter = format!("FROM profiles p WHERE p.id=? AND p.deleted_at='' AND {scope}");
     let bound: Vec<&(dyn ToSql + Sync)> = params.iter().map(|value| value as _).collect();
     if patch.is_empty() && proxy_patch.is_none() {

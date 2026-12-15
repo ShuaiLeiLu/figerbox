@@ -122,7 +122,7 @@ export const ShareDialog: React.FC<ShareDialogProps> = ({ target, currentUser, t
   return (
     <Modal
       title={`分享窗口 #${target.seq} ${target.name}`}
-      description="分享给同团队成员共同使用。选择成员后点「添加」。"
+      description="分享给同团队成员使用（被分享成员仅可打开使用，不可编辑或删除）。选择成员后点「添加」。"
       width={460}
       onClose={onClose}
       footer={
@@ -250,8 +250,8 @@ export const TransferDialog: React.FC<TransferDialogProps> = ({ target, groups, 
   };
   return (
     <Modal
-      title={`转移窗口 #${target.seq} ${target.name}`}
-      description="转移后，窗口归属权将完全交给目标员工，请谨慎操作。"
+      title={`转移窗口（团队内）#${target.seq} ${target.name}`}
+      description="仅限当前团队内部成员交接，转移后窗口仍归属当前团队。"
       width={440}
       onClose={onClose}
       onSubmit={submit}
@@ -277,6 +277,126 @@ export const TransferDialog: React.FC<TransferDialogProps> = ({ target, groups, 
           ))}
         </select>
       </Field>
+    </Modal>
+  );
+};
+
+interface GiftDialogProps {
+  targets: BrowserProfile[];
+  currentUser: UserAccount;
+  onClose: () => void;
+  onDone: (giftedIds: string[]) => void;
+  onNotify: Notify;
+}
+
+export const GiftDialog: React.FC<GiftDialogProps> = ({ targets, currentUser, onClose, onDone, onNotify }) => {
+  const [username, setUsername] = useState('');
+  const [requirePwd, setRequirePwd] = useState(false);
+  const [password, setPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getSecurity()
+      .then((info) => {
+        if (active) setRequirePwd(Boolean(info.requireTransferPwd));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const hasRunning = targets.some((t) => t.status === 1 || t.status === 2);
+  const trimmedUsername = username.trim();
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!trimmedUsername) return onNotify('请输入接收方已注册的用户名', 'error');
+    if (trimmedUsername === currentUser.username) return onNotify('不能赠送给自己', 'error');
+    if (hasRunning) return onNotify('所选窗口正在打开或已打开，请先关闭窗口后再赠送', 'error');
+
+    setSubmitting(true);
+    try {
+      if (requirePwd) {
+        if (!password.trim()) {
+          onNotify('请输入当前账号登录密码以确认赠送', 'error');
+          setSubmitting(false);
+          return;
+        }
+        const check = await api.verifyPassword(password);
+        if (!check.valid) {
+          onNotify('登录密码不正确，已取消赠送', 'error');
+          setSubmitting(false);
+          return;
+        }
+      }
+      const ids = targets.map((t) => t.id);
+      const res = await api.giftBrowsers(ids, trimmedUsername);
+      onClose();
+      onDone(ids);
+      onNotify(
+        targets.length === 1
+          ? `已将窗口「${targets[0].name}」赠送给账号「${res.username}」`
+          : `已将 ${res.count} 个窗口赠送给账号「${res.username}」`,
+        'success'
+      );
+    } catch (err: unknown) {
+      onNotify(String((err as Error).message || err), 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const title =
+    targets.length === 1
+      ? `赠送窗口（全局）#${targets[0].seq} ${targets[0].name}`
+      : `批量赠送 ${targets.length} 个窗口（全局）`;
+
+  return (
+    <Modal
+      title={title}
+      description="支持赠送给任意已注册账号（可跨团队）。如需在当前团队内交接给员工，请使用「转移窗口」。"
+      width={460}
+      onClose={onClose}
+      onSubmit={submit}
+      footer={actions(
+        onClose,
+        submitting ? '赠送中...' : '确认赠送',
+        submitting || !trimmedUsername || hasRunning || (requirePwd && !password.trim())
+      )}
+    >
+      <div className="p-3 rounded-md bg-danger-soft border border-danger/15 text-danger text-fine leading-relaxed">
+        赠送后，窗口归属权将永久转交给对方账号，<strong>当前账号将不再展示该窗口</strong>且不可撤销。请务必核对对方注册用户名。
+      </div>
+      {hasRunning && (
+        <div className="p-2.5 rounded-md bg-warning-soft border border-warning/25 text-warning-dark text-fine">
+          所选窗口中包含正在运行的窗口，请先关闭窗口后再执行赠送。
+        </div>
+      )}
+      <Field label="接收方用户名（任意已注册账号）" required>
+        <input
+          autoFocus
+          required
+          value={username}
+          onChange={(e) => setUsername(e.target.value)}
+          placeholder="请输入对方注册的登录用户名"
+          className="field w-full"
+        />
+      </Field>
+      {requirePwd && (
+        <Field label="登录密码校验（已开启转移/赠送保护）" required>
+          <input
+            type="password"
+            required
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="请输入当前账号登录密码"
+            className="field w-full"
+          />
+        </Field>
+      )}
     </Modal>
   );
 };

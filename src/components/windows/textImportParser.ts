@@ -51,6 +51,11 @@ export const TEXT_FORMAT_PRESETS: TextFormatPreset[] = [
     columns: ['username', 'password', 'faSecretKey'],
   },
   {
+    id: 'card_user_pass_recovery_2fa_remark',
+    label: '卡密 (账号 / 密码 / 辅邮 / 2FA / 备注)',
+    columns: ['username', 'password', 'remark', 'faSecretKey', 'remark', 'remark'],
+  },
+  {
     id: 'name_user_pass',
     label: '窗口名称 / 账号 / 密码',
     columns: ['name', 'username', 'password'],
@@ -126,18 +131,34 @@ export interface ParsedImportRow {
   hasInlineProxy: boolean;
 }
 
+/** Detect decorative header / divider lines commonly found in card-key exports (e.g. `=== 卡密内容 ===`). */
+export function isDecorativeHeaderLine(line: string): boolean {
+  const s = line.trim();
+  if (!s) return true;
+  if (/^[=\-*#~_─━═·•\s]{3,}$/.test(s)) return true;
+  if (/^([=\-*#~─━═])\1+\s*.+?\s*\1{2,}$/.test(s)) return true;
+  if (
+    /^(?:[【\[]\s*)?(?:卡密内容|卡密信息|卡密列表|账号列表|账号信息|提取结果|发货内容|商品卡密)(?:\s*[】\]])?\s*[:：]?$/.test(
+      s
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /** Auto-detect common multi-character or structural delimiters from pasted lines. */
 export function detectTextDelimiter(text: string): Exclude<DelimiterPresetKey, 'custom'> | null {
   const lines = text
     .replace(/^\uFEFF/, '')
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter(Boolean)
-    .slice(0, 12);
+    .filter((l) => Boolean(l) && !isDecorativeHeaderLine(l))
+    .slice(0, 20);
 
   if (lines.length === 0) return null;
 
-  // Check longer delimiters first (e.g. "----" before "---")
+  // Check longer / structural delimiters first (e.g. "----" before "---")
   const candidates: Exclude<DelimiterPresetKey, 'custom'>[] = ['----', '---', '\t', '|', ','];
   for (const sep of candidates) {
     const matched = lines.filter((line) => line.includes(sep)).length;
@@ -145,22 +166,32 @@ export function detectTextDelimiter(text: string): Exclude<DelimiterPresetKey, '
       return sep;
     }
   }
+  const colonMatched = lines.filter(
+    (line) => !line.includes('://') && line.split(':').length >= 3
+  ).length;
+  if (colonMatched >= Math.ceil(lines.length * 0.6)) {
+    return ':';
+  }
   return null;
 }
 
-/** Split raw text into trimmed cell arrays (non-empty lines only). */
-export function splitDelimitedLines(
+function splitDelimitedLinesInternal(
   text: string,
   delimiter: string,
   skipFirstLine = false
-): { lineNo: number; cells: string[] }[] {
+): { items: { lineNo: number; cells: string[] }[]; skippedDecorativeCount: number } {
   const rawLines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
-  const result: { lineNo: number; cells: string[] }[] = [];
+  const items: { lineNo: number; cells: string[] }[] = [];
   let skippedHeader = false;
+  let skippedDecorativeCount = 0;
 
   for (let i = 0; i < rawLines.length; i++) {
     const line = rawLines[i].trim();
     if (!line) continue;
+    if (isDecorativeHeaderLine(line)) {
+      skippedDecorativeCount++;
+      continue;
+    }
     if (skipFirstLine && !skippedHeader) {
       skippedHeader = true;
       continue;
@@ -168,9 +199,226 @@ export function splitDelimitedLines(
     const cells = delimiter
       ? line.split(delimiter).map((c) => c.trim())
       : [line];
-    result.push({ lineNo: i + 1, cells });
+    items.push({ lineNo: i + 1, cells });
   }
-  return result;
+  return { items, skippedDecorativeCount };
+}
+
+/** Split raw text into trimmed cell arrays (non-empty, non-decorative lines only). */
+export function splitDelimitedLines(
+  text: string,
+  delimiter: string,
+  skipFirstLine = false
+): { lineNo: number; cells: string[] }[] {
+  return splitDelimitedLinesInternal(text, delimiter, skipFirstLine).items;
+}
+
+function isEmailCell(val: string): boolean {
+  return /^[^\s@:]+@[^\s@]+\.[a-zA-Z]{2,}$/.test(val.trim());
+}
+
+function isCookieJsonCell(val: string): boolean {
+  const s = val.trim();
+  return (
+    (s.startsWith('[') && s.endsWith(']') && s.includes('"name"')) ||
+    (s.startsWith('{') && s.endsWith('}') && s.includes('"cookies"'))
+  );
+}
+
+function isProxyCell(val: string): boolean {
+  const s = val.trim();
+  if (!s || isEmailCell(s)) return false;
+  const px = parseProxyQuickString(s);
+  return Boolean(px && px.host && px.port && px.port > 0);
+}
+
+function isUrlCell(val: string): boolean {
+  const s = val.trim();
+  return /^https?:\/\/[^\s]+$/i.test(s) && !isProxyCell(s);
+}
+
+function isTotpSecretCell(val: string): boolean {
+  const s = val.trim();
+  if (!s) return false;
+  if (/^otpauth:\/\/totp\//i.test(s)) return true;
+  const hasSpaces = /\s/.test(s);
+  if (hasSpaces && !/^[A-Za-z2-7]{4}(?:[\s-]+[A-Za-z2-7]{4}){3,15}=*$/.test(s)) {
+    return false;
+  }
+  const compact = s.replace(/[\s-]+/g, '').replace(/=+$/, '');
+  if (compact.length < 16 || compact.length > 64) return false;
+  const isAllUpper = /^[A-Z2-7]+$/.test(compact);
+  const isAllLower = /^[a-z2-7]+$/.test(compact);
+  if (!isAllUpper && !isAllLower) return false;
+  if (!/[A-Za-z]/.test(compact)) return false;
+  if (isAllLower && !/[2-7]/.test(compact)) return false;
+  return true;
+}
+
+/** Infer column fields from pasted/imported lines (supports card-key formats with 2FA, recovery email, proxy, cookie, etc.). */
+export function detectColumnMapping(
+  text: string,
+  delimiter: string,
+  skipFirstLine = false
+): ImportColumnField[] | null {
+  const sampleItems = splitDelimitedLines(text, delimiter, skipFirstLine).slice(0, 20);
+  if (sampleItems.length === 0) return null;
+
+  let maxCols = 0;
+  for (const item of sampleItems) {
+    if (item.cells.length > maxCols) maxCols = item.cells.length;
+  }
+  if (maxCols === 0) return null;
+
+  const colCount = Math.min(10, maxCols);
+  const colMatches = (colIdx: number, pred: (val: string) => boolean): boolean => {
+    const vals = sampleItems
+      .map((item) => item.cells[colIdx]?.trim() || '')
+      .filter(Boolean);
+    if (vals.length === 0) return false;
+    const matched = vals.filter(pred).length;
+    return matched >= Math.ceil(vals.length * 0.6);
+  };
+
+  if (colCount === 1) {
+    return [colMatches(0, isEmailCell) ? 'username' : 'name'];
+  }
+
+  const mapping: ImportColumnField[] = new Array(colCount).fill('remark');
+  const assigned = new Set<number>();
+
+  // 1. Identify unambiguous structured fields (cookie, proxy, url)
+  for (let c = 0; c < colCount; c++) {
+    if (colMatches(c, isCookieJsonCell)) {
+      mapping[c] = 'cookie';
+      assigned.add(c);
+    } else if (colMatches(c, isProxyCell)) {
+      mapping[c] = 'proxy';
+      assigned.add(c);
+    } else if (colMatches(c, isUrlCell)) {
+      mapping[c] = 'url';
+      assigned.add(c);
+    }
+  }
+
+  // 2. Identify username / password / optional leading window name
+  const col0Email = !assigned.has(0) && colMatches(0, isEmailCell);
+  const col1Email = !assigned.has(1) && colMatches(1, isEmailCell);
+
+  if (col0Email) {
+    mapping[0] = 'username';
+    assigned.add(0);
+    if (colCount > 1 && !assigned.has(1)) {
+      mapping[1] = 'password';
+      assigned.add(1);
+    }
+  } else if (col1Email && !assigned.has(0)) {
+    mapping[0] = 'name';
+    assigned.add(0);
+    mapping[1] = 'username';
+    assigned.add(1);
+    if (colCount > 2 && !assigned.has(2)) {
+      mapping[2] = 'password';
+      assigned.add(2);
+    }
+  } else {
+    if (!assigned.has(0)) {
+      mapping[0] = 'username';
+      assigned.add(0);
+    }
+    if (colCount > 1 && !assigned.has(1)) {
+      mapping[1] = 'password';
+      assigned.add(1);
+    }
+  }
+
+  // 3. Identify 2FA secret key column (Base32 / otpauth)
+  for (let c = 2; c < colCount; c++) {
+    if (!assigned.has(c) && colMatches(c, isTotpSecretCell)) {
+      mapping[c] = 'faSecretKey';
+      assigned.add(c);
+      break;
+    }
+  }
+
+  return mapping;
+}
+
+const KNOWN_BROWSER_CSV_HEADERS = new Set([
+  'id',
+  'seq',
+  'name',
+  'groupid',
+  'groupname',
+  'platform',
+  'url',
+  'username',
+  'password',
+  'fasecretkey',
+  'tags',
+  'remark',
+  'proxymethod',
+  'proxyid',
+  'proxytype',
+  'host',
+  'port',
+  'proxyusername',
+  'proxypassword',
+  'enablesocks5udp',
+  'cookie',
+  'osname',
+]);
+
+/** Check whether a text file starts with a standard BrowserProfile CSV/TSV header row. */
+export function isStandardBrowserCsv(text: string): boolean {
+  const firstLine = text
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find(Boolean);
+  if (!firstLine || isDecorativeHeaderLine(firstLine)) return false;
+  const sep = firstLine.includes(',') ? ',' : firstLine.includes('\t') ? '\t' : '';
+  if (!sep) return false;
+  const cols = firstLine
+    .split(sep)
+    .map((c) => c.trim().replace(/^"|"$/g, '').toLowerCase())
+    .filter(Boolean);
+  if (cols.length < 2) return false;
+  const matched = cols.filter((c) => KNOWN_BROWSER_CSV_HEADERS.has(c)).length;
+  return matched >= 2;
+}
+
+const EMPTY_IMPORT_DEFAULTS: ImportDefaults = {
+  platform: '',
+  url: '',
+  groupId: '',
+  osName: 'Windows',
+  namePrefix: '',
+  tags: '',
+  remark: '',
+  defaultProxyProtocol: 'socks5',
+};
+
+/** One-shot auto-parse for delimited account / card-key text files. */
+export function parseAutoDelimitedText(
+  text: string,
+  defaults: Partial<ImportDefaults> = {}
+): {
+  rows: ParsedImportRow[];
+  delimiter: string;
+  columnMapping: ImportColumnField[];
+  skippedDecorativeCount: number;
+} {
+  const delimiter = detectTextDelimiter(text) ?? '';
+  const columnMapping = detectColumnMapping(text, delimiter) ?? ['username', 'password', 'remark'];
+  const mergedDefaults: ImportDefaults = { ...EMPTY_IMPORT_DEFAULTS, ...defaults };
+  const parsed = parseDelimitedText(text, delimiter, columnMapping, mergedDefaults, false);
+  return {
+    rows: parsed.rows,
+    delimiter,
+    columnMapping,
+    skippedDecorativeCount: parsed.skippedDecorativeCount,
+  };
 }
 
 function mergeTags(baseTags: string, rowTags: string): string {
@@ -247,8 +495,17 @@ export function parseDelimitedText(
   columnMapping: ImportColumnField[],
   defaults: ImportDefaults,
   skipFirstLine = false
-): { rows: ParsedImportRow[]; maxCols: number; sampleCells: string[] } {
-  const split = splitDelimitedLines(text, delimiter, skipFirstLine);
+): {
+  rows: ParsedImportRow[];
+  maxCols: number;
+  sampleCells: string[];
+  skippedDecorativeCount: number;
+} {
+  const { items: split, skippedDecorativeCount } = splitDelimitedLinesInternal(
+    text,
+    delimiter,
+    skipFirstLine
+  );
   let maxCols = 0;
   for (const item of split) {
     if (item.cells.length > maxCols) maxCols = item.cells.length;
@@ -356,5 +613,5 @@ export function parseDelimitedText(
     };
   });
 
-  return { rows, maxCols, sampleCells };
+  return { rows, maxCols, sampleCells, skippedDecorativeCount };
 }

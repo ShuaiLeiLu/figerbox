@@ -29,7 +29,7 @@ impl Database {
     /// Soft-delete profiles into recycle bin (preserving row & local cache).
     pub fn soft_delete_profiles(&self, user: &UserAccount, ids: &[String]) -> Result<Vec<String>> {
         let mut params = vec![now_str().into(), user.id.clone().into(), serde_json::to_string(ids)?.into()];
-        let scope = Self::profile_access_scope(user, &mut params);
+        let scope = Self::profile_edit_scope(user, &mut params);
         let sql = format!("UPDATE profiles p SET deleted_at=?, deleted_by=? WHERE p.deleted_at=''
             AND p.id IN (SELECT jsonb_array_elements_text(?::text::jsonb)) AND {scope} RETURNING p.id");
         let mut changed: HashSet<_> = self.conn.query(&sql, &params)?.into_iter().map(|r| r.get_str(0)).collect();
@@ -177,6 +177,16 @@ impl Database {
         Ok(filter)
     }
 
+    fn recycled_edit_filter(user: &UserAccount, ids: Option<&[String]>, params: &mut Vec<SqlVal>) -> Result<String> {
+        let scope = Self::profile_edit_scope(user, params);
+        let mut filter = format!("p.deleted_at != '' AND {scope}");
+        if let Some(ids) = ids {
+            filter.push_str(" AND p.id IN (SELECT jsonb_array_elements_text(?::text::jsonb))");
+            params.push(serde_json::to_string(ids)?.into());
+        }
+        Ok(filter)
+    }
+
     pub fn recover_recycled_profiles(
         &self, user: &UserAccount, ids: Option<&[String]>, group: &str,
     ) -> Result<Vec<String>> {
@@ -184,7 +194,7 @@ impl Database {
         use postgres::types::ToSql;
 
         let mut filters = Vec::new();
-        let filter = Self::recycled_filter(user, ids.is_some(), ids, &mut filters)?;
+        let filter = Self::recycled_edit_filter(user, ids, &mut filters)?;
         let raw_group = group.trim();
         let keep_original = raw_group == "__original__";
         let target_group = if raw_group == "none" {
@@ -244,24 +254,24 @@ impl Database {
 
     pub fn recycled_versions(&self, user: &UserAccount, ids: Option<&[String]>) -> Result<std::collections::BTreeMap<String,String>> {
         let mut params = Vec::new();
-        let filter = Self::recycled_filter(user, ids.is_some(), ids, &mut params)?;
+        let filter = Self::recycled_edit_filter(user, ids, &mut params)?;
         let sql = format!("SELECT p.id, p.xmin::text FROM profiles p WHERE {filter}");
         Ok(self.conn.query(&sql, &params)?.into_iter().map(|r| (r.get_str(0),r.get_str(1))).collect())
     }
 
     pub fn delete_recycled_forever(
-        &self, user: &UserAccount, ids: Option<&[String]>, include_shares: bool,
+        &self, user: &UserAccount, ids: Option<&[String]>, _include_shares: bool,
     ) -> Result<Vec<String>> {
         let mut params = Vec::new();
-        let filter = Self::recycled_filter(user, include_shares, ids, &mut params)?;
+        let filter = Self::recycled_edit_filter(user, ids, &mut params)?;
         self.delete_matching_profiles(&filter, &params)
     }
 
     pub fn delete_recycled_versions(
-        &self, user: &UserAccount, versions: &std::collections::BTreeMap<String,String>, include_shares: bool,
+        &self, user: &UserAccount, versions: &std::collections::BTreeMap<String,String>, _include_shares: bool,
     ) -> Result<Vec<String>> {
         let mut params = Vec::new();
-        let mut filter = Self::recycled_filter(user, include_shares, None, &mut params)?;
+        let mut filter = Self::recycled_edit_filter(user, None, &mut params)?;
         filter.push_str(" AND (p.id, p.xmin::text) IN (SELECT key, value FROM jsonb_each_text(?::text::jsonb))");
         params.push(serde_json::to_string(versions)?.into());
         self.delete_matching_profiles(&filter, &params)

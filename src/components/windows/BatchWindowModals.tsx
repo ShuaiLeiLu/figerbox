@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Download, Plus, Trash2, Upload } from 'lucide-react';
+import { Download, FileText, Plus, Trash2, Upload } from 'lucide-react';
 import { api } from '../../api';
 import { isMyGoDesktop } from '../../desktopHost';
 import { Field, Modal } from '../ui';
 import { parseCsvLine, splitCsvRecords } from '../csv';
+import { isStandardBrowserCsv, parseAutoDelimitedText } from './textImportParser';
 import type { BrowserProfile, Group, WindowTag } from '../../types';
 export { BatchCreateModal } from './BatchCreateModal';
 
@@ -314,7 +315,8 @@ export const ImportExportModal: React.FC<{
   onClose: () => void;
   onSuccess: () => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
-}> = ({ mode, selectedIds, groups, onClose, onSuccess, onNotify }) => {
+  onSwitchToTextImport?: () => void;
+}> = ({ mode, selectedIds, groups, onClose, onSuccess, onNotify, onSwitchToTextImport }) => {
   const [exportScope, setExportScope] = useState<'selected' | 'seq' | 'group' | 'all'>('selected');
   const [minSeq, setMinSeq] = useState(1);
   const [maxSeq, setMaxSeq] = useState(100);
@@ -324,8 +326,8 @@ export const ImportExportModal: React.FC<{
   if (mode === 'none') return null;
 
   const handleDownloadTemplate = () => {
-    const header = 'id,name,platform,url,username,password,tags,remark,proxyType,host,port,proxyUserName,proxyPassword,cookie';
-    const sample = ',示例窗口1,https://example.com,,user01,pass123,,备注示例,noproxy,,0,,,';
+    const header = 'id,name,platform,url,username,password,faSecretKey,tags,remark,proxyType,host,port,proxyUserName,proxyPassword,cookie';
+    const sample = ',示例窗口1,https://example.com,,user01,pass123,JBSWY3DPEHPK3PXP,,备注示例,noproxy,,0,,,';
     downloadTextFile('导入窗口模板.csv', `${header}\n${sample}\n`);
     onNotify('已下载 CSV/Excel 导入模板', 'success');
   };
@@ -336,7 +338,32 @@ export const ImportExportModal: React.FC<{
     setBusy(true);
     try {
       const text = await file.text();
-      const rows = parseCsvRows(text).map((row) => ({ ...row, port: Number(row.port) || 0 }));
+      let rows: Record<string, unknown>[];
+      if (mode === 'import' && !isStandardBrowserCsv(text)) {
+        const parsed = parseAutoDelimitedText(text);
+        rows = parsed.rows.map((r) => ({
+          name: r.name,
+          groupId: r.groupId,
+          platform: r.platform,
+          url: r.url,
+          username: r.username,
+          password: r.password,
+          faSecretKey: r.faSecretKey,
+          tags: r.tags,
+          remark: r.remark,
+          osName: r.osName,
+          proxyMethod: 2,
+          proxyId: '',
+          proxyType: r.proxyType,
+          host: r.host,
+          port: r.port,
+          proxyUserName: r.proxyUserName,
+          proxyPassword: r.proxyPassword,
+          enableSocks5Udp: false,
+        }));
+      } else {
+        rows = parseCsvRows(text).map((row) => ({ ...row, port: Number(row.port) || 0 }));
+      }
       if (rows.length === 0) throw new Error('文件为空或格式不正确');
       const res = await api.importBrowsers(rows, mode === 'batchUpdate');
       onNotify(`导入完成：成功 ${res.success} 条，失败 ${res.failed} 条`, 'success');
@@ -361,7 +388,7 @@ export const ImportExportModal: React.FC<{
           minSeq,
           maxSeq,
         });
-        const cols = ['id', 'seq', 'name', 'groupName', 'platform', 'url', 'username', 'password', 'tags', 'remark', 'proxyType', 'host', 'port', 'proxyUserName', 'proxyPassword', 'cookie'];
+        const cols = ['id', 'seq', 'name', 'groupName', 'platform', 'url', 'username', 'password', 'faSecretKey', 'tags', 'remark', 'proxyType', 'host', 'port', 'proxyUserName', 'proxyPassword', 'cookie'];
         const lines = [cols.join(',')];
         for (const p of list) {
           const rec = p as unknown as Record<string, unknown>;
@@ -446,19 +473,26 @@ export const ImportExportModal: React.FC<{
                 <div>3. 上传修改后的文件即可批量覆盖更新（单次 ≤ 1000 条）。</div>
               </>
             ) : (
-              <div>支持导入标准 CSV / Excel 另存 CSV 模板（单次最多 1000 条）。</div>
+              <>
+                <div>1. 支持导入标准 CSV / Excel 另存 CSV 模板（单次最多 1000 条）；</div>
+                <div>
+                  2. 也支持直接上传卡密 / 分隔符文本文件（自动忽略 <code>=== 卡密内容 ===</code> 等标题行，识别{' '}
+                  <code>|</code> / <code>---</code> / Tab 及 2FA 秘钥）；
+                </div>
+                <div>3. 如需直接粘贴文本、预览列映射或统一设置平台 / 分组 / 代理，可切换至粘贴导入。</div>
+              </>
             )}
           </div>
-          <div className="flex items-center gap-3">
-            <button
-              onClick={handleDownloadTemplate}
-              className="btn btn-pearl"
-            >
-              <Download className="w-3.5 h-3.5" /> 下载导入模板
-            </button>
+          <div className="flex items-center gap-2.5 flex-wrap">
             <label className="btn btn-primary cursor-pointer">
               <Upload className="w-3.5 h-3.5" />
-              <span>{busy ? '导入中...' : '选择 CSV 文件上传'}</span>
+              <span>
+                {busy
+                  ? '导入中...'
+                  : mode === 'import'
+                  ? '选择 CSV / TXT 文件上传'
+                  : '选择 CSV 文件上传'}
+              </span>
               <input
                 type="file"
                 accept={isMyGoDesktop ? '.csv,.tsv,.txt' : '.csv,.txt'}
@@ -466,6 +500,21 @@ export const ImportExportModal: React.FC<{
                 onChange={handleImportFile}
               />
             </label>
+            <button
+              onClick={handleDownloadTemplate}
+              className="btn btn-pearl"
+            >
+              <Download className="w-3.5 h-3.5" /> 下载 CSV 模板
+            </button>
+            {mode === 'import' && onSwitchToTextImport && (
+              <button
+                type="button"
+                onClick={onSwitchToTextImport}
+                className="btn btn-pearl"
+              >
+                <FileText className="w-3.5 h-3.5 text-primary" /> 粘贴卡密 / 文本导入
+              </button>
+            )}
           </div>
         </>
       )}

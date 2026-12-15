@@ -491,7 +491,7 @@ pub async fn browser_share_add(
     if !auth.has_perm("browser:share") {
         return Json(ApiResponse::err("无操作权限，联系主账号授权！"));
     }
-    if !st.db.can_access_profile(&auth.user, &req.profile_id).unwrap_or(false) {
+    if !st.db.can_edit_profile(&auth.user, &req.profile_id).unwrap_or(false) {
         return Json(ApiResponse::err("无权操作该窗口"));
     }
     match st
@@ -559,6 +559,61 @@ pub async fn browser_transfer(
         .transfer_profiles(&auth.user, &req.ids, &req.username, &req.group_id)
     {
         Ok(_) => Json(ApiResponse::ok_empty()),
+        Err(e) => Json(ApiResponse::err(e.to_string())),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GiftProfilesReq {
+    pub ids: Vec<String>,
+    pub username: String,
+}
+
+pub async fn browser_gift(
+    State(st): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<GiftProfilesReq>,
+) -> Json<ApiResponse<Value>> {
+    if !auth.has_perm("browser:transform") {
+        return Json(ApiResponse::err("无操作权限，联系主账号授权！"));
+    }
+    match st
+        .browser
+        .gift_profiles_if_closed(&auth.user, &req.ids, &req.username)
+        .await
+    {
+        Ok((count, target_username, target_team_id)) => {
+            let target_ids = if req.ids.len() == 1 {
+                req.ids[0].as_str()
+            } else {
+                ""
+            };
+            st.db.record_user_action(
+                &auth.user,
+                "browsers",
+                "赠送窗口",
+                target_ids,
+                &format!("将 {} 个窗口赠送给账号 {}", count, target_username),
+            );
+            if target_team_id != auth.user.team_id {
+                st.db.record_log(
+                    &target_team_id,
+                    &auth.user.id,
+                    &auth.user.username,
+                    "action",
+                    "browsers",
+                    "收到赠送窗口",
+                    target_ids,
+                    &format!("收到来自 {} 赠送的 {} 个窗口", auth.user.username, count),
+                    "127.0.0.1",
+                );
+            }
+            Json(ApiResponse::ok(json!({
+                "count": count,
+                "username": target_username
+            })))
+        }
         Err(e) => Json(ApiResponse::err(e.to_string())),
     }
 }

@@ -602,6 +602,8 @@ export const api = {
   removeBrowserShare: (id: string) => request('/browser/share/remove', 'POST', { id }),
   transferBrowsers: (ids: string[], username: string, groupId = '') =>
     request('/browser/transfer', 'POST', { ids, username, groupId }),
+  giftBrowsers: (ids: string[], username: string) =>
+    request<{ count: number; username: string }>('/browser/gift', 'POST', { ids, username }),
 
   openBrowser: (id: string, args: string[] = []) =>
     desktopHost?.openBrowser

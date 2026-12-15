@@ -368,6 +368,7 @@ pub async fn browser_batch_sort(
         .db
         .batch_update_sort(&auth.user, &req.ids, req.start_num, req.reverse)
     {
+        Ok(0) if !req.ids.is_empty() => Json(ApiResponse::err("无权编辑所选窗口")),
         Ok(count) => Json(ApiResponse::ok(json!({ "updated": count }))),
         Err(e) => Json(ApiResponse::err(e.to_string())),
     }
@@ -385,6 +386,7 @@ pub async fn browser_batch_remark_mode(
         .db
         .batch_update_remark_mode(&auth.user, &req.ids, &req.remark, req.append)
     {
+        Ok(0) if !req.ids.is_empty() => Json(ApiResponse::err("无权编辑所选窗口")),
         Ok(count) => Json(ApiResponse::ok(json!({ "updated": count }))),
         Err(e) => Json(ApiResponse::err(e.to_string())),
     }
@@ -399,6 +401,7 @@ pub async fn browser_batch_config(
         return Json(ApiResponse::err("无编辑窗口权限"));
     }
     match st.db.batch_update_partial_config(&auth.user, &req.ids, &req.patch) {
+        Ok(0) if !req.ids.is_empty() => Json(ApiResponse::err("无权编辑所选窗口")),
         Ok(count) => {
             st.db.record_user_action(
                 &auth.user,
@@ -465,7 +468,7 @@ pub async fn browser_import(
     for row in &req.rows {
         if req.update_mode {
             let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
-            if id.is_empty() || !st.db.can_access_profile(&auth.user, id).unwrap_or(false) {
+            if id.is_empty() || !st.db.can_edit_profile(&auth.user, id).unwrap_or(false) {
                 failed += 1;
                 continue;
             }
@@ -483,6 +486,7 @@ pub async fn browser_import(
             if !req.ordinary_window {
                 if let Some(v) = str_field(row, "username") { p.username = v; }
                 if let Some(v) = str_field(row, "password") { p.password = v; }
+                if let Some(v) = str_field(row, "faSecretKey") { p.fa_secret_key = v; }
                 if let Some(v) = str_field(row, "cookie") { p.cookie = v; }
             }
             if let Some(v) = str_field(row, "tags") { p.tags = v; }

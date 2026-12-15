@@ -27,6 +27,9 @@ interface WindowTableProps {
   loading: boolean;
   filtered: boolean;
   showOwner: boolean;
+  canCreate?: boolean;
+  canCreateGroup?: boolean;
+  canEdit?: (item: BrowserProfile) => boolean;
   selectedIds: string[];
   sortBy: SortColumn;
   sortDir: 'asc' | 'desc';
@@ -202,7 +205,7 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
               title={props.filtered ? '没有符合条件的窗口' : '还没有浏览器窗口'}
               description={props.filtered ? '换个关键词或筛选条件试试。' : '每个窗口都有独立的指纹、Cookie 和代理。'}
               action={
-                !props.filtered && (
+                !props.filtered && props.canCreate !== false && (
                   <button onClick={props.onCreate} className="btn btn-primary">
                     <Plus className="w-4 h-4" />
                     <span>创建窗口</span>
@@ -213,6 +216,9 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
           ) : (
             list.map((item) => {
               const selected = selectedIds.includes(item.id);
+              const editable = props.canEdit ? props.canEdit(item) : true;
+              const menuItems = props.rowMenu(item);
+              const hasMenuItems = menuItems.some((entry) => Boolean(entry) && entry !== 'divider');
               const openMsg = openingMessages[item.id];
               const nativeMsg = props.nativeProgress?.get(item.id);
               const fp = item.browserFingerPrint;
@@ -235,7 +241,16 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
                   </td>
 
                   <td className="!py-3.5 overflow-hidden">
-                    {creatingGroupRowId === item.id ? (
+                    {!editable ? (
+                      <span
+                        title={item.groupName || '默认分组'}
+                        className={`inline-block max-w-full truncate text-caption ${
+                          item.groupName ? 'text-ink-80' : 'text-ink-48'
+                        }`}
+                      >
+                        {item.groupName || '默认分组'}
+                      </span>
+                    ) : creatingGroupRowId === item.id ? (
                       <input
                         autoFocus
                         value={newGroupName}
@@ -271,7 +286,7 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
                             {g.groupName}
                           </option>
                         ))}
-                        <option value="__new__">+ 新建分组...</option>
+                        {props.canCreateGroup !== false && <option value="__new__">+ 新建分组...</option>}
                       </select>
                     ) : (
                       <button
@@ -305,20 +320,31 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
                       >
                         {item.name}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => props.onEdit(item)}
-                        title="编辑窗口"
-                        aria-label={`编辑窗口 ${item.name}`}
-                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded-xs text-ink-48 hover:text-primary hover:bg-primary-soft transition-opacity shrink-0"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
+                      {editable && (
+                        <button
+                          type="button"
+                          onClick={() => props.onEdit(item)}
+                          title="编辑窗口"
+                          aria-label={`编辑窗口 ${item.name}`}
+                          className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded-xs text-ink-48 hover:text-primary hover:bg-primary-soft transition-opacity shrink-0"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </td>
 
                   <td className="!py-3.5 overflow-hidden">
-                    {editingRemarkRowId === item.id ? (
+                    {!editable ? (
+                      <span
+                        title={item.remark || undefined}
+                        className={`inline-block max-w-full truncate text-fine ${
+                          item.remark ? 'text-ink-80' : 'text-ink-48'
+                        }`}
+                      >
+                        {item.remark || '—'}
+                      </span>
+                    ) : editingRemarkRowId === item.id ? (
                       <input
                         autoFocus
                         value={remarkDraft}
@@ -458,14 +484,18 @@ export const WindowTable: React.FC<WindowTableProps> = (props) => {
                           <span className="w-7 h-7 shrink-0" aria-hidden="true" />
                         )}
 
-                        <Menu
-                          title={`窗口「${item.name}」的更多操作`}
-                          className="w-7 h-7 inline-flex items-center justify-center rounded-full text-ink-60 hover:bg-black/[0.06] hover:text-ink shrink-0 transition-colors"
-                          width={148}
-                          items={props.rowMenu(item)}
-                        >
-                          <MoreVertical className="w-4 h-4" />
-                        </Menu>
+                        {hasMenuItems ? (
+                          <Menu
+                            title={`窗口「${item.name}」的更多操作`}
+                            className="w-7 h-7 inline-flex items-center justify-center rounded-full text-ink-60 hover:bg-black/[0.06] hover:text-ink shrink-0 transition-colors"
+                            width={168}
+                            items={menuItems}
+                          >
+                            <MoreVertical className="w-4 h-4" />
+                          </Menu>
+                        ) : (
+                          <span className="w-7 h-7 shrink-0" aria-hidden="true" />
+                        )}
                       </div>
                       {lastOpen && (
                         <span className="mt-1 text-micro text-ink-48 tnum leading-tight whitespace-nowrap" title={`最近打开：${item.lastOpenTime}`}>

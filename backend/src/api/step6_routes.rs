@@ -132,7 +132,7 @@ pub async fn proxy_random_assign(
 
     let mut assigned = 0usize;
     for (i, bid) in req.browser_ids.iter().enumerate() {
-        if !st.db.can_access_profile(&auth.user, bid).unwrap_or(false) {
+        if !st.db.can_edit_profile(&auth.user, bid).unwrap_or(false) {
             continue;
         }
         let px = &candidates[i % candidates.len()];

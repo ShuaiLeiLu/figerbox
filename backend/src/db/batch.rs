@@ -295,7 +295,7 @@ impl Database {
         let mut count = 0usize;
         let len = ids.len() as i64;
         for (idx, id) in ids.iter().enumerate() {
-            if !self.can_access_profile(user, id)? {
+            if !self.can_edit_profile(user, id)? {
                 continue;
             }
             let val = if reverse {
@@ -333,7 +333,7 @@ impl Database {
         require_all: bool,
     ) -> Result<usize> {
         let mut params = vec![serde_json::to_string(ids)?.into()];
-        let scope = Self::profile_access_scope(actor, &mut params);
+        let scope = Self::profile_edit_scope(actor, &mut params);
         let complete_selection = if require_all {
             "AND (SELECT COUNT(*) FROM allowed) = (SELECT COUNT(*) FROM requested)"
         } else {
@@ -631,7 +631,7 @@ impl Database {
     ) -> Result<usize> {
         let mut updated = 0usize;
         for id in ids {
-            if !self.can_access_profile(user, id)? {
+            if !self.can_edit_profile(user, id)? {
                 continue;
             }
             let Some(mut p) = self.get_profile(id)? else {
@@ -748,7 +748,7 @@ impl Database {
                 continue;
             };
             let pid = row.get_str(0);
-            if !self.can_access_profile(user, &pid)? {
+            if !self.can_edit_profile(user, &pid)? {
                 continue;
             }
             let mut extra: Value =

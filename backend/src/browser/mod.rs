@@ -505,13 +505,32 @@ impl BrowserManager {
     }
 
     pub async fn move_to_recycle_if_closed(&self, user: &UserAccount, ids: &[String]) -> Result<Vec<String>> {
-        let allowed = self.db.visible_profile_ids(user, ids, true)?;
+        let allowed = self.db.editable_profile_ids(user, ids, true)?;
         anyhow::ensure!(!allowed.is_empty(), "无权删除所选窗口");
         let state = self.state.lock().await;
         if allowed.iter().any(|id| state.is_active(id)) {
             anyhow::bail!("所选窗口正在打开或已打开，请先关闭窗口后再移至回收站");
         }
         self.db.soft_delete_profiles(user, &allowed)
+    }
+
+    pub async fn gift_profiles_if_closed(
+        &self,
+        user: &UserAccount,
+        ids: &[String],
+        target_username: &str,
+    ) -> Result<(usize, String, String)> {
+        let unique_count = ids.iter().collect::<HashSet<_>>().len();
+        let allowed = self.db.editable_profile_ids(user, ids, false)?;
+        anyhow::ensure!(
+            !ids.is_empty() && allowed.len() == unique_count,
+            "所选窗口不存在或无权赠送"
+        );
+        let state = self.state.lock().await;
+        if allowed.iter().any(|id| state.is_active(id)) {
+            anyhow::bail!("所选窗口正在打开或已打开，请先关闭窗口后再赠送");
+        }
+        self.db.gift_profiles(user, &allowed, target_username)
     }
 
     pub async fn clear_cache(&self, ids: &[String], keep_extensions: bool) -> Result<Vec<String>> {

@@ -750,6 +750,18 @@ impl Database {
         Self::profile_visibility(user, params, true)
     }
 
+    /// Edit/delete scope: primary account (`user_type == 1`) can edit/delete all team profiles;
+    /// sub-accounts can only edit/delete profiles they own (`owner_id == user.id`), never
+    /// authorized-group or shared profiles owned by others.
+    pub(super) fn profile_edit_scope(user: &UserAccount, params: &mut Vec<SqlVal>) -> String {
+        params.push(user.team_id.clone().into());
+        if user.user_type == 1 {
+            return "p.team_id = ?".into();
+        }
+        params.push(user.id.clone().into());
+        "p.team_id = ? AND p.owner_id = ?".into()
+    }
+
     pub(super) fn profile_visibility(user: &UserAccount, params: &mut Vec<SqlVal>, include_shares: bool) -> String {
         params.push(user.team_id.clone().into());
         if user.user_type <= 2 {
@@ -776,6 +788,12 @@ impl Database {
     pub fn can_access_profile(&self, user: &UserAccount, profile_id: &str) -> Result<bool> {
         let mut params = vec![profile_id.into()];
         let scope = Self::profile_access_scope(user, &mut params);
+        Ok(self.conn.query_one(&format!("SELECT p.id FROM profiles p WHERE p.id = ? AND {scope}"), &params)?.is_some())
+    }
+
+    pub fn can_edit_profile(&self, user: &UserAccount, profile_id: &str) -> Result<bool> {
+        let mut params = vec![profile_id.into()];
+        let scope = Self::profile_edit_scope(user, &mut params);
         Ok(self.conn.query_one(&format!("SELECT p.id FROM profiles p WHERE p.id = ? AND {scope}"), &params)?.is_some())
     }
 
@@ -1280,7 +1298,7 @@ impl Database {
 
     pub fn remove_profile_share(&self, user: &UserAccount, share_id: &str) -> Result<()> {
         let mut params = vec![share_id.into()];
-        let scope = Self::profile_access_scope(user, &mut params);
+        let scope = Self::profile_edit_scope(user, &mut params);
         let count = self.conn.execute(&format!("DELETE FROM profile_shares s USING profiles p
             WHERE s.id = ? AND s.profile_id = p.id AND {scope}"), &params)?;
         anyhow::ensure!(count == 1, "共享记录不存在或无权操作");
@@ -1332,7 +1350,7 @@ impl Database {
             return Err(anyhow!("仅支持转移给同团队成员"));
         }
         for pid in profile_ids {
-            if !self.can_access_profile(requester, pid)? {
+            if !self.can_edit_profile(requester, pid)? {
                 continue;
             }
             if !target_group_id.trim().is_empty() {
@@ -1361,5 +1379,259 @@ impl Database {
             );
         }
         Ok(())
+    }
+
+    pub fn can_gift_target(
+        requester: &UserAccount,
+        target_id: &str,
+        target_team_id: &str,
+        target_manager_id: &str,
+        target_status: i64,
+    ) -> Result<()> {
+        if target_status == 0 {
+            return Err(anyhow!("目标账号已停用，无法接收赠送窗口"));
+        }
+        if target_id == requester.id {
+            return Err(anyhow!("不能赠送给自己"));
+        }
+        if target_team_id == requester.team_id
+            && (requester.user_type <= 2
+                || (requester.user_type == 3 && target_manager_id == requester.id))
+        {
+            return Err(anyhow!(
+                "该账号属于当前团队管辖成员，团队内部转移请使用「转移窗口」"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Global cross-account/cross-team window gift: transfers full ownership (and team ownership)
+    /// to any active registered account. After gifting, the sender can no longer see the window.
+    pub fn gift_profiles(
+        &self,
+        requester: &UserAccount,
+        profile_ids: &[String],
+        target_username: &str,
+    ) -> Result<(usize, String, String)> {
+        let uname = target_username.trim();
+        if uname.is_empty() {
+            return Err(anyhow!("请输入接收方账号用户名"));
+        }
+        if profile_ids.is_empty() {
+            return Err(anyhow!("请选择要赠送的窗口"));
+        }
+
+        let target = self
+            .conn
+            .query_one(
+                "SELECT id, team_id, username, status, user_type, COALESCE(max_browsers, 0), COALESCE(manager_id, '')
+                 FROM users WHERE username = ?",
+                &[uname.into()],
+            )?
+            .ok_or_else(|| anyhow!("目标账号不存在，请确认对方已注册"))?;
+
+        let target_id = target.get_str(0);
+        let target_team_id = target.get_str(1);
+        let target_uname = target.get_str(2);
+        let target_status = target.get_i64(3);
+        let target_user_type = target.get_i64(4);
+        let target_max_browsers = target.get_i64(5);
+        let target_manager_id = target.get_str(6);
+
+        Self::can_gift_target(
+            requester,
+            &target_id,
+            &target_team_id,
+            &target_manager_id,
+            target_status,
+        )?;
+
+        let unique_ids: Vec<String> = {
+            let mut seen = HashSet::new();
+            profile_ids
+                .iter()
+                .filter(|id| seen.insert((*id).clone()))
+                .cloned()
+                .collect()
+        };
+        let expected = unique_ids.len();
+        let old_team_id = requester.team_id.clone();
+        let cross_team = target_team_id != old_team_id;
+        let actor = requester.clone();
+        let ids_json = serde_json::to_string(&unique_ids)?;
+
+        let mut scope_params = vec![ids_json.into()];
+        let scope = Self::profile_edit_scope(&actor, &mut scope_params);
+        let lock_sql = super::postgres_db::numbered_parameters(&format!(
+            "SELECT p.id FROM profiles p
+             WHERE p.id IN (SELECT jsonb_array_elements_text(?::text::jsonb))
+               AND p.deleted_at = '' AND {scope}
+             ORDER BY p.id FOR UPDATE OF p"
+        ));
+
+        let t_id = target_id.clone();
+        let t_team_id = target_team_id.clone();
+        let gifted_count = self.conn.run(move |client| {
+            use postgres::types::ToSql;
+
+            let mut tx = client.transaction()?;
+            let bound: Vec<&(dyn ToSql + Sync)> =
+                scope_params.iter().map(|value| value as _).collect();
+            let locked_ids: Vec<String> = tx
+                .query(&lock_sql, &bound)?
+                .into_iter()
+                .map(|row| row.get(0))
+                .collect();
+            anyhow::ensure!(
+                locked_ids.len() == expected,
+                "所选窗口不存在、已删除或无权赠送"
+            );
+
+            if target_user_type != 1 && target_max_browsers > 0 {
+                let current_owned: i64 = tx
+                    .query_one(
+                        "SELECT COUNT(*) FROM profiles WHERE owner_id = $1 AND deleted_at = ''",
+                        &[&t_id],
+                    )?
+                    .try_get(0)?;
+                anyhow::ensure!(
+                    current_owned.saturating_add(locked_ids.len() as i64) <= target_max_browsers,
+                    "目标账号的可用窗口额度不足（已用 {} / 总额度 {}）",
+                    current_owned,
+                    target_max_browsers
+                );
+            }
+
+            if cross_team {
+                // Snapshot pool-bound proxies into custom proxy fields so gifted windows keep
+                // working without cross-team references to the sender's proxy pool.
+                tx.execute(
+                    "UPDATE profiles p
+                     SET proxy_type = CASE WHEN px.id IS NOT NULL THEN px.proxy_type ELSE p.proxy_type END,
+                         host = CASE WHEN px.id IS NOT NULL THEN px.host ELSE p.host END,
+                         port = CASE WHEN px.id IS NOT NULL THEN px.port ELSE p.port END,
+                         proxy_user_name = CASE WHEN px.id IS NOT NULL THEN px.proxy_user_name ELSE p.proxy_user_name END,
+                         proxy_password = CASE WHEN px.id IS NOT NULL THEN px.proxy_password ELSE p.proxy_password END,
+                         enable_socks5_udp = CASE WHEN px.id IS NOT NULL THEN px.enable_socks5_udp ELSE p.enable_socks5_udp END,
+                         proxy_method = 2,
+                         proxy_id = ''
+                     FROM profiles src
+                     LEFT JOIN proxies px ON px.id = src.proxy_id AND px.team_id = $2
+                     WHERE p.id = src.id AND src.id = ANY($1::text[]) AND src.proxy_method = 3",
+                    &[&locked_ids, &old_team_id],
+                )?;
+                tx.execute(
+                    "UPDATE profile_sync_blobs SET team_id = $1 WHERE profile_id = ANY($2::text[])",
+                    &[&t_team_id, &locked_ids],
+                )?;
+                tx.execute(
+                    "DELETE FROM window_todos WHERE browser_id = ANY($1::text[]) AND team_id = $2",
+                    &[&locked_ids, &old_team_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM active_native_windows WHERE profile_id = ANY($1::text[])",
+                    &[&locked_ids],
+                )?;
+            }
+
+            tx.execute(
+                "DELETE FROM profile_shares WHERE profile_id = ANY($1::text[])",
+                &[&locked_ids],
+            )?;
+
+            let updated = tx.execute(
+                "UPDATE profiles
+                 SET team_id = $1, owner_id = $2, group_id = '', is_favorite = 0
+                 WHERE id = ANY($3::text[]) AND deleted_at = ''",
+                &[&t_team_id, &t_id, &locked_ids],
+            )?;
+            anyhow::ensure!(updated as usize == locked_ids.len(), "赠送窗口失败，请刷新后重试");
+
+            tx.commit()?;
+            Ok(locked_ids.len())
+        })?;
+
+        Ok((gifted_count, target_uname, target_team_id))
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    fn mock_user(id: &str, team_id: &str, user_type: i64, authorized_group_ids: Vec<&str>) -> UserAccount {
+        UserAccount {
+            id: id.into(),
+            team_id: team_id.into(),
+            username: id.into(),
+            name: id.into(),
+            email: String::new(),
+            tel: String::new(),
+            user_type,
+            role_id: String::new(),
+            role_name: String::new(),
+            manager_id: String::new(),
+            manager_name: String::new(),
+            authorized_group_ids: authorized_group_ids.into_iter().map(str::to_owned).collect(),
+            status: 1,
+            profile_count: 0,
+            max_browsers: 0,
+            permissions: vec![],
+            created_time: String::new(),
+            last_login_time: String::new(),
+        }
+    }
+
+    #[test]
+    fn primary_owner_can_edit_all_team_profiles() {
+        let owner = mock_user("u_owner", "t1", 1, vec![]);
+        let mut params = Vec::new();
+        let sql = Database::profile_edit_scope(&owner, &mut params);
+        assert_eq!(sql, "p.team_id = ?");
+        assert_eq!(params.len(), 1);
+    }
+
+    #[test]
+    fn sub_accounts_can_only_edit_own_profiles() {
+        for user_type in [2, 3, 4] {
+            let sub = mock_user("u_sub", "t1", user_type, vec!["g1", "g2"]);
+            let mut edit_params = Vec::new();
+            let edit_sql = Database::profile_edit_scope(&sub, &mut edit_params);
+            assert_eq!(edit_sql, "p.team_id = ? AND p.owner_id = ?");
+            assert_eq!(edit_params.len(), 2);
+
+            // Access scope still allows reading/opening authorized groups & shared profiles
+            let mut access_params = Vec::new();
+            let access_sql = Database::profile_access_scope(&sub, &mut access_params);
+            if user_type == 2 {
+                assert_eq!(access_sql, "p.team_id = ?");
+            } else {
+                assert!(access_sql.contains("p.group_id IN (?,?)"));
+                assert!(access_sql.contains("profile_shares"));
+            }
+        }
+    }
+
+    #[test]
+    fn gift_target_allows_any_other_registered_team_and_guards_self_or_managed_subaccount() {
+        let owner = mock_user("u_owner", "t1", 1, vec![]);
+        let manager = mock_user("u_mgr", "t1", 3, vec![]);
+        let member = mock_user("u_mem", "t1", 4, vec![]);
+
+        // Global cross-team gift is allowed for any active registered user (owner or sub-account)
+        assert!(Database::can_gift_target(&owner, "u_ext_owner", "t2", "", 1).is_ok());
+        assert!(Database::can_gift_target(&owner, "u_ext_sub", "t2", "u_ext_owner", 1).is_ok());
+        assert!(Database::can_gift_target(&member, "u_ext_owner", "t2", "", 1).is_ok());
+
+        // Self or disabled account rejected
+        assert!(Database::can_gift_target(&owner, "u_owner", "t1", "", 1).is_err());
+        assert!(Database::can_gift_target(&owner, "u_ext_disabled", "t2", "", 0).is_err());
+
+        // Owner/admin or direct manager gifting to a team member they still supervise -> use team transfer
+        assert!(Database::can_gift_target(&owner, "u_mem", "t1", "", 1).is_err());
+        assert!(Database::can_gift_target(&manager, "u_mem", "t1", "u_mgr", 1).is_err());
+
+        // Peer member gifting to another member in same team removes it from sender's view -> allowed
+        assert!(Database::can_gift_target(&member, "u_mem2", "t1", "", 1).is_ok());
     }
 }

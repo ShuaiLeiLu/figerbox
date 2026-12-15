@@ -18,6 +18,7 @@ import {
   IMPORT_COLUMN_FIELDS,
   TEXT_FORMAT_PRESETS,
   buildTextPlaceholder,
+  detectColumnMapping,
   detectTextDelimiter,
   parseDelimitedText,
   type DelimiterPresetKey,
@@ -28,6 +29,7 @@ import type { AutoFillCredential, Group, ProxyItem } from '../../types';
 
 interface BatchCreateModalProps {
   open: boolean;
+  initialMode?: 'count' | 'text';
   groups: Group[];
   proxies?: ProxyItem[];
   onClose: () => void;
@@ -49,6 +51,7 @@ function shuffleArray<T>(arr: T[]): T[] {
 
 export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
   open,
+  initialMode,
   groups,
   proxies = [],
   onClose,
@@ -82,6 +85,7 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
   const [delimiterPreset, setDelimiterPreset] = useState<DelimiterPresetKey>('---');
   const [customDelimiter, setCustomDelimiter] = useState('---');
   const [userLockedDelimiter, setUserLockedDelimiter] = useState(false);
+  const [userLockedMapping, setUserLockedMapping] = useState(false);
   const [autoDetectedHint, setAutoDetectedHint] = useState('');
   const [columnMapping, setColumnMapping] = useState<ImportColumnField[]>([
     'username',
@@ -98,12 +102,17 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
 
   useEffect(() => {
     if (open) {
+      if (initialMode) setMode(initialMode);
       setLocalAddedGroups([]);
       setExcludedIndices(new Set());
       setProgressText('');
       setAutoDetectedHint('');
+      if (!rawText.trim()) {
+        setUserLockedDelimiter(false);
+        setUserLockedMapping(false);
+      }
     }
-  }, [open]);
+  }, [open, initialMode]);
 
   const mergedGroups = useMemo(() => {
     const map = new Map<string, Group>();
@@ -222,7 +231,50 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
     }
   };
 
-  const handleTextChange = (nextText: string) => {
+  const runAutoDetect = (
+    text: string,
+    opts: { forceDelimiter?: boolean; forceMapping?: boolean } = {}
+  ): { detectedSep: Exclude<DelimiterPresetKey, 'custom'> | null; detectedCols: ImportColumnField[] | null } => {
+    let resolvedDelimiter = effectiveDelimiter;
+    let detectedSep: Exclude<DelimiterPresetKey, 'custom'> | null = null;
+    if (opts.forceDelimiter || !userLockedDelimiter) {
+      detectedSep = detectTextDelimiter(text);
+      if (detectedSep) {
+        resolvedDelimiter = detectedSep;
+        if (detectedSep !== delimiterPreset) {
+          setDelimiterPreset(detectedSep);
+        }
+      }
+    }
+
+    let detectedCols: ImportColumnField[] | null = null;
+    if (opts.forceMapping || !userLockedMapping) {
+      detectedCols = detectColumnMapping(text, resolvedDelimiter, skipFirstLine);
+      if (detectedCols && detectedCols.length > 0) {
+        setColumnMapping(detectedCols);
+      }
+    }
+
+    const hintParts: string[] = [];
+    if (detectedSep) {
+      const label = DELIMITER_OPTIONS.find((d) => d.key === detectedSep)?.display || detectedSep;
+      hintParts.push(`分隔符「${label}」`);
+    }
+    if (detectedCols && detectedCols.length > 0) {
+      const extras = [
+        detectedCols.includes('faSecretKey') ? '2FA' : '',
+        detectedCols.includes('proxy') ? '代理' : '',
+        detectedCols.includes('cookie') ? 'Cookie' : '',
+      ].filter(Boolean);
+      hintParts.push(
+        `${detectedCols.length} 列映射${extras.length ? `（含 ${extras.join('/')}）` : ''}`
+      );
+    }
+    setAutoDetectedHint(hintParts.length ? `已自动识别${hintParts.join('与')}` : '');
+    return { detectedSep, detectedCols };
+  };
+
+  const handleTextChange = (nextText: string, forceAutoDetect = false) => {
     const wasEmpty = !rawText.trim();
     setRawText(nextText);
     setExcludedIndices(new Set());
@@ -231,15 +283,11 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
       setAutoDetectedHint('');
       return;
     }
-    if (wasEmpty && !userLockedDelimiter) {
-      const detected = detectTextDelimiter(nextText);
-      if (detected && detected !== delimiterPreset) {
-        setDelimiterPreset(detected);
-        const label = DELIMITER_OPTIONS.find((d) => d.key === detected)?.display || detected;
-        setAutoDetectedHint(`已自动识别分隔符「${label}」`);
-      } else {
-        setAutoDetectedHint('');
-      }
+    if (wasEmpty || forceAutoDetect) {
+      runAutoDetect(nextText, {
+        forceDelimiter: forceAutoDetect,
+        forceMapping: forceAutoDetect,
+      });
     }
   };
 
@@ -248,18 +296,19 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
       onNotify('请先粘贴文本内容', 'info');
       return;
     }
-    const detected = detectTextDelimiter(rawText);
-    if (!detected) {
-      onNotify('未检测到常见分隔符，可手动选择或输入自定义分隔符', 'info');
-      return;
-    }
-    setDelimiterPreset(detected);
     setUserLockedDelimiter(false);
-    const label = DELIMITER_OPTIONS.find((d) => d.key === detected)?.display || detected;
-    setAutoDetectedHint(`已自动识别分隔符「${label}」`);
+    setUserLockedMapping(false);
+    const { detectedSep, detectedCols } = runAutoDetect(rawText, {
+      forceDelimiter: true,
+      forceMapping: true,
+    });
+    if (!detectedSep && !detectedCols) {
+      onNotify('未检测到常见分隔符，可手动选择或输入自定义分隔符', 'info');
+    }
   };
 
   const handleColumnFieldChange = (colIdx: number, field: ImportColumnField) => {
+    setUserLockedMapping(true);
     setColumnMapping((prev) => {
       const next = [...prev];
       while (next.length <= colIdx) next.push('remark');
@@ -274,7 +323,8 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
     try {
       const content = await file.text();
       setUserLockedDelimiter(false);
-      handleTextChange(content);
+      setUserLockedMapping(false);
+      handleTextChange(content, true);
       onNotify(`已读取 ${file.name}`, 'success');
     } catch (err: unknown) {
       onNotify(String((err as Error).message || err), 'error');
@@ -531,7 +581,7 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
       title="批量创建窗口"
       description={
         mode === 'text'
-          ? '先选择导入平台、分组等公共信息，再粘贴文本（如 xxx---xxx---xxx）一键批量新增'
+          ? '先选择导入平台、分组等公共信息，再粘贴账号/卡密文本（自动识别 |、---、2FA 与 === 标题行）一键批量新增'
           : '按指定数量批量生成随机指纹窗口（单次 1 ~ 1000 个）'
       }
       width={mode === 'text' ? 880 : 540}
@@ -596,7 +646,7 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
         />
         {mode === 'text' && (
           <span className="text-fine text-ink-60">
-            支持任意分隔符（默认 <code className="font-mono text-ink">---</code>）每行新增一个窗口
+            支持 <code className="font-mono text-ink">|</code> / <code className="font-mono text-ink">---</code> 等分隔符，自动跳过 <code className="font-mono text-ink">=== 标题 ===</code> 并识别 2FA
           </span>
         )}
       </div>
@@ -849,6 +899,12 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
                           setDelimiterPreset(opt.key);
                           setUserLockedDelimiter(true);
                           setAutoDetectedHint('');
+                          if (rawText.trim() && !userLockedMapping && opt.key !== 'custom') {
+                            const detectedCols = detectColumnMapping(rawText, opt.key, skipFirstLine);
+                            if (detectedCols && detectedCols.length > 0) {
+                              setColumnMapping(detectedCols);
+                            }
+                          }
                         }}
                         className={`h-7 px-2.5 rounded-full text-fine font-mono transition-colors ${
                           active
@@ -896,7 +952,10 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
                     <button
                       key={preset.id}
                       type="button"
-                      onClick={() => setColumnMapping([...preset.columns])}
+                      onClick={() => {
+                        setUserLockedMapping(true);
+                        setColumnMapping([...preset.columns]);
+                      }}
                       className={`h-7 px-2.5 rounded-sm border text-fine transition-colors ${
                         active
                           ? 'border-primary bg-primary-soft text-primary font-semibold'
@@ -987,7 +1046,11 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
                 {rawText && (
                   <button
                     type="button"
-                    onClick={() => handleTextChange('')}
+                    onClick={() => {
+                      setUserLockedDelimiter(false);
+                      setUserLockedMapping(false);
+                      handleTextChange('');
+                    }}
                     className="btn btn-pearl btn-sm"
                   >
                     <Trash2 className="w-3.5 h-3.5 text-ink-60" />
@@ -1014,6 +1077,11 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
                   <span>
                     解析预览（已选 {selectedRows.length} / {parsedTextResult.rows.length} 条）
                   </span>
+                  {parsedTextResult.skippedDecorativeCount > 0 && (
+                    <span className="tag">
+                      已自动忽略 {parsedTextResult.skippedDecorativeCount} 行标题/分隔线
+                    </span>
+                  )}
                   {parsedTextResult.rows.length > 1000 && (
                     <span className="tag tag-danger">超过 1000 条上限，请删减后创建</span>
                   )}
@@ -1107,7 +1175,14 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
                                   <span className="text-ink-48"> · ••••</span>
                                 ) : null}
                               </span>
-                              {row.faSecretKey && <span className="tag tag-warning">2FA</span>}
+                              {row.faSecretKey && (
+                                <span
+                                  className="tag tag-warning"
+                                  title={`2FA 秘钥：${row.faSecretKey}`}
+                                >
+                                  2FA
+                                </span>
+                              )}
                             </div>
                           </td>
                           <td
