@@ -1,6 +1,6 @@
 import { desktopHost, isMyGoDesktop } from '../desktopHost';
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, Cpu, Download, FolderOpen, HardDrive, Loader2, Trash2 } from 'lucide-react';
+import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Cpu, Download, FolderOpen, HardDrive, Loader2, Trash2 } from 'lucide-react';
 import { api, getBackendUrl } from '../api';
 import { Field, Modal, Switch } from './ui';
 import type { AppSettings, KernelStatus, KernelVersionItem } from '../types';
@@ -26,13 +26,17 @@ export const KernelModal: React.FC<KernelModalProps> = ({
   const [deletingMajor, setDeletingMajor] = useState('');
   const [statusError, setStatusError] = useState('');
   const [retry, setRetry] = useState(0);
+  const [showUnsupported, setShowUnsupported] = useState(false);
 
   useEffect(() => {
     setLiveKernel(kernel);
   }, [kernel]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setShowUnsupported(false);
+      return;
+    }
     let active = true;
     setStatusError('');
     api.getSettings().then(s => { if (active) setSettings(s); }).catch(() => {});
@@ -65,10 +69,16 @@ export const KernelModal: React.FC<KernelModalProps> = ({
 
   const currentKernel = liveKernel || kernel;
   const kernels: KernelVersionItem[] = currentKernel?.kernels || [];
-  const failedKernels = kernels.filter(item => !item.installed && !item.downloading &&
+  const availableKernels = kernels.filter(
+    item => item.installed || item.offlineAvailable || item.downloadable || item.downloading,
+  );
+  const unsupportedKernels = kernels.filter(
+    item => !item.installed && !item.offlineAvailable && !item.downloadable && !item.downloading,
+  );
+  const failedKernels = availableKernels.filter(item => !item.installed && !item.downloading &&
     (item.downloadFailed ?? item.downloadMessage?.includes('失败')));
-  const pendingOffline = kernels.some(item => item.offlineAvailable && !item.installed);
-  const installingOffline = kernels.some(item => item.major === currentKernel?.downloadingMajor && item.offlineAvailable);
+  const pendingOffline = availableKernels.some(item => item.offlineAvailable && !item.installed);
+  const installingOffline = availableKernels.some(item => item.major === currentKernel?.downloadingMajor && item.offlineAvailable);
 
   const handlePickKernel = async () => {
     try {
@@ -179,7 +189,9 @@ export const KernelModal: React.FC<KernelModalProps> = ({
             <div className="text-fine text-ink-60 mt-0.5">
               {pendingOffline
                 ? '安装包内的版本首次使用前只需解包一次，安装后保存在本机内核缓存。其他可下载版本仍可按需下载。'
-                : '每个窗口严格匹配对应真实 Chromium 内核；选择未安装版本后，启动窗口也会自动按需下载'}
+                : availableKernels.length > 0
+                  ? '每个窗口严格匹配对应真实 Chromium 内核；已优先展示当前系统可安装或已安装的内核版本'
+                  : '当前系统架构暂未提供预编译指纹内核包，请点击下方手动指定本机 Chromium 内核'}
             </div>
           </div>
           {currentKernel?.ready ? (
@@ -217,9 +229,9 @@ export const KernelModal: React.FC<KernelModalProps> = ({
           </div>
         )}
 
-        <div className="max-h-[240px] overflow-y-auto rounded-sm border border-black/[0.06] bg-canvas divide-y divide-black/[0.05]">
-          {kernels.length > 0 ? (
-            kernels.map((item) => (
+        <div className="max-h-[260px] overflow-y-auto rounded-sm border border-black/[0.06] bg-canvas divide-y divide-black/[0.05]">
+          {availableKernels.length > 0 ? (
+            availableKernels.map((item) => (
               <div
                 key={item.major}
                 className="flex items-center justify-between gap-3 px-3 py-2 text-fine hover:bg-black/[0.02]"
@@ -256,7 +268,7 @@ export const KernelModal: React.FC<KernelModalProps> = ({
                         </button>
                       )}
                     </>
-                  ) : item.offlineAvailable || item.downloadable ? (
+                  ) : (
                     <button
                       type="button"
                       onClick={() => handleDownloadVersion(item)}
@@ -267,8 +279,6 @@ export const KernelModal: React.FC<KernelModalProps> = ({
                         ? failedKernels.includes(item) ? '重新安装' : '从安装包安装'
                         : failedKernels.includes(item) ? '重新下载' : '下载内核'}
                     </button>
-                  ) : (
-                    <span className="text-micro text-ink-48">自定义</span>
                   )}
                 </div>
               </div>
@@ -276,7 +286,45 @@ export const KernelModal: React.FC<KernelModalProps> = ({
           ) : (
             <div className="px-3 py-4 text-center text-fine text-ink-48">
               <HardDrive className="w-4 h-4 mx-auto mb-1 opacity-60" />
-              {currentKernel?.executablePath || '未检测到浏览器内核，请下载或手动选择路径'}
+              {currentKernel?.executablePath
+                ? currentKernel.executablePath
+                : unsupportedKernels.length > 0
+                  ? '当前系统暂未提供可在线下载的预编译内核，请点击下方手动选择本机 Chromium 内核'
+                  : '未检测到浏览器内核，请下载或手动选择路径'}
+            </div>
+          )}
+
+          {unsupportedKernels.length > 0 && (
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowUnsupported((prev) => !prev)}
+                className="w-full flex items-center justify-between px-3 py-2 text-micro text-ink-48 hover:text-ink-80 hover:bg-black/[0.02] transition-colors"
+              >
+                <span className="inline-flex items-center gap-1">
+                  {showUnsupported ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                  当前系统暂不支持其他 {unsupportedKernels.length} 个版本
+                </span>
+                <span>{showUnsupported ? '收起' : '展开查看'}</span>
+              </button>
+              {showUnsupported && (
+                <div className="divide-y divide-black/[0.04] bg-black/[0.015]">
+                  {unsupportedKernels.map((item) => (
+                    <div
+                      key={item.major}
+                      className="flex items-center justify-between gap-3 px-3 py-1.5 text-fine opacity-65"
+                    >
+                      <div className="min-w-0 flex items-center gap-2.5">
+                        <span className="font-medium text-ink-80 tnum w-[76px] shrink-0">
+                          Chrome {item.major}
+                        </span>
+                        <span className="font-mono text-micro text-ink-48 truncate">{item.version}</span>
+                      </div>
+                      <span className="text-micro text-ink-48 shrink-0">当前系统暂不支持</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>

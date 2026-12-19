@@ -105,8 +105,18 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ ordinary
         }));
 
   const currentMajor = String(fp.coreVersion || '148').trim().split('.')[0] || '148';
+  const usableKernels = kernels.filter((k) => k.installed || k.offlineAvailable || k.downloadable || k.downloading);
   const selectedKernel = kernels.find((k) => k.major === currentMajor) || null;
-  const canInstallSelectedKernel = selectedKernel?.downloadable || (ordinary && selectedKernel?.offlineAvailable);
+  const canInstallSelectedKernel = Boolean(selectedKernel?.downloadable || selectedKernel?.offlineAvailable);
+  const selectedUnsupported = Boolean(
+    selectedKernel && !selectedKernel.installed && !canInstallSelectedKernel && !selectedKernel.downloading,
+  );
+  const recommendedKernel = (() => {
+    const curNum = Number(currentMajor) || 148;
+    const installedKernels = usableKernels.filter((k) => k.installed);
+    const pool = installedKernels.length > 0 ? installedKernels : usableKernels;
+    return [...pool].sort((a, b) => Math.abs(Number(a.major) - curNum) - Math.abs(Number(b.major) - curNum))[0] || null;
+  })();
 
   const handleSelectCoreVersion = (major: string) => {
     setDlError('');
@@ -179,9 +189,19 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ ordinary
                   Chrome {currentMajor}{ordinary ? '' : '（无独立内核包 · 建议切换）'}
                 </option>
               )}
-              {kernels.map((k) => (
-                <option key={k.major} value={k.major} disabled={ordinary && !k.installed && !k.offlineAvailable && !k.downloadable}>
-                  Chrome {k.major} {k.installed ? '（已安装）' : `（未安装 · ${k.sizeMb}MB）`}
+              {selectedUnsupported && (
+                <option value={currentMajor}>
+                  Chrome {currentMajor}（当前系统暂不支持 · 建议切换）
+                </option>
+              )}
+              {usableKernels.map((k) => (
+                <option key={k.major} value={k.major}>
+                  Chrome {k.major}{' '}
+                  {k.installed
+                    ? '（已安装）'
+                    : k.offlineAvailable
+                      ? '（安装包内置）'
+                      : `（可下载 · ${k.sizeMb}MB）`}
                 </option>
               ))}
             </select>
@@ -209,7 +229,7 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ ordinary
         </div>
 
         {/* Inline Kernel Status / One-Click Auto-Download Banner */}
-        {selectedKernel && !selectedKernel.installed && (
+        {selectedKernel && !selectedKernel.installed && !selectedUnsupported && (
           <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-sm bg-primary-soft/60 border border-primary/20 text-fine">
             {selectedKernel.downloading ? (
               <div className="flex-1 space-y-1">
@@ -234,21 +254,40 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ ordinary
                 <div className="text-ink-80">
                   本地尚未安装 <span className="font-semibold text-ink">Chrome {selectedKernel.major}</span>（{selectedKernel.version}）
                   {ordinary
-                    ? selectedKernel.offlineAvailable ? '，可从安装包准备内核。' : canInstallSelectedKernel ? '，可下载后使用。' : '，请选用可用内核。'
-                    : '，保存后启动窗口也会自动按需下载真实内核。'}
+                    ? selectedKernel.offlineAvailable ? '，可从安装包准备内核。' : '，可下载后使用。'
+                    : selectedKernel.offlineAvailable ? '，可从安装包直接解包就绪。' : '，保存后启动窗口也会自动按需下载真实内核。'}
                   {dlError && <div className="text-danger text-micro mt-0.5">{dlError}</div>}
                 </div>
-                {(!ordinary || canInstallSelectedKernel) && <button
+                <button
                   type="button"
                   onClick={handleDownloadSelectedKernel}
                   className="btn btn-primary !h-7 !px-3 !text-micro shrink-0"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  {ordinary && selectedKernel.offlineAvailable
+                  {selectedKernel.offlineAvailable
                     ? selectedKernel.downloadFailed || dlError ? '重新安装' : '从安装包安装'
                     : `立即下载 (${selectedKernel.sizeMb}MB)`}
-                </button>}
+                </button>
               </>
+            )}
+          </div>
+        )}
+        {selectedUnsupported && (
+          <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-sm bg-warning-soft/70 border border-warning/25 text-fine text-warning-dark">
+            <div className="flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>
+                当前系统暂未提供 Chrome {currentMajor} 的预编译内核包，请切换至其他可用版本或在内核设置中手动指定本机内核。
+              </span>
+            </div>
+            {recommendedKernel && (
+              <button
+                type="button"
+                onClick={() => handleSelectCoreVersion(recommendedKernel.major)}
+                className="btn btn-primary !h-7 !px-3 !text-micro shrink-0"
+              >
+                一键对齐 Chrome {recommendedKernel.major}
+              </button>
             )}
           </div>
         )}
@@ -265,33 +304,25 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ ordinary
               : kernelStatusFailed ? '无法读取本机内核状态。' : '正在读取本机内核状态…'}
           </p>
         )}
-        {!ordinary && !selectedKernel && (() => {
-          const curNum = Number(currentMajor) || 148;
-          const installedKernels = kernels.filter((k) => k.installed);
-          const pool = installedKernels.length > 0 ? installedKernels : kernels;
-          const recommended =
-            [...pool].sort((a, b) => Math.abs(Number(a.major) - curNum) - Math.abs(Number(b.major) - curNum))[0] ||
-            kernels[0];
-          return (
-            <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-sm bg-warning-soft/70 border border-warning/25 text-fine text-warning-dark">
-              <div className="flex items-center gap-1.5">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>
-                  上游指纹内核仓库未发布 Chrome {currentMajor} 独立二进制，建议切换为真实内核以避免版本伪装特征。
-                </span>
-              </div>
-              {recommended && (
-                <button
-                  type="button"
-                  onClick={() => handleSelectCoreVersion(recommended.major)}
-                  className="btn btn-primary !h-7 !px-3 !text-micro shrink-0"
-                >
-                  一键对齐 Chrome {recommended.major}
-                </button>
-              )}
+        {!ordinary && !selectedKernel && (
+          <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-sm bg-warning-soft/70 border border-warning/25 text-fine text-warning-dark">
+            <div className="flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>
+                上游指纹内核仓库未发布 Chrome {currentMajor} 独立二进制，建议切换为真实内核以避免版本伪装特征。
+              </span>
             </div>
-          );
-        })()}
+            {recommendedKernel && (
+              <button
+                type="button"
+                onClick={() => handleSelectCoreVersion(recommendedKernel.major)}
+                className="btn btn-primary !h-7 !px-3 !text-micro shrink-0"
+              >
+                一键对齐 Chrome {recommendedKernel.major}
+              </button>
+            )}
+          </div>
+        )}
         {!ordinary && fp.osName && fp.osName !== 'Windows' && (
           <div className="flex items-center gap-1.5 text-micro text-warning-dark">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />

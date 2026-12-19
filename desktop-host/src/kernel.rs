@@ -426,7 +426,7 @@ pub fn status(
             "major": major,
             "version": local.map(|k|k.version.as_str()).or_else(||entry.map(|e|e.version.as_str())).unwrap_or(major),
             "sizeMb": entry.map_or(0, |entry| crate::download::archive_for_platform(entry)
-                .map_or(u64::from(entry.size_mb), |archive| archive.bytes.div_ceil(1024 * 1024))),
+                .map_or(0, |archive| archive.bytes.div_ceil(1024 * 1024))),
             "downloadable": entry.is_some_and(|entry| crate::download::archive_for_platform(entry).is_some()),
             "offlineAvailable": offline_dir.is_some_and(|dir| offline_archive(dir, major).is_some())
                 && entry.is_some_and(|entry| crate::download::archive_for_platform(entry).is_some()),
