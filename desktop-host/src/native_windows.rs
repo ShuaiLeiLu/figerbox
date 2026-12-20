@@ -49,6 +49,16 @@ struct Window {
     process: ProfileProcess,
     manual_tabs: Option<Arc<tab_control::Peer>>,
     cleanup: crate::profile_cleanup::BeforeLaunchCleanup,
+    #[cfg(target_os = "macos")]
+    macos_page_seen: bool,
+    #[cfg(target_os = "macos")]
+    macos_empty_ticks: u8,
+    #[cfg(target_os = "macos")]
+    macos_registered_at: Option<Instant>,
+    #[cfg(target_os = "macos")]
+    macos_exit_requested: Option<Instant>,
+    #[cfg(target_os = "macos")]
+    macos_term_sent: bool,
 }
 
 struct CloseReceipt {
@@ -1174,6 +1184,16 @@ fn invoke_with_kernel(
             pending_receipt: None,
             manual_tabs,
             cleanup: plan.cleanup,
+            #[cfg(target_os = "macos")]
+            macos_page_seen: false,
+            #[cfg(target_os = "macos")]
+            macos_empty_ticks: 0,
+            #[cfg(target_os = "macos")]
+            macos_registered_at: None,
+            #[cfg(target_os = "macos")]
+            macos_exit_requested: None,
+            #[cfg(target_os = "macos")]
+            macos_term_sent: false,
             process: ProfileProcess::start(
                 &root,
                 id,
@@ -1262,6 +1282,10 @@ fn invoke_with_kernel(
             return Err(error);
         }
         window.registered = true;
+        #[cfg(target_os = "macos")]
+        {
+            window.macos_registered_at = Some(Instant::now());
+        }
         if cancelled() {
             let reason = io::Error::new(io::ErrorKind::Interrupted, "已取消启动");
             window.cleanup_failed_open(host, id, &reason)?;
@@ -1377,6 +1401,123 @@ pub(super) fn monitor(host: &Arc<Host>) {
     thread::spawn(move || loop {
         thread::sleep(Duration::from_millis(750));
         let Some(host) = weak.upgrade() else { break };
+
+        // On macOS, closing the last browser window with the red close button
+        // or Cmd+W keeps Chromium alive with zero open windows. Detect when a
+        // launched profile has no remaining page targets and gracefully exit it
+        // so the Dock icon disappears and FingerBox marks the window closed.
+        #[cfg(target_os = "macos")]
+        {
+            let candidates: Vec<(String, String, Option<u32>, Option<String>)> = host
+                .windows
+                .lock()
+                .unwrap()
+                .entries
+                .iter()
+                .filter(|(_, w)| {
+                    w.registered
+                        && w.pending_receipt.is_none()
+                        && !w.abandoned_open
+                        && !w.http_endpoint.is_empty()
+                })
+                .map(|(id, w)| {
+                    (
+                        id.clone(),
+                        w.http_endpoint.clone(),
+                        w.pid,
+                        w.launch_id.clone(),
+                    )
+                })
+                .collect();
+
+            let mut results = Vec::with_capacity(candidates.len());
+            for (id, http, pid, launch_id) in candidates {
+                if let Ok(has_pages) = crate::cdp_client::has_open_pages(&http) {
+                    results.push((id, pid, launch_id, has_pages));
+                }
+            }
+
+            let mut export_and_exit: Vec<(String, Option<u32>, Option<String>, String, String, PathBuf)> =
+                Vec::new();
+            {
+                let mut windows = host.windows.lock().unwrap();
+                for (id, pid, launch_id, has_pages) in results {
+                    let Some(w) = windows.entries.get_mut(&id) else {
+                        continue;
+                    };
+                    if w.pid != pid || w.launch_id != launch_id || w.pending_receipt.is_some() {
+                        continue;
+                    }
+                    if has_pages {
+                        w.macos_page_seen = true;
+                        w.macos_empty_ticks = 0;
+                        w.macos_exit_requested = None;
+                        w.macos_term_sent = false;
+                        continue;
+                    }
+                    w.macos_empty_ticks = w.macos_empty_ticks.saturating_add(1);
+                    let ready_to_close = w.macos_empty_ticks >= 2
+                        && (w.macos_page_seen
+                            || w.macos_registered_at
+                                .is_some_and(|t| t.elapsed() >= Duration::from_secs(5)));
+                    if !ready_to_close {
+                        continue;
+                    }
+                    match w.macos_exit_requested {
+                        None => {
+                            w.macos_exit_requested = Some(Instant::now());
+                            export_and_exit.push((
+                                id,
+                                pid,
+                                launch_id,
+                                w.ws_endpoint.clone(),
+                                w.http_endpoint.clone(),
+                                w.profile_dir.clone(),
+                            ));
+                        }
+                        Some(requested_at)
+                            if !w.macos_term_sent
+                                && requested_at.elapsed() >= Duration::from_secs(5) =>
+                        {
+                            w.macos_term_sent = true;
+                            let _ = w.process.request_exit(true);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            for (id, pid, launch_id, ws, http, profile_dir) in export_and_exit {
+                if !ws.is_empty() || !http.is_empty() {
+                    if let Ok(cookies) = crate::cdp_client::export_live_cookies(&ws, &http) {
+                        if !cookies.is_empty() {
+                            if let Ok(serialized) = serde_json::to_string(&cookies) {
+                                if crate::local_cookies::save_local_cookie(
+                                    &host.data_dir,
+                                    &id,
+                                    &serialized,
+                                )
+                                .is_ok()
+                                {
+                                    let hash = crate::local_cookies::cookie_hash(&serialized);
+                                    let _ = std::fs::write(
+                                        profile_dir.join(".fingerbox_cookie_hash"),
+                                        hash,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                let mut windows = host.windows.lock().unwrap();
+                if let Some(w) = windows.entries.get_mut(&id) {
+                    if w.pid == pid && w.launch_id == launch_id && w.macos_empty_ticks >= 2 {
+                        let _ = w.process.request_exit(false);
+                    }
+                }
+            }
+        }
+
         let mut opened = 0;
         let mut receipts = Vec::new();
         host.windows.lock().unwrap().entries.retain(|id, w| match w.process.running() {

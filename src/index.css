@@ -29,12 +29,12 @@
     outline-offset: 1px;
   }
 
-  /* 全局按压反馈。用独立的 scale 属性，不会覆盖元素自身的 transform 定位。 */
+  /* 全局按压反馈。避免在 :active 时缩放按钮几何区域，防止 macOS WebKit 边缘快速点击被吞掉。 */
   button {
-    transition: scale 0.12s ease-out, background-color 0.15s, color 0.15s, border-color 0.15s, box-shadow 0.18s, opacity 0.15s;
+    transition: background-color 0.15s, color 0.15s, border-color 0.15s, box-shadow 0.18s, opacity 0.12s;
   }
   button:active:not(:disabled) {
-    scale: 0.97;
+    opacity: 0.86;
   }
   button:disabled {
     cursor: not-allowed;

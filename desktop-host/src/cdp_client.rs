@@ -65,6 +65,28 @@ pub fn list_pages(http_endpoint: &str) -> io::Result<Vec<Value>> {
         .collect())
 }
 
+#[cfg(target_os = "macos")]
+pub fn has_open_pages(http_endpoint: &str) -> io::Result<bool> {
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(600))
+        .build()
+        .map_err(io::Error::other)?;
+    let list_url = format!("{}/json/list", http_endpoint.trim_end_matches('/'));
+    let targets: Vec<Value> = client
+        .get(&list_url)
+        .send()
+        .map_err(io::Error::other)?
+        .json()
+        .map_err(io::Error::other)?;
+    Ok(targets.iter().any(|t| {
+        matches!(
+            t.get("type").and_then(Value::as_str),
+            Some("page" | "app" | "webview")
+        )
+    }))
+}
+
 pub fn first_page(http_endpoint: &str) -> io::Result<Option<Value>> {
     let pages = list_pages(http_endpoint)?;
     Ok(pages.into_iter().next())

@@ -854,6 +854,23 @@ impl ProfileProcess {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn request_exit(&mut self, force_term: bool) -> io::Result<()> {
+        if !self.running()? {
+            return Ok(());
+        }
+        let pid = self.child.id();
+        let sig = if force_term { libc::SIGTERM } else { libc::SIGINT };
+        // The unreaped child handle pins the PID until try_wait confirms exit.
+        if unsafe { libc::kill(pid as libc::pid_t, sig) } != 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::ESRCH) {
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn close(&mut self) -> io::Result<()> {
         let pid = self.child.id();
         if !self.running()? {
