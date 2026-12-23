@@ -32,6 +32,8 @@ type Shell struct {
 	windowBehavior  windowBehavior
 	pickerMu        sync.Mutex
 	pickedDirectory string
+	rpaSchedMu      sync.Mutex
+	rpaSchedCancel  context.CancelFunc
 }
 
 func (s *Shell) GetBackendUrl() string         { return s.host.backend }
@@ -431,7 +433,10 @@ func main() {
 			mygo.App.Quit()
 		}()
 	})
-	mygo.App.OnQuit(shell.host.close)
+	mygo.App.OnQuit(func() {
+		shell.stopRpaScheduler()
+		shell.host.close()
+	})
 	mygo.App.WhenReady(func() {
 		if !mygo.WebViewAvailable() {
 			var recovery string
@@ -455,6 +460,7 @@ func main() {
 			return
 		}
 		shell.host.backend = backend
+		shell.startRpaScheduler()
 		if setting := localAPIPortSetting(); setting != "0" {
 			if localAPICanListen(setting) {
 				shell.host.hasNativeLaunch.Store(true)

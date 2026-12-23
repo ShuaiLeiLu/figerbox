@@ -381,3 +381,81 @@ pub fn export_live_cookies(browser_ws: &str, http_endpoint: &str) -> io::Result<
     }
     Ok(Vec::new())
 }
+
+pub fn set_window_bounds(
+    browser_ws: &str,
+    http_endpoint: &str,
+    position: Option<[i32; 2]>,
+    size: [i32; 2],
+) -> io::Result<bool> {
+    if browser_ws.is_empty() || http_endpoint.is_empty() {
+        return Ok(false);
+    }
+    let mut target_id = None;
+    for attempt in 0..6 {
+        if let Ok(Some(page)) = first_page(http_endpoint) {
+            if let Some(id) = page
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                target_id = Some(id.to_owned());
+                break;
+            }
+        }
+        if attempt < 5 {
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let Some(target_id) = target_id else {
+        return Ok(false);
+    };
+    let info = cdp_send(
+        browser_ws,
+        "Browser.getWindowForTarget",
+        json!({ "targetId": target_id }),
+        Duration::from_secs(3),
+    )?;
+    let Some(window_id) = info.get("windowId").and_then(Value::as_i64) else {
+        return Ok(false);
+    };
+    let current = info.get("bounds");
+    let state = current
+        .and_then(|b| b.get("windowState"))
+        .and_then(Value::as_str)
+        .unwrap_or("normal");
+    let cur_w = current.and_then(|b| b.get("width")).and_then(Value::as_i64);
+    let cur_h = current.and_then(|b| b.get("height")).and_then(Value::as_i64);
+    if state == "normal" && cur_w == Some(i64::from(size[0])) && cur_h == Some(i64::from(size[1])) {
+        return Ok(true);
+    }
+    if state != "normal" {
+        let _ = cdp_send(
+            browser_ws,
+            "Browser.setWindowBounds",
+            json!({
+                "windowId": window_id,
+                "bounds": { "windowState": "normal" }
+            }),
+            Duration::from_secs(3),
+        );
+    }
+    let mut bounds = serde_json::Map::new();
+    if let Some([left, top]) = position {
+        bounds.insert("left".into(), json!(left));
+        bounds.insert("top".into(), json!(top));
+    }
+    bounds.insert("width".into(), json!(size[0]));
+    bounds.insert("height".into(), json!(size[1]));
+    bounds.insert("windowState".into(), json!("normal"));
+    let _ = cdp_send(
+        browser_ws,
+        "Browser.setWindowBounds",
+        json!({
+            "windowId": window_id,
+            "bounds": Value::Object(bounds),
+        }),
+        Duration::from_secs(3),
+    )?;
+    Ok(true)
+}

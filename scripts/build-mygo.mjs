@@ -142,8 +142,20 @@ const config = JSON.parse(readFileSync('mygo.json', 'utf8'));
 execFileSync(process.execPath, ['node_modules/typescript/bin/tsc', '--noEmit'], { stdio: 'inherit' });
 const cargoManifest = ['--manifest-path', 'desktop-host/Cargo.toml'];
 const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--no-deps', '--format-version', '1', ...cargoManifest], { encoding: 'utf8' }));
+const hostTarget = [];
+const hostEnv = { ...process.env };
+if (platform === 'windows') {
+  // Explicit --target keeps crt-static off build scripts and procedural macros.
+  hostTarget.push('--target', `${arch === 'arm64' ? 'aarch64' : 'x86_64'}-pc-windows-msvc`);
+  const flags = '-Ctarget-feature=+crt-static';
+  if (hostEnv.CARGO_ENCODED_RUSTFLAGS !== undefined) {
+    hostEnv.CARGO_ENCODED_RUSTFLAGS = [hostEnv.CARGO_ENCODED_RUSTFLAGS, flags].filter(Boolean).join('\x1f');
+  } else {
+    hostEnv.RUSTFLAGS = [hostEnv.RUSTFLAGS, flags].filter(Boolean).join(' ');
+  }
+}
 const messages = execFileSync('cargo', ['build', '--bin', 'fingerbox-host', '--locked', '--release',
-  '--message-format=json-render-diagnostics', ...cargoManifest], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 32 * 1024 * 1024 });
+  '--message-format=json-render-diagnostics', ...hostTarget, ...cargoManifest], { env: hostEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 32 * 1024 * 1024 });
 const builtHost = messages.trim().split(/\r?\n/).map(line => JSON.parse(line))
   .find(message => message.reason === 'compiler-artifact' && message.target.name === 'fingerbox-host' && message.executable)?.executable;
 if (!builtHost) throw new Error('Cargo 未报告本机 Rust 后台的构建产物');
@@ -171,6 +183,7 @@ try {
   if (platform === 'windows') {
     copyFileSync('desktop-host/tab-extension/windows-host.json',
       path.join(resources, 'bin', 'com.fingerbox.manual_tabs.json'));
+    execFileSync('go', ['run', './scripts/check-windows-host', arch, resources], { stdio: 'inherit' });
   }
   if (platform === 'linux') {
     mkdirSync(path.join(resources, 'runtime'), { recursive: true });
@@ -241,7 +254,7 @@ try {
   if (platform === 'linux') {
     injectDebAppArmorScripts(path.join(dir, debs[0]), config.slug);
   }
-  let packagedHost = builtHost;
+  let packagedHost = path.join(resources, 'bin', host);
   if (platform === 'darwin') {
     // Bundle signing can change the sidecar bytes after Cargo has finished.
     const apps = readdirSync(dir, {withFileTypes:true}).filter(entry => entry.isDirectory() && entry.name.endsWith('.app'));

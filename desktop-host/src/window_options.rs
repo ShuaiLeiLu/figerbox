@@ -80,8 +80,31 @@ pub struct BrowserPreferences {
 }
 
 impl WindowOptions {
+    pub fn window_size(&self) -> Option<[i32; 2]> {
+        self.size
+            .map(|[width, height]| [width.max(400), height.max(300)])
+    }
+
+    pub fn window_position(&self) -> Option<[i32; 2]> {
+        self.position
+    }
+
+    pub fn starts_maximized_or_fullscreen(&self) -> bool {
+        self.flags.iter().any(|flag| {
+            let arg = AsRef::<std::ffi::OsStr>::as_ref(flag);
+            arg == "--start-maximized" || arg == "--start-fullscreen"
+        })
+    }
+
+    pub fn has_preference_updates(&self) -> bool {
+        self.preferences.is_some()
+            || self.size.is_some()
+            || !self.pin_extensions.is_empty()
+            || !self.unpin_extensions.is_empty()
+    }
+
     pub fn update_preferences(&self, existing: Option<&[u8]>) -> io::Result<Option<Value>> {
-        if self.preferences.is_none() && self.pin_extensions.is_empty() && self.unpin_extensions.is_empty() {
+        if !self.has_preference_updates() {
             return Ok(None);
         }
         let mut prefs: Value = match existing {
@@ -89,6 +112,22 @@ impl WindowOptions {
                 .map_err(|_| io::Error::other("窗口 Preferences 文件格式异常，请检查原资料后重试"))?,
             None => json!({}),
         };
+        let existing_placement = prefs
+            .get("browser")
+            .and_then(|browser| browser.get("window_placement"))
+            .map(|placement| {
+                let left = placement
+                    .get("left")
+                    .and_then(Value::as_i64)
+                    .and_then(|v| i32::try_from(v).ok())
+                    .unwrap_or(0);
+                let top = placement
+                    .get("top")
+                    .and_then(Value::as_i64)
+                    .and_then(|v| i32::try_from(v).ok())
+                    .unwrap_or(0);
+                [left, top]
+            });
         // Only replace individual leaves. Preserve other Chromium settings and
         // reject malformed parents rather than replacing an entire subtree.
         let mut changed = false;
@@ -129,6 +168,23 @@ impl WindowOptions {
             }
             if let Some(enabled) = preferences.do_not_track {
                 set(&["enable_do_not_track"], json!(enabled))?;
+            }
+        }
+        if !self.starts_maximized_or_fullscreen() {
+            if let Some([width, height]) = self.window_size() {
+                if let Some([left, top]) = self.position.or(existing_placement) {
+                    set(&["browser", "window_placement", "left"], json!(left))?;
+                    set(&["browser", "window_placement", "top"], json!(top))?;
+                    set(
+                        &["browser", "window_placement", "right"],
+                        json!(left.saturating_add(width)),
+                    )?;
+                    set(
+                        &["browser", "window_placement", "bottom"],
+                        json!(top.saturating_add(height)),
+                    )?;
+                    set(&["browser", "window_placement", "maximized"], json!(false))?;
+                }
             }
         }
         if !self.pin_extensions.is_empty() || !self.unpin_extensions.is_empty() {
@@ -178,12 +234,8 @@ impl WindowOptions {
         if let Some([left, top]) = self.position {
             command.arg(format!("--window-position={left},{top}"));
         }
-        if let Some([width, height]) = self.size {
-            command.arg(format!(
-                "--window-size={},{}",
-                width.max(400),
-                height.max(300)
-            ));
+        if let Some([width, height]) = self.window_size() {
+            command.arg(format!("--window-size={width},{height}"));
         }
         if self.mute_audio {
             command.arg("--mute-audio");
@@ -234,5 +286,72 @@ impl WindowOptions {
             }
         }
         command
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_preferences_syncs_existing_window_placement_and_unmaximizes() {
+        let options: WindowOptions = serde_json::from_value(json!({
+            "size": [1440, 900]
+        }))
+        .unwrap();
+        let existing = br#"{
+            "browser": {
+                "window_placement": {
+                    "left": 120,
+                    "top": 80,
+                    "right": 920,
+                    "bottom": 680,
+                    "maximized": true,
+                    "work_area_right": 1920
+                }
+            }
+        }"#;
+
+        let updated = options
+            .update_preferences(Some(existing))
+            .unwrap()
+            .expect("placement should be updated");
+        let placement = &updated["browser"]["window_placement"];
+        assert_eq!(placement["left"], 120);
+        assert_eq!(placement["top"], 80);
+        assert_eq!(placement["right"], 1560);
+        assert_eq!(placement["bottom"], 980);
+        assert_eq!(placement["maximized"], false);
+        assert_eq!(placement["work_area_right"], 1920);
+    }
+
+    #[test]
+    fn update_preferences_uses_explicit_position_and_clamps_minimum_size() {
+        let options: WindowOptions = serde_json::from_value(json!({
+            "position": [50, 40],
+            "size": [200, 100]
+        }))
+        .unwrap();
+
+        let updated = options
+            .update_preferences(None)
+            .unwrap()
+            .expect("explicit position + size should populate window_placement");
+        let placement = &updated["browser"]["window_placement"];
+        assert_eq!(placement["left"], 50);
+        assert_eq!(placement["top"], 40);
+        assert_eq!(placement["right"], 450);
+        assert_eq!(placement["bottom"], 340);
+        assert_eq!(placement["maximized"], false);
+    }
+
+    #[test]
+    fn update_preferences_leaves_fresh_profile_position_unset_when_no_position() {
+        let options: WindowOptions = serde_json::from_value(json!({
+            "size": [1920, 1080]
+        }))
+        .unwrap();
+
+        assert!(options.update_preferences(None).unwrap().is_none());
     }
 }

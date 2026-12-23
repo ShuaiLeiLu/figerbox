@@ -130,7 +130,7 @@ impl ProfileProcess {
                 crate::profile_bookmarks::update(old, &options.bookmarks, options.replace_bookmarks))
                 .map_err(|error| io::Error::new(error.kind(), format!("更新窗口书签失败：{error}")))?;
         }
-        if options.preferences.is_some() || !options.pin_extensions.is_empty() || !options.unpin_extensions.is_empty() {
+        if options.has_preference_updates() {
             documents::apply(&default, "Preferences", true, |old| options.update_preferences(old))
                 .map_err(|error| io::Error::new(error.kind(), format!("更新窗口偏好设置失败：{error}")))?;
         }

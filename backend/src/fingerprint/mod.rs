@@ -317,19 +317,13 @@ pub fn build_chromium_args_str(
         args.push("--proxy-bypass-list=localhost;127.0.0.1;[::1];*.localhost".into());
     }
 
-    // Window position & size
+    // Window position & size: keep saved position, always apply configured open_width/open_height
     if let Some(b) = saved_bounds {
         args.push(format!("--window-position={},{}", b.left, b.top));
-        args.push(format!(
-            "--window-size={},{}",
-            b.width.max(400),
-            b.height.max(300)
-        ));
-    } else {
-        let w = fp.open_width.max(400);
-        let h = fp.open_height.max(300);
-        args.push(format!("--window-size={},{}", w, h));
     }
+    let w = fp.open_width.max(400);
+    let h = fp.open_height.max(300);
+    args.push(format!("--window-size={},{}", w, h));
 
     if fp.ignore_https_errors {
         args.push("--ignore-certificate-errors".into());
@@ -496,4 +490,37 @@ pub fn build_profile_preferences_patch(profile: &BrowserProfile) -> Value {
         patch["profile"] = json!({ "default_content_setting_values": Value::Object(cs) });
     }
     patch
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_chromium_args_always_uses_configured_open_size() {
+        let mut profile: BrowserProfile = serde_json::from_value(json!({})).unwrap();
+        profile.browser_finger_print.open_width = 1600;
+        profile.browser_finger_print.open_height = 900;
+        let saved_bounds = WindowBoundsRecord {
+            profile_id: "p1".into(),
+            left: 120,
+            top: 60,
+            width: 800,
+            height: 600,
+        };
+
+        let args = build_chromium_args_str(
+            &profile,
+            "/tmp/p1",
+            0,
+            None,
+            None,
+            Some(&saved_bounds),
+            &[],
+        );
+
+        assert!(args.iter().any(|a| a == "--window-position=120,60"));
+        assert!(args.iter().any(|a| a == "--window-size=1600,900"));
+        assert!(!args.iter().any(|a| a == "--window-size=800,600"));
+    }
 }

@@ -869,14 +869,14 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
       {lightboxUrl && (
         <div
           onClick={() => setLightboxUrl('')}
-          className="fixed inset-0 z-[80] bg-ink/80 backdrop-blur-sm flex items-center justify-center p-6 cursor-zoom-out"
+          className="fixed inset-x-0 bottom-0 top-[46px] z-[80] bg-ink/80 backdrop-blur-sm flex items-center justify-center p-6 cursor-zoom-out"
         >
           <button
             type="button"
             onClick={() => setLightboxUrl('')}
             aria-label="关闭预览"
             title="关闭预览"
-            className="fixed top-4 right-4 w-9 h-9 rounded-full bg-white/15 text-white flex items-center justify-center hover:bg-white/25"
+            className="absolute top-4 right-4 w-9 h-9 rounded-full bg-white/15 text-white flex items-center justify-center hover:bg-white/25"
           >
             <X className="w-5 h-5" />
           </button>

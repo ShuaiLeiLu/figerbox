@@ -1273,6 +1273,29 @@ fn invoke_with_kernel(
                 }
             }
         }
+        if !plan.window_options.starts_maximized_or_fullscreen() {
+            if let Some([width, height]) = plan.window_options.window_size() {
+                let cdp_resized = !window.ws_endpoint.is_empty()
+                    && !window.http_endpoint.is_empty()
+                    && crate::cdp_client::set_window_bounds(
+                        &window.ws_endpoint,
+                        &window.http_endpoint,
+                        plan.window_options.window_position(),
+                        [width, height],
+                    )
+                    .unwrap_or(false);
+                if !cdp_resized {
+                    let current = window.process.bounds();
+                    if current.is_none_or(|[_, _, cur_w, cur_h]| cur_w != width || cur_h != height) {
+                        let [x, y] = current
+                            .map(|[cur_x, cur_y, _, _]| [cur_x, cur_y])
+                            .or_else(|| plan.window_options.window_position())
+                            .unwrap_or([0, 0]);
+                        let _ = window.process.place([x, y, width, height]);
+                    }
+                }
+            }
+        }
     }
     if !window.registered {
         window.pid = Some(pid);

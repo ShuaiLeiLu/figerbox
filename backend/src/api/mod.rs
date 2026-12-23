@@ -936,7 +936,7 @@ async fn browser_open_plan(
     let bounds = st.db.get_window_bounds(&req.id)
         .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "无法读取已保存的窗口位置"))?;
     let position = bounds.as_ref().map(|b| [b.left, b.top]);
-    let size = bounds.map_or(plan.size, |b| [b.width.max(400), b.height.max(300)]);
+    let size = plan.size;
     let team = crate::is_production().then_some(auth.user.team_id.as_str());
     let settings = st.db.try_scoped_setting(team, "extended_settings_json")
         .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "无法读取团队书签配置"))?;

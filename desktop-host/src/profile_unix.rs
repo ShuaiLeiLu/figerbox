@@ -581,7 +581,7 @@ impl ProfileProcess {
             update_document(&default, "Bookmarks", !options.replace_bookmarks, |old|
                 profile_bookmarks::update(old, &options.bookmarks, options.replace_bookmarks))?;
         }
-        if options.preferences.is_some() || !options.pin_extensions.is_empty() || !options.unpin_extensions.is_empty() {
+        if options.has_preference_updates() {
             update_document(&default, "Preferences", true, |old| options.update_preferences(old))?;
         }
         let mut command = options.command(kernel, &path, urls);

@@ -21,6 +21,107 @@ function taskTimeout(task: RpaTask & { timeoutSeconds?: number }) {
   return task.timeoutSec ?? task.timeoutSeconds ?? 120;
 }
 
+const WEEKDAY_OPTIONS: [string, string][] = [
+  ['1', '周一'],
+  ['2', '周二'],
+  ['3', '周三'],
+  ['4', '周四'],
+  ['5', '周五'],
+  ['6', '周六'],
+  ['0', '周日'],
+];
+
+const WEEKDAY_LABELS: Record<string, string> = Object.fromEntries(WEEKDAY_OPTIONS);
+
+const CRON_FIELD_RANGES: [number, number][] = [
+  [0, 59],
+  [0, 23],
+  [1, 31],
+  [1, 12],
+  [0, 7],
+];
+
+function pad2(value: number) {
+  return String(value).padStart(2, '0');
+}
+
+function isValidCronField(field: string, min: number, max: number) {
+  if (!field) return false;
+  return field.split(',').every((part) => {
+    if (!part) return false;
+    const pieces = part.split('/');
+    if (pieces.length > 2) return false;
+    const [base, stepText] = pieces;
+    if (stepText !== undefined) {
+      if (!/^\d+$/.test(stepText) || Number(stepText) < 1) return false;
+    }
+    if (base === '*') return true;
+    const range = base.split('-');
+    if (range.length === 1) {
+      if (!/^\d+$/.test(base)) return false;
+      const value = Number(base);
+      return value >= min && value <= max;
+    }
+    if (range.length === 2) {
+      if (!/^\d+$/.test(range[0]) || !/^\d+$/.test(range[1])) return false;
+      const start = Number(range[0]);
+      const end = Number(range[1]);
+      return start >= min && end <= max && start <= end;
+    }
+    return false;
+  });
+}
+
+function isValidCron(expr: string) {
+  const fields = expr.trim().split(/\s+/);
+  return fields.length === 5 && fields.every((field, index) =>
+    isValidCronField(field, CRON_FIELD_RANGES[index][0], CRON_FIELD_RANGES[index][1])
+  );
+}
+
+/** 解析界面生成的每天/每周 Cron，用于回填编辑表单和列表展示。 */
+function parseScheduleCron(expr: string): { hour: number; minute: number; weekday: number | null } | null {
+  const fields = expr.trim().split(/\s+/);
+  if (fields.length !== 5) return null;
+  const [minuteField, hourField, dom, month, dow] = fields;
+  if (dom !== '*' || month !== '*') return null;
+  if (!/^\d{1,2}$/.test(minuteField) || !/^\d{1,2}$/.test(hourField)) return null;
+  const minute = Number(minuteField);
+  const hour = Number(hourField);
+  if (minute > 59 || hour > 23) return null;
+  if (dow === '*') return { hour, minute, weekday: null };
+  if (!/^[0-7]$/.test(dow)) return null;
+  return { hour, minute, weekday: Number(dow) % 7 };
+}
+
+function cronFromTime(timeValue: string, weekday?: string) {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(timeValue);
+  if (!match) return null;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (hour > 23 || minute > 59) return null;
+  return weekday === undefined
+    ? `${minute} ${hour} * * *`
+    : `${minute} ${hour} * * ${weekday}`;
+}
+
+function scheduleSummary(task: RpaTask) {
+  const base = FREQ_LABELS[task.frequency] || task.frequency;
+  const cron = (task.cronExpr || '').trim();
+  if (task.frequency === 'daily' || task.frequency === 'weekly') {
+    const parsed = parseScheduleCron(cron);
+    if (parsed) {
+      const clock = `${pad2(parsed.hour)}:${pad2(parsed.minute)}`;
+      if (task.frequency === 'daily') return `${base} ${clock}`;
+      const weekday = WEEKDAY_LABELS[String(parsed.weekday ?? 0)] || '';
+      return `${base} ${weekday} ${clock}`.replace(/\s+/g, ' ').trim();
+    }
+    return cron ? `${base} ${cron}` : base;
+  }
+  if (task.frequency === 'cron' && cron) return `${base} ${cron}`;
+  return base;
+}
+
 const STATUS_LABELS: Record<string, string> = {
   running: '运行中',
   paused: '已暂停',
@@ -47,6 +148,8 @@ export const RpaPage: React.FC<RpaPageProps> = ({ onNotify }) => {
   const [selectedBrowserIds, setSelectedBrowserIds] = useState<string[]>([]);
   const [frequency, setFrequency] = useState('once');
   const [cronExpr, setCronExpr] = useState('');
+  const [scheduleTime, setScheduleTime] = useState('09:00');
+  const [weeklyDay, setWeeklyDay] = useState('1');
   const [concurrency, setConcurrency] = useState(2);
   const [timeoutSec, setTimeoutSec] = useState(120);
   const [steps, setSteps] = useState<SavedStep[]>([{ type: 'open_url', url: 'https://www.google.com', waitMs: 3000 }]);
@@ -103,6 +206,8 @@ export const RpaPage: React.FC<RpaPageProps> = ({ onNotify }) => {
     setSelectedBrowserIds(browsers.slice(0, 2).map((b) => b.id));
     setFrequency('once');
     setCronExpr('');
+    setScheduleTime('09:00');
+    setWeeklyDay('1');
     setConcurrency(2);
     setTimeoutSec(120);
     setSteps([
@@ -121,6 +226,9 @@ export const RpaPage: React.FC<RpaPageProps> = ({ onNotify }) => {
     setSelectedBrowserIds(t.browserIds || []);
     setFrequency(t.frequency === 'immediately' ? 'once' : t.frequency || 'once');
     setCronExpr(t.cronExpr || '');
+    const parsedSchedule = parseScheduleCron(t.cronExpr || '');
+    setScheduleTime(parsedSchedule ? `${pad2(parsedSchedule.hour)}:${pad2(parsedSchedule.minute)}` : '09:00');
+    setWeeklyDay(parsedSchedule && parsedSchedule.weekday !== null ? String(parsedSchedule.weekday) : '1');
     setConcurrency(t.concurrency || 2);
     setTimeoutSec(taskTimeout(t));
     const savedSteps = t.steps && t.steps.length ? t.steps : [{ type: 'open_url', url: '', waitMs: 2500 }];
@@ -136,6 +244,23 @@ export const RpaPage: React.FC<RpaPageProps> = ({ onNotify }) => {
     if (!name.trim()) {
       onNotify('请输入任务名称', 'error');
       return;
+    }
+    let finalCronExpr = cronExpr.trim();
+    if (frequency === 'daily' || frequency === 'weekly') {
+      const generated = cronFromTime(scheduleTime, frequency === 'weekly' ? weeklyDay : undefined);
+      if (!generated) {
+        onNotify('请选择有效的执行时间', 'error');
+        return;
+      }
+      finalCronExpr = generated;
+    } else if (frequency === 'cron') {
+      if (!isValidCron(cronExpr)) {
+        onNotify('请输入有效的 5 段 Cron 表达式（分 时 日 月 周），例如：0 9 * * *', 'error');
+        return;
+      }
+      finalCronExpr = cronExpr.trim();
+    } else {
+      finalCronExpr = '';
     }
     let finalSteps = steps;
     if (taskType === 'cookie_robot') {
@@ -162,7 +287,7 @@ export const RpaPage: React.FC<RpaPageProps> = ({ onNotify }) => {
         browserIds: selectedBrowserIds,
         steps: finalSteps,
         frequency,
-        cronExpr: cronExpr.trim(),
+        cronExpr: finalCronExpr,
         concurrency,
         timeoutSec,
       });
@@ -330,7 +455,7 @@ export const RpaPage: React.FC<RpaPageProps> = ({ onNotify }) => {
                   <td className="text-ink-80 whitespace-nowrap">{(t.browserIds || []).length} 个窗口</td>
                   <td className="text-ink-80">{(t.steps || []).length} 步</td>
                   <td className="text-ink-80">
-                    {FREQ_LABELS[t.frequency] || t.frequency} · 并发 {t.concurrency} · 超时 {taskTimeout(t)}s
+                    {scheduleSummary(t)} · 并发 {t.concurrency} · 超时 {taskTimeout(t)}s
                   </td>
                   <td>
                     <span className={`tag ${statusColor}`}>
@@ -407,7 +532,19 @@ export const RpaPage: React.FC<RpaPageProps> = ({ onNotify }) => {
             <Field label="执行频率">
               <select
                 value={frequency}
-                onChange={(e) => setFrequency(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setFrequency(next);
+                  if (next === 'daily' || next === 'weekly') {
+                    const parsed = parseScheduleCron(cronExpr);
+                    if (parsed) {
+                      setScheduleTime(`${pad2(parsed.hour)}:${pad2(parsed.minute)}`);
+                      if (next === 'weekly' && parsed.weekday !== null) {
+                        setWeeklyDay(String(parsed.weekday));
+                      }
+                    }
+                  }
+                }}
                 className="field w-full"
               >
                 <option value="once">单次执行</option>
@@ -438,8 +575,34 @@ export const RpaPage: React.FC<RpaPageProps> = ({ onNotify }) => {
             </Field>
           </div>
 
+          {(frequency === 'daily' || frequency === 'weekly') && (
+            <div className="grid grid-cols-2 gap-3">
+              {frequency === 'weekly' && (
+                <Field label="星期">
+                  <select
+                    value={weeklyDay}
+                    onChange={(e) => setWeeklyDay(e.target.value)}
+                    className="field w-full"
+                  >
+                    {WEEKDAY_OPTIONS.map(([value, label]) => (
+                      <option key={value} value={value}>{label}</option>
+                    ))}
+                  </select>
+                </Field>
+              )}
+              <Field label="执行时间（本机本地时间）" hint="需保持桌面客户端运行">
+                <input
+                  type="time"
+                  value={scheduleTime}
+                  onChange={(e) => setScheduleTime(e.target.value)}
+                  className="field w-full"
+                />
+              </Field>
+            </div>
+          )}
+
           {frequency === 'cron' && (
-            <Field label="Cron 表达式">
+            <Field label="Cron 表达式" hint="5 段格式：分 时 日 月 周（按本机本地时间执行），支持 *、逗号、范围和 / 步长，例如 0 9 * * 1-5">
               <input
                 value={cronExpr}
                 onChange={(e) => setCronExpr(e.target.value)}

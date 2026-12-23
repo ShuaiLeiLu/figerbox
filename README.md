@@ -99,6 +99,8 @@ npm run dist:mygo
 
 构建产物输出在 `release/mygo/<platform>-<arch>/`，并附带 `installer.json`。
 
+Windows x64 和 ARM64 构建需要对应架构的 Rust MSVC 工具链与 Visual Studio C++ 生成工具。在线包和离线包都会将 CRT 静态链接到 `fingerbox-host.exe`。打包脚本会核对后台程序的架构、检查是否仍导入 VC++ 可再发行组件，并在临时数据目录中验证后台能响应状态请求。任一检查失败都会停止打包。客户端仍需要 WebView2 Runtime。
+
 ## Local API
 
 桌面端登录后默认在 `127.0.0.1:54345` 启动 Local API（可通过 `FINGERBOX_LOCAL_API_PORT` 调整端口，设为 `0` 关闭）。
