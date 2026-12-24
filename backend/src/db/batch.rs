@@ -370,17 +370,28 @@ impl Database {
         url: &str,
         remark: &str,
         tags: &str,
-        proxy_mode: &str, // "direct" | "random_pool" | "random_unbound"
+        proxy_mode: &str, // "direct" | "specific" | "random_pool" | "random_unbound"
+        proxy_id: &str,
         ordinary_window: bool,
     ) -> Result<Vec<BrowserProfile>> {
         if !(1..=1000).contains(&count) {
             return Err(anyhow!("最多一次可批量创建 1 - 1000 个窗口"));
         }
         let use_pool = matches!(proxy_mode, "random_pool" | "random_unbound");
-        if ordinary_window && !use_pool && proxy_mode != "direct" {
+        let use_specific = proxy_mode == "specific";
+        if ordinary_window && !use_pool && !use_specific && proxy_mode != "direct" {
             return Err(anyhow!("代理分配方式无效"));
         }
-        let mut pool_proxies = if use_pool {
+        let mut pool_proxies = if use_specific {
+            let pid = proxy_id.trim();
+            if pid.is_empty() {
+                return Err(anyhow!("请选择要绑定的代理 IP"));
+            }
+            let Some(px) = self.read_proxy(pid, user)? else {
+                return Err(anyhow!("指定的代理不存在或无权使用"));
+            };
+            vec![px]
+        } else if use_pool {
             let (all_p, _) = self.list_proxies_for_user(user, 0, 5000, "", "")?;
             if proxy_mode == "random_unbound" {
                 all_p.into_iter().filter(|p| p.bound_count == 0).collect()

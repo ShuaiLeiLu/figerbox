@@ -468,6 +468,7 @@ export const api = {
     remark?: string;
     tags?: string;
     proxyMode?: string;
+    proxyId?: string;
   }) => request<{ count: number; list: Pick<BrowserProfile, 'id' | 'seq' | 'name' | 'groupId'>[] }>(
     '/browser/batch-add', 'POST', payload
   ),

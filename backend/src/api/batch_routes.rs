@@ -27,6 +27,8 @@ pub struct BatchAddReq {
     #[serde(default = "def_direct")]
     pub proxy_mode: String,
     #[serde(default)]
+    pub proxy_id: String,
+    #[serde(default)]
     pub ordinary_window: bool,
 }
 fn def_direct() -> String { "direct".into() }
@@ -241,6 +243,7 @@ pub async fn browser_batch_add(
         &req.remark,
         &req.tags,
         &req.proxy_mode,
+        &req.proxy_id,
         req.ordinary_window,
     ) {
         Ok(list) => {

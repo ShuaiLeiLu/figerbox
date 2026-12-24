@@ -40,6 +40,24 @@ interface BatchCreateModalProps {
 const PREVIEW_LIMIT = 100;
 const MODE_STORAGE_KEY = 'fingerbox_batch_create_mode_v1';
 
+type BatchProxyMode = 'direct' | 'specific' | 'random_unbound' | 'random_pool';
+
+function formatProxyOptionLabel(p: ProxyItem): string {
+  const proto = (p.proxyType || 'socks5').toUpperCase();
+  const addr = `${p.host}:${p.port}`;
+  const location = [p.countryName, p.city].filter(Boolean).join(' ');
+  const meta = [
+    p.name && p.name !== addr ? p.name : '',
+    p.lastIp && p.lastIp !== p.host ? `出口 ${p.lastIp}` : '',
+    location,
+    p.remark || '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const bound = (p.boundCount || 0) > 0 ? `已绑 ${p.boundCount}` : '未绑定';
+  return `[${proto}] ${addr}${meta ? ` · ${meta}` : ''} (${bound})`;
+}
+
 function shuffleArray<T>(arr: T[]): T[] {
   const copy = [...arr];
   for (let i = copy.length - 1; i > 0; i--) {
@@ -72,7 +90,9 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
   const [groupId, setGroupId] = useState('');
   const [localAddedGroups, setLocalAddedGroups] = useState<Group[]>([]);
   const [osName, setOsName] = useState('Windows');
-  const [proxyMode, setProxyMode] = useState<'direct' | 'random_unbound' | 'random_pool'>('direct');
+  const [proxyMode, setProxyMode] = useState<BatchProxyMode>('direct');
+  const [selectedProxyId, setSelectedProxyId] = useState('');
+  const [proxySearch, setProxySearch] = useState('');
   const [tags, setTags] = useState('');
   const [remark, setRemark] = useState('');
 
@@ -107,12 +127,20 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
       setExcludedIndices(new Set());
       setProgressText('');
       setAutoDetectedHint('');
+      setProxySearch('');
       if (!rawText.trim()) {
         setUserLockedDelimiter(false);
         setUserLockedMapping(false);
       }
     }
   }, [open, initialMode]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (selectedProxyId && !proxies.some((p) => p.id === selectedProxyId)) {
+      setSelectedProxyId(proxies[0]?.id || '');
+    }
+  }, [open, proxies, selectedProxyId]);
 
   const mergedGroups = useMemo(() => {
     const map = new Map<string, Group>();
@@ -131,6 +159,21 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
     () => proxies.filter((p) => (p.boundCount || 0) === 0).length,
     [proxies]
   );
+
+  const selectedProxy = useMemo(
+    () => proxies.find((p) => p.id === selectedProxyId) || null,
+    [proxies, selectedProxyId]
+  );
+
+  const filteredProxies = useMemo(() => {
+    const q = proxySearch.trim().toLowerCase();
+    if (!q) return proxies;
+    return proxies.filter((p) =>
+      [p.name, p.host, String(p.port), p.lastIp, p.countryName, p.city, p.remark, p.proxyType]
+        .filter(Boolean)
+        .some((v) => v.toLowerCase().includes(q))
+    );
+  }, [proxies, proxySearch]);
 
   const effectiveDelimiter =
     delimiterPreset === 'custom' ? customDelimiter : delimiterPreset;
@@ -188,6 +231,13 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
     try {
       localStorage.setItem(MODE_STORAGE_KEY, next);
     } catch {}
+  };
+
+  const handleProxyModeChange = (next: BatchProxyMode) => {
+    setProxyMode(next);
+    if (next === 'specific' && (!selectedProxyId || !proxies.some((p) => p.id === selectedProxyId))) {
+      setSelectedProxyId(proxies[0]?.id || '');
+    }
   };
 
   const handlePlatformChange = (val: string, preset?: { url?: string }) => {
@@ -355,6 +405,9 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
     if (count < 1 || count > 1000) {
       return onNotify('最多一次可批量创建 1 - 1000 个窗口', 'error');
     }
+    if (proxyMode === 'specific' && !selectedProxy) {
+      return onNotify('请选择要绑定的具体代理 IP', 'error');
+    }
     setSubmitting(true);
     setProgressText(`正在批量创建 ${count} 个窗口...`);
     try {
@@ -364,6 +417,7 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
         groupId,
         osName,
         proxyMode,
+        proxyId: proxyMode === 'specific' ? selectedProxy?.id : '',
         platform,
         url,
         remark,
@@ -387,9 +441,14 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
     if (selectedRows.length > 1000) {
       return onNotify('最多一次可批量创建 1 - 1000 个窗口，请分批创建', 'error');
     }
+    if (proxyMode === 'specific' && !selectedProxy) {
+      return onNotify('请选择要绑定的具体代理 IP', 'error');
+    }
 
     let poolCandidates: ProxyItem[] = [];
-    if (proxyMode === 'random_unbound') {
+    if (proxyMode === 'specific' && selectedProxy) {
+      poolCandidates = [selectedProxy];
+    } else if (proxyMode === 'random_unbound') {
       poolCandidates = shuffleArray(proxies.filter((p) => (p.boundCount || 0) === 0));
     } else if (proxyMode === 'random_pool') {
       poolCandidates = shuffleArray(proxies);
@@ -573,8 +632,60 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
 
   const previewRows = parsedTextResult.rows.slice(0, PREVIEW_LIMIT);
   const proxyPoolWarning =
+    (proxyMode === 'specific' && proxies.length === 0) ||
     (proxyMode === 'random_unbound' && unboundProxyCount === 0) ||
     (proxyMode === 'random_pool' && proxies.length === 0);
+
+  const specificProxySelector = proxyMode === 'specific' && (
+    <Field
+      label="选择指定代理 IP"
+      hint={
+        mode === 'text'
+          ? '文本行内已填写代理时优先使用文本代理，其余窗口统一绑定所选代理 IP。'
+          : undefined
+      }
+    >
+      <div className="space-y-2">
+        {proxies.length > 8 && (
+          <input
+            value={proxySearch}
+            onChange={(e) => setProxySearch(e.target.value)}
+            placeholder="搜索代理 IP、名称、国家或备注..."
+            className="field w-full"
+          />
+        )}
+        <select
+          value={selectedProxyId}
+          onChange={(e) => setSelectedProxyId(e.target.value)}
+          className="field w-full"
+        >
+          {proxies.length === 0 ? (
+            <option value="">-- 代理池暂无可用代理 --</option>
+          ) : (
+            <>
+              {!selectedProxy && <option value="">-- 请选择具体代理 IP --</option>}
+              {selectedProxy && !filteredProxies.some((p) => p.id === selectedProxy.id) && (
+                <option value={selectedProxy.id}>
+                  当前已选：{formatProxyOptionLabel(selectedProxy)}
+                </option>
+              )}
+              {filteredProxies.length === 0 ? (
+                <option value="" disabled>
+                  -- 未匹配到符合条件的代理 IP --
+                </option>
+              ) : (
+                filteredProxies.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {formatProxyOptionLabel(p)}
+                  </option>
+                ))
+              )}
+            </>
+          )}
+        </select>
+      </div>
+    </Field>
+  );
 
   return (
     <Modal
@@ -658,7 +769,11 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
             {mode === 'text' ? '第一步：选择平台、分组与基础配置' : '基础配置'}
           </span>
           {proxyPoolWarning && (
-            <span className="tag tag-warning">当前代理池无可用代理，将按直连创建</span>
+            <span className="tag tag-warning">
+              {proxyMode === 'specific'
+                ? '当前代理池暂无代理，请先添加代理或切换为直连'
+                : '当前代理池无可用代理，将按直连创建'}
+            </span>
           )}
         </div>
 
@@ -728,12 +843,11 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
             <Field label="代理分配方式">
               <select
                 value={proxyMode}
-                onChange={(e) =>
-                  setProxyMode(e.target.value as 'direct' | 'random_unbound' | 'random_pool')
-                }
+                onChange={(e) => handleProxyModeChange(e.target.value as BatchProxyMode)}
                 className="field w-full"
               >
                 <option value="direct">直连模式（不分配代理）</option>
+                <option value="specific">指定代理池中的代理 IP（共 {proxies.length}）</option>
                 <option value="random_unbound">
                   从未绑定代理池随机分配（可用 {unboundProxyCount}）
                 </option>
@@ -742,6 +856,8 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
                 </option>
               </select>
             </Field>
+
+            {specificProxySelector}
 
             <div className="grid grid-cols-2 gap-3">
               <Field label="账号平台">
@@ -824,12 +940,11 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
               <Field label="代理分配方式">
                 <select
                   value={proxyMode}
-                  onChange={(e) =>
-                    setProxyMode(e.target.value as 'direct' | 'random_unbound' | 'random_pool')
-                  }
+                  onChange={(e) => handleProxyModeChange(e.target.value as BatchProxyMode)}
                   className="field w-full"
                 >
                   <option value="direct">直连（文本含代理则优先用文本代理）</option>
+                  <option value="specific">指定代理池中的代理 IP（共 {proxies.length}）</option>
                   <option value="random_unbound">
                     从未绑定代理池随机分配（可用 {unboundProxyCount}）
                   </option>
@@ -857,6 +972,8 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
                 />
               </Field>
             </div>
+
+            {specificProxySelector}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Field label="统一标签（选填）">
@@ -1128,6 +1245,10 @@ export const BatchCreateModal: React.FC<BatchCreateModalProps> = ({
                       const gName = row.groupId ? groupNameMap.get(row.groupId) || '' : '';
                       const proxyLabel = row.hasInlineProxy
                         ? `${row.proxyType}://${row.host}:${row.port}`
+                        : proxyMode === 'specific'
+                        ? selectedProxy
+                          ? `${selectedProxy.proxyType || 'socks5'}://${selectedProxy.host}:${selectedProxy.port}`
+                          : '未选择代理'
                         : proxyMode === 'random_unbound' && unboundProxyCount > 0
                         ? '未绑定代理池随机'
                         : proxyMode === 'random_pool' && proxies.length > 0

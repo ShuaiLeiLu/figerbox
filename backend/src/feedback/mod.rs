@@ -25,6 +25,7 @@ pub struct ResolvedFeedbackConfig {
     pub config: FeedbackGithubConfig,
     pub github_token: String,
     pub token_source: String, // "env" | "db" | "none"
+    pub token_file_error: Option<String>,
     pub webhook_secret: String,
     pub webhook_secret_source: String, // "env" | "db" | "none"
     pub repo_locked_by_env: bool,
@@ -63,19 +64,34 @@ pub struct StateSyncSummary {
     pub failed: usize,
 }
 
-fn read_secret_env(file_var: &str, plain_var: &str) -> Option<String> {
+fn read_secret_env(file_var: &str, plain_var: &str) -> (Option<String>, Option<String>) {
+    let mut file_error = None;
     if let Some(path) = std::env::var_os(file_var) {
-        if let Ok(content) = std::fs::read_to_string(path) {
-            let trimmed = content.trim().to_string();
-            if !trimmed.is_empty() {
-                return Some(trimmed);
+        let path_display = Path::new(&path).display().to_string();
+        if !path_display.trim().is_empty() {
+            match std::fs::read_to_string(&path) {
+                Ok(content) => {
+                    let trimmed = content.trim().to_string();
+                    if !trimmed.is_empty() {
+                        return (Some(trimmed), None);
+                    }
+                    file_error = Some(format!("密钥文件 {} 内容为空", path_display));
+                }
+                Err(err) => {
+                    file_error = Some(format!("无法读取密钥文件 {}（{}）", path_display, err));
+                }
             }
         }
     }
-    std::env::var(plain_var)
+    let plain = std::env::var(plain_var)
         .ok()
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty());
+    if plain.is_some() {
+        (plain, None)
+    } else {
+        (None, file_error)
+    }
 }
 
 fn read_optional_env(var: &str) -> Option<String> {
@@ -121,35 +137,38 @@ pub fn load_resolved_config(db: &Database) -> ResolvedFeedbackConfig {
     cfg.api_base = cfg.api_base.trim_end_matches('/').to_string();
     cfg.public_base_url = cfg.public_base_url.trim_end_matches('/').to_string();
 
-    let (github_token, token_source) = if let Some(t) = read_secret_env("BIT_GITHUB_TOKEN_FILE", "BIT_GITHUB_TOKEN") {
-        (t, "env".to_string())
+    let (env_token, token_file_error) = read_secret_env("BIT_GITHUB_TOKEN_FILE", "BIT_GITHUB_TOKEN");
+    let (github_token, token_source, token_file_error) = if let Some(t) = env_token {
+        (t, "env".to_string(), None)
     } else if let Some(t) = db
         .get_setting(SETTING_FEEDBACK_GITHUB_TOKEN)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
     {
-        (t, "db".to_string())
+        (t, "db".to_string(), None)
+    } else {
+        (String::new(), "none".to_string(), token_file_error)
+    };
+
+    let (env_webhook_secret, _) =
+        read_secret_env("BIT_GITHUB_WEBHOOK_SECRET_FILE", "BIT_GITHUB_WEBHOOK_SECRET");
+    let (webhook_secret, webhook_secret_source) = if let Some(s) = env_webhook_secret {
+        (s, "env".to_string())
+    } else if let Some(s) = db
+        .get_setting(SETTING_FEEDBACK_WEBHOOK_SECRET)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        (s, "db".to_string())
     } else {
         (String::new(), "none".to_string())
     };
-
-    let (webhook_secret, webhook_secret_source) =
-        if let Some(s) = read_secret_env("BIT_GITHUB_WEBHOOK_SECRET_FILE", "BIT_GITHUB_WEBHOOK_SECRET") {
-            (s, "env".to_string())
-        } else if let Some(s) = db
-            .get_setting(SETTING_FEEDBACK_WEBHOOK_SECRET)
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-        {
-            (s, "db".to_string())
-        } else {
-            (String::new(), "none".to_string())
-        };
 
     ResolvedFeedbackConfig {
         config: cfg,
         github_token,
         token_source,
+        token_file_error,
         webhook_secret,
         webhook_secret_source,
         repo_locked_by_env,
@@ -535,13 +554,26 @@ pub async fn sync_feedback_to_github(
     let resolved = load_resolved_config(db);
     if !resolved.can_sync_github() {
         let reason = if !resolved.config.enabled {
-            "管理员已关闭 GitHub Issue 自动同步"
+            "管理员已关闭 GitHub Issue 自动同步".to_string()
         } else if resolved.github_token.trim().is_empty() {
-            "后端未配置 GitHub Token（可在系统设置或环境变量 BIT_GITHUB_TOKEN 中配置）"
+            warn!(
+                feedback_id = %rec.id,
+                token_file_error = ?resolved.token_file_error,
+                "Feedback GitHub sync skipped because GitHub token is not configured"
+            );
+            if let Some(detail) = &resolved.token_file_error {
+                format!(
+                    "后端未读取到 GitHub Token（{}；请检查服务端 BIT_GITHUB_TOKEN_FILE 或 BIT_GITHUB_TOKEN 配置）",
+                    detail
+                )
+            } else {
+                "后端未配置 GitHub Token（请在服务端配置密钥文件 BIT_GITHUB_TOKEN_FILE 或环境变量 BIT_GITHUB_TOKEN）"
+                    .to_string()
+            }
         } else {
-            "GitHub 仓库名称无效"
+            "GitHub 仓库名称无效".to_string()
         };
-        let _ = db.update_feedback_sync_failure(&rec.id, "disabled", reason, false);
+        let _ = db.update_feedback_sync_failure(&rec.id, "disabled", &reason, false);
         let updated = db.get_feedback_by_id(&rec.id)?.unwrap_or(rec);
         emit_feedback_updated_sse(sse_tx, &updated);
         return Ok(updated);
@@ -698,6 +730,15 @@ pub fn spawn_background_worker(
     attachments_dir: PathBuf,
 ) {
     tokio::spawn(async move {
+        let startup_cfg = load_resolved_config(&db);
+        if startup_cfg.config.enabled && startup_cfg.github_token.trim().is_empty() {
+            warn!(
+                repo = %startup_cfg.config.repo,
+                token_file_error = ?startup_cfg.token_file_error,
+                "GitHub feedback sync is inactive: no GitHub token available (configure BIT_GITHUB_TOKEN_FILE or BIT_GITHUB_TOKEN)"
+            );
+        }
+
         let mut tick_count: u64 = 0;
         let mut interval = tokio::time::interval(Duration::from_secs(60));
         // Skip immediate startup tick so boot stays instant
@@ -940,6 +981,7 @@ mod tests {
             },
             github_token: "ghp_test_token_123456".into(),
             token_source: "env".into(),
+            token_file_error: None,
             webhook_secret: String::new(),
             webhook_secret_source: "none".into(),
             repo_locked_by_env: false,
@@ -990,5 +1032,31 @@ mod tests {
         assert!(!calls[0].1["body"].as_str().unwrap().contains("private@test.com"));
 
         server.abort();
+    }
+
+    #[test]
+    fn test_read_secret_env_file_diagnostics() {
+        let missing_var = "BIT_TEST_MISSING_SECRET_FILE";
+        let plain_var = "BIT_TEST_MISSING_SECRET_PLAIN";
+        std::env::set_var(missing_var, "/tmp/nonexistent-fingerbox-secret-token-xyz");
+        std::env::remove_var(plain_var);
+        let (val, err) = read_secret_env(missing_var, plain_var);
+        assert!(val.is_none());
+        assert!(err.as_deref().unwrap_or("").contains("无法读取密钥文件"));
+
+        let tmp_empty = std::env::temp_dir().join("fingerbox-empty-secret-test.txt");
+        std::fs::write(&tmp_empty, "   \n").unwrap();
+        std::env::set_var(missing_var, &tmp_empty);
+        let (val2, err2) = read_secret_env(missing_var, plain_var);
+        assert!(val2.is_none());
+        assert!(err2.as_deref().unwrap_or("").contains("内容为空"));
+
+        std::fs::write(&tmp_empty, "  github_pat_example_123 \n").unwrap();
+        let (val3, err3) = read_secret_env(missing_var, plain_var);
+        assert_eq!(val3.as_deref(), Some("github_pat_example_123"));
+        assert!(err3.is_none());
+
+        let _ = std::fs::remove_file(&tmp_empty);
+        std::env::remove_var(missing_var);
     }
 }

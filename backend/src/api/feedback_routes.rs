@@ -71,6 +71,7 @@ fn build_config_response(resolved: &ResolvedFeedbackConfig, admin: bool) -> Valu
     obj.insert("hasToken".into(), json!(!resolved.github_token.is_empty()));
     obj.insert("tokenHint".into(), json!(mask_secret(&resolved.github_token)));
     obj.insert("tokenSource".into(), json!(resolved.token_source));
+    obj.insert("tokenFileError".into(), json!(resolved.token_file_error.clone().unwrap_or_default()));
     obj.insert("hasWebhookSecret".into(), json!(!resolved.webhook_secret.is_empty()));
     obj.insert(
         "webhookSecretHint".into(),
