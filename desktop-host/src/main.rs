@@ -82,6 +82,7 @@ struct Host {
     local_api: Arc<local_api::LocalApi>,
     backend: String,
     client: reqwest::blocking::Client,
+    direct_client: reqwest::blocking::Client,
     catalog: Vec<Entry>,
     data_dir: PathBuf,
     root: PathBuf,
@@ -118,6 +119,33 @@ impl std::fmt::Display for ServiceResponseError {
 
 impl std::error::Error for ServiceResponseError {}
 
+fn format_transport_error(err: reqwest::Error) -> String {
+    use std::error::Error as _;
+    let err = err.without_url();
+    let mut detail = err.to_string();
+    if let Some(src) = err.source() {
+        let s = src.to_string();
+        if !s.is_empty() && !detail.contains(&s) {
+            detail.push_str(": ");
+            detail.push_str(&s);
+        }
+    }
+    detail
+}
+
+fn send_service_once(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    session: &str,
+    payload: Option<&Value>,
+) -> Result<reqwest::blocking::Response, reqwest::Error> {
+    let request = match payload {
+        Some(value) => client.post(url).json(value),
+        None => client.get(url),
+    };
+    request.bearer_auth(session).send()
+}
+
 impl Host {
     fn settings(&self, session: &str, update: Option<Value>) -> io::Result<Value> {
         let route = if update.is_some() {
@@ -141,14 +169,25 @@ impl Host {
             return Err(io::Error::other("缺少安装包服务地址"));
         }
         let url = format!("{}{route}", self.backend);
-        let request = match payload {
-            Some(value) => self.client.post(url).json(&value),
-            None => self.client.get(url),
+        let reply = match send_service_once(&self.client, &url, session, payload.as_ref()) {
+            Ok(resp) => resp,
+            Err(first_err) => {
+                // Retry once on transient connection/stale-keepalive error, then fall back to direct
+                // connection (bypassing system proxy) in case a local VPN/system proxy broke connectivity.
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                match send_service_once(&self.client, &url, session, payload.as_ref()) {
+                    Ok(resp) => resp,
+                    Err(_) => send_service_once(&self.direct_client, &url, session, payload.as_ref())
+                        .map_err(|direct_err| {
+                            io::Error::other(format!(
+                                "{} (直连重试失败: {})",
+                                format_transport_error(first_err),
+                                format_transport_error(direct_err)
+                            ))
+                        })?,
+                }
+            }
         };
-        let reply = request
-            .bearer_auth(session)
-            .send()
-            .map_err(|e| io::Error::other(e.without_url()))?;
         let status = reply.status();
         if status == reqwest::StatusCode::NOT_FOUND {
             match route {
@@ -552,7 +591,17 @@ fn main() -> io::Result<()> {
         backend,
         client: reqwest::blocking::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(8))
+            .connect_timeout(std::time::Duration::from_secs(6))
+            .pool_idle_timeout(std::time::Duration::from_secs(30))
+            .timeout(std::time::Duration::from_secs(12))
+            .build()
+            .map_err(io::Error::other)?,
+        direct_client: reqwest::blocking::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(6))
+            .pool_idle_timeout(std::time::Duration::from_secs(30))
+            .timeout(std::time::Duration::from_secs(12))
             .build()
             .map_err(io::Error::other)?,
         catalog: kernel::catalog().map_err(io::Error::other)?,

@@ -665,6 +665,244 @@ pub fn prepare_autofill_extension(
     Ok(Some(ext_dir))
 }
 
+fn write_if_changed(path: &Path, content: &[u8]) -> io::Result<()> {
+    if let Ok(existing) = fs::read(path) {
+        if existing == content {
+            return Ok(());
+        }
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("无效的扩展文件路径"))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    std::io::Write::write_all(&mut tmp, content)?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+/// Generate a lightweight MV3 extension that opens bookmark clicks in a new tab
+/// instead of navigating away from the current page.
+pub fn prepare_bookmark_new_tab_extension(data_dir: &Path) -> io::Result<PathBuf> {
+    let ext_dir = data_dir.join("BookmarkNewTabExt");
+    fs::create_dir_all(&ext_dir)?;
+
+    let manifest = json!({
+        "manifest_version": 3,
+        "name": "FingerBox Bookmark New Tab",
+        "version": "1.0.0",
+        "permissions": ["tabs", "webNavigation", "storage"],
+        "background": {
+            "service_worker": "background.js"
+        }
+    });
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+    write_if_changed(&ext_dir.join("manifest.json"), &manifest_bytes)?;
+
+    const BACKGROUND_JS: &str = r#"'use strict';
+
+const STORAGE_KEY = 'fb_bookmark_tab_urls';
+const BLANK_URLS = new Set([
+  '',
+  'about:blank',
+  'chrome://newtab/',
+  'chrome://new-tab-page/',
+  'edge://newtab/',
+]);
+const BLANK_TITLES = new Set(['', 'New Tab', '新标签页', 'about:blank']);
+
+const lastCommitted = new Map();
+const pendingBeforeNav = new Map();
+const restoringTabs = new Map();
+const openingFromBookmark = new Set();
+
+function isBlankUrl(url) {
+  if (!url) return true;
+  const trimmed = String(url).trim();
+  if (BLANK_URLS.has(trimmed)) return true;
+  return trimmed.startsWith('chrome://newtab') || trimmed.startsWith('chrome://new-tab-page');
+}
+
+async function persistMap() {
+  try {
+    const obj = {};
+    for (const [id, url] of lastCommitted.entries()) {
+      obj[String(id)] = url;
+    }
+    await chrome.storage.session.set({ [STORAGE_KEY]: obj });
+  } catch {}
+}
+
+let initPromise = null;
+function ensureInit() {
+  if (!initPromise) {
+    initPromise = (async () => {
+      try {
+        const stored = await chrome.storage.session.get(STORAGE_KEY);
+        const saved = stored && stored[STORAGE_KEY];
+        if (saved && typeof saved === 'object') {
+          for (const [k, v] of Object.entries(saved)) {
+            const id = Number(k);
+            if (Number.isInteger(id) && typeof v === 'string' && !lastCommitted.has(id)) {
+              lastCommitted.set(id, v);
+            }
+          }
+        }
+      } catch {}
+      try {
+        const tabs = await chrome.tabs.query({});
+        for (const tab of tabs) {
+          if (typeof tab.id === 'number' && typeof tab.url === 'string' && tab.url) {
+            if (!lastCommitted.has(tab.id)) {
+              lastCommitted.set(tab.id, tab.url);
+            }
+          }
+        }
+        await persistMap();
+      } catch {}
+    })();
+  }
+  return initPromise;
+}
+
+ensureInit();
+chrome.runtime.onStartup?.addListener(() => {
+  initPromise = null;
+  ensureInit();
+});
+chrome.runtime.onInstalled?.addListener(() => {
+  initPromise = null;
+  ensureInit();
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  lastCommitted.delete(tabId);
+  pendingBeforeNav.delete(tabId);
+  restoringTabs.delete(tabId);
+  openingFromBookmark.delete(tabId);
+  void persistMap();
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (restoringTabs.has(tabId)) return;
+  if (changeInfo.status === 'complete' && tab && typeof tab.url === 'string' && tab.url) {
+    lastCommitted.set(tabId, tab.url);
+    void persistMap();
+  }
+});
+
+chrome.webNavigation.onHistoryStateUpdated.addListener((details) => {
+  if (details.frameId !== 0 || restoringTabs.has(details.tabId)) return;
+  if (details.url) {
+    lastCommitted.set(details.tabId, details.url);
+    void persistMap();
+  }
+});
+
+chrome.webNavigation.onErrorOccurred.addListener((details) => {
+  if (details.frameId === 0) {
+    pendingBeforeNav.delete(details.tabId);
+  }
+});
+
+chrome.webNavigation.onBeforeNavigate.addListener((details) => {
+  if (details.frameId !== 0) return;
+  if (restoringTabs.has(details.tabId) || openingFromBookmark.has(details.tabId)) return;
+  if (pendingBeforeNav.has(details.tabId)) return;
+
+  const prevSync = lastCommitted.get(details.tabId) || '';
+  const promise = (async () => {
+    await ensureInit();
+    let url = prevSync || lastCommitted.get(details.tabId) || '';
+    let title = '';
+    try {
+      const tab = await chrome.tabs.get(details.tabId);
+      if (tab) {
+        title = tab.title || '';
+        if (tab.url && tab.url !== details.url) {
+          url = tab.url;
+        }
+      }
+    } catch {}
+    return { url, title };
+  })();
+  pendingBeforeNav.set(details.tabId, promise);
+});
+
+chrome.webNavigation.onCommitted.addListener((details) => {
+  if (details.frameId !== 0) return;
+  const pendingPromise = pendingBeforeNav.get(details.tabId);
+  pendingBeforeNav.delete(details.tabId);
+
+  void (async () => {
+    await ensureInit();
+
+    const restoringUntil = restoringTabs.get(details.tabId);
+    if (restoringUntil && Date.now() < restoringUntil) {
+      restoringTabs.delete(details.tabId);
+      if (details.url) {
+        lastCommitted.set(details.tabId, details.url);
+        void persistMap();
+      }
+      return;
+    }
+    restoringTabs.delete(details.tabId);
+
+    const pending = pendingPromise ? await pendingPromise : null;
+    const prevUrl = (pending && pending.url) || lastCommitted.get(details.tabId) || '';
+    const prevTitle = (pending && pending.title) || '';
+    const qualifiers = Array.isArray(details.transitionQualifiers) ? details.transitionQualifiers : [];
+    const isHistoryNav = qualifiers.includes('forward_back');
+    const isBookmarkClick = details.transitionType === 'auto_bookmark' && !isHistoryNav;
+    const hadRealPage =
+      !isBlankUrl(prevUrl) || (!prevUrl && prevTitle && !BLANK_TITLES.has(prevTitle.trim()));
+
+    if (isBookmarkClick && hadRealPage && !openingFromBookmark.has(details.tabId) && details.url) {
+      try {
+        const tab = await chrome.tabs.get(details.tabId);
+        if (tab && !tab.incognito) {
+          const created = await chrome.tabs.create({
+            url: details.url,
+            windowId: tab.windowId,
+            index: tab.index + 1,
+            active: true,
+          });
+          if (created && typeof created.id === 'number') {
+            openingFromBookmark.add(created.id);
+            setTimeout(() => openingFromBookmark.delete(created.id), 4000);
+          }
+
+          if (prevUrl !== details.url) {
+            restoringTabs.set(details.tabId, Date.now() + 4000);
+            try {
+              await chrome.tabs.goBack(details.tabId);
+            } catch {
+              if (prevUrl) {
+                try {
+                  await chrome.tabs.update(details.tabId, { url: prevUrl });
+                } catch {}
+              }
+            }
+            if (prevUrl) {
+              lastCommitted.set(details.tabId, prevUrl);
+              void persistMap();
+            }
+            return;
+          }
+        }
+      } catch {}
+    }
+
+    if (details.url) {
+      lastCommitted.set(details.tabId, details.url);
+      void persistMap();
+    }
+  })();
+});
+"#;
+    write_if_changed(&ext_dir.join("background.js"), BACKGROUND_JS.as_bytes())?;
+    Ok(ext_dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -711,5 +949,23 @@ mod tests {
     fn bypass_list_keeps_loopback_direct_and_drops_negative_loopback() {
         let bypass = build_proxy_bypass_list("<-loopback>, *.corp.local; 10.0.0.0/8");
         assert_eq!(bypass, "localhost;127.0.0.1;[::1];*.localhost;*.corp.local;10.0.0.0/8");
+    }
+
+    #[test]
+    fn prepares_bookmark_new_tab_extension_idempotently() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let ext_dir = prepare_bookmark_new_tab_extension(dir.path())?;
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(ext_dir.join("manifest.json"))?)?;
+        assert_eq!(manifest["manifest_version"], 3);
+        assert_eq!(manifest["background"]["service_worker"], "background.js");
+        let bg = fs::read_to_string(ext_dir.join("background.js"))?;
+        assert!(bg.contains("auto_bookmark"));
+        assert!(bg.contains("chrome.tabs.create"));
+        assert!(bg.contains("chrome.tabs.goBack"));
+        // Calling a second time should succeed without rewriting.
+        let ext_dir2 = prepare_bookmark_new_tab_extension(dir.path())?;
+        assert_eq!(ext_dir, ext_dir2);
+        Ok(())
     }
 }

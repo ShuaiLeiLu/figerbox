@@ -1035,6 +1035,13 @@ fn invoke_with_kernel(
                 plan.window_options.extension_paths.push(autofill_dir);
             }
         }
+        if request.method != "nativeOpenForRpa" {
+            if let Ok(bookmark_ext_dir) =
+                crate::fingerprint_launch::prepare_bookmark_new_tab_extension(&host.data_dir)
+            {
+                plan.window_options.extension_paths.push(bookmark_ext_dir);
+            }
+        }
     }
     let debug_port = if !windows.entries.contains_key(id) {
         crate::cdp_client::pick_free_port().ok()

@@ -93,6 +93,38 @@ export function getBackendUrl(): string {
 
 export class ExpiredSessionError extends Error {}
 
+function canRetryNetwork(path: string, method: 'GET' | 'POST'): boolean {
+  if (method === 'GET') return true;
+  return (
+    path === '/auth/me' ||
+    path === '/health' ||
+    path === '/stats' ||
+    path.endsWith('/list') ||
+    path === '/configs/bookmarks' ||
+    path === '/configs/extended'
+  );
+}
+
+async function fetchWithRetry(
+  url: string,
+  init: RequestInit,
+  retryable: boolean
+): Promise<Response> {
+  const delays = retryable ? [0, 450, 1100] : [0];
+  let lastError: unknown;
+  for (let i = 0; i < delays.length; i++) {
+    if (delays[i] > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delays[i]));
+    }
+    try {
+      return await fetch(url, init);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError;
+}
+
 async function request<T>(
   path: string,
   method: 'GET' | 'POST' = 'POST',
@@ -105,11 +137,15 @@ async function request<T>(
   if (!skipAuth && requestToken) {
     headers['Authorization'] = `Bearer ${requestToken}`;
   }
-  const res = await fetch(`${cachedBaseUrl}${path}`, {
-    method,
-    headers,
-    body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
-  }).catch(() => { throw new Error('无法连接服务端，请检查网络或服务地址后重试'); });
+  const res = await fetchWithRetry(
+    `${cachedBaseUrl}${path}`,
+    {
+      method,
+      headers,
+      body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
+    },
+    canRetryNetwork(path, method)
+  ).catch(() => { throw new Error('无法连接服务端，请检查网络或服务地址后重试'); });
   if (res.status === 401 && !skipAuth) {
     if (candidateToken === undefined && cachedToken === requestToken) {
       await setAuthToken('');
