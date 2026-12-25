@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   AppWindow,
+  Bookmark,
   Bot,
   FileText,
   FolderKanban,
@@ -47,6 +48,7 @@ const MENU_GROUPS: { id: string; title: string; items: MenuItemDef[] }[] = [
       { key: 'groups', label: '分组管理', icon: FolderKanban, perm: 'group:list' },
       { key: 'proxies', label: '代理IP', icon: Globe, perm: 'proxy:list' },
       { key: 'extensions', label: '扩展中心', icon: Puzzle, perm: 'extensions:index' },
+      { key: 'bookmarks', label: '收藏夹', icon: Bookmark },
     ],
   },
   {

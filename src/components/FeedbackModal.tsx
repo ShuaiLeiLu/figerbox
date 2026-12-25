@@ -65,6 +65,7 @@ const TAB_TO_MODULE: Partial<Record<NavTab, string>> = {
   synchronizer: 'synchronizer',
   rpa: 'rpa',
   extensions: 'extensions',
+  bookmarks: 'settings',
   employees: 'team',
   settings: 'settings',
 };

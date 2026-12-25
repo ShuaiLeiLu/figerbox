@@ -10,6 +10,7 @@ interface SettingsPageProps {
   appVersion?: string;
   updateStatus?: AppUpdateStatus | null;
   onOpenUpdateModal?: () => void;
+  onOpenFavorites?: () => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -33,6 +34,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   appVersion,
   updateStatus,
   onOpenUpdateModal,
+  onOpenFavorites,
   onNotify,
 }) => {
   const [topTab, setTopTab] = useState<'global' | 'windowPref' | 'bookmarks'>('global');
@@ -181,7 +183,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     try {
       const res = await api.importBookmarksHtml(
         html,
-        cfg.bookmarksMode === 'replace' ? 'replace' : 'merge'
+        cfg.bookmarksMode === 'replace' ? 'replace' : 'merge',
+        false
       );
       if (baseline.current) baseline.current = { ...baseline.current, bookmarks: res.bookmarks, bookmarksMode: res.mode };
       setCfg(current => current && ({ ...current, bookmarks: res.bookmarks }));
@@ -729,47 +732,78 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {topTab === 'bookmarks' && (
         <div className="flex-1 overflow-auto p-6 text-caption bg-parchment">
           <div className="max-w-[920px] mx-auto space-y-4">
-          <Card title="导入 Chrome 书签" action={<>
-            <select
-              value={cfg.bookmarksMode}
-              onChange={(e) => setCfg({ ...cfg, bookmarksMode: e.target.value })}
-              className="field"
-            >
-              <option value="merge">合并模式（保留原有书签）</option>
-              <option value="replace">替换模式（仅显示全局书签）</option>
-            </select>
-            <label className="btn btn-pearl cursor-pointer">
-              <Upload className="w-3.5 h-3.5" />
-              <span>导入 HTML 书签</span>
-              <input type="file" accept=".html,.htm" className="hidden" onChange={handleBookmarkFileUpload} />
-            </label>
-            {(cfg.bookmarks?.length || 0) > 0 && (
-              <button
-                onClick={() => setCfg({ ...cfg, bookmarks: [] })}
-                className="btn btn-danger"
+          <Card
+            title="共享收藏夹与 Chrome 书签"
+            description="该账户下所有窗口启动时会自动共享以下网站；默认不显示在浏览器书签栏，可按需逐条开启。"
+            action={<>
+              {onOpenFavorites && (
+                <button type="button" onClick={onOpenFavorites} className="btn btn-primary">
+                  管理收藏夹
+                </button>
+              )}
+              <select
+                value={cfg.bookmarksMode}
+                onChange={(e) => setCfg({ ...cfg, bookmarksMode: e.target.value })}
+                className="field"
               >
-                清空书签
-              </button>
-            )}
-          </>}>
-            <div className="max-h-44 overflow-auto rounded-sm border border-divider divide-y divide-divider">
+                <option value="merge">合并模式（保留原有书签）</option>
+                <option value="replace">替换模式（仅保留共享收藏夹）</option>
+              </select>
+              <label className="btn btn-pearl cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                <span>导入 HTML 书签</span>
+                <input type="file" accept=".html,.htm" className="hidden" onChange={handleBookmarkFileUpload} />
+              </label>
+              {(cfg.bookmarks?.length || 0) > 0 && (
+                <button
+                  onClick={() => setCfg({ ...cfg, bookmarks: [] })}
+                  className="btn btn-danger"
+                >
+                  清空书签
+                </button>
+              )}
+            </>}
+          >
+            <div className="max-h-56 overflow-auto rounded-sm border border-divider divide-y divide-divider">
               {(cfg.bookmarks?.length || 0) === 0 ? (
-                <div className="py-8 text-center text-fine text-ink-60">暂无书签，请选择通过 Chrome 导出的 HTML 书签文件</div>
+                <div className="py-8 text-center text-fine text-ink-60">暂无收藏网站，可点击「管理收藏夹」手动添加或导入 Chrome HTML 书签</div>
               ) : (
                 cfg.bookmarks.map((bm, i) => (
-                  <div key={`${bm.url}-${i}`} className="px-3 py-2 flex items-center justify-between text-fine">
-                    <div className="truncate">
+                  <div key={bm.id || `${bm.url}-${i}`} className="px-3 py-2 flex items-center justify-between gap-3 text-fine">
+                    <div className="min-w-0 flex-1 truncate">
                       <span className="font-semibold text-ink mr-2">{bm.title}</span>
+                      {bm.folder && (
+                        <span className="inline-block px-1.5 py-0.5 mr-2 rounded bg-black/[0.05] text-micro text-ink-60">
+                          {bm.folder}
+                        </span>
+                      )}
                       <span className="text-ink-60">{bm.url}</span>
                     </div>
-                    <button
-                      onClick={() =>
-                        setCfg({ ...cfg, bookmarks: cfg.bookmarks.filter((_, idx) => idx !== i) })
-                      }
-                      className="link-danger shrink-0 ml-2"
-                    >
-                      删除
-                    </button>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <label className="inline-flex items-center gap-1.5 text-micro text-ink-60 cursor-pointer">
+                        <Switch
+                          checked={Boolean(bm.showOnBookmarkBar)}
+                          onChange={(checked) =>
+                            setCfg({
+                              ...cfg,
+                              bookmarks: cfg.bookmarks.map((item, idx) =>
+                                idx === i ? { ...item, showOnBookmarkBar: checked } : item
+                              ),
+                            })
+                          }
+                          label="显示在书签栏"
+                        />
+                        <span>{bm.showOnBookmarkBar ? '书签栏显示' : '不在书签栏'}</span>
+                      </label>
+                      <button
+                        onClick={() =>
+                          setCfg({ ...cfg, bookmarks: cfg.bookmarks.filter((_, idx) => idx !== i) })
+                        }
+                        className="link-danger shrink-0"
+                      >
+                        删除
+                      </button>
+                    </div>
                   </div>
                 ))
               )}

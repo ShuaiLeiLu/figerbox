@@ -2,6 +2,7 @@ import { deleteMyGoProfiles, desktopHost, isMyGoDesktop, requireLocalFeatures } 
 import type {
   ApiResponse,
   AppSettings,
+  BookmarkItem,
   BrowserFingerPrint,
   BrowserProfile,
   DashboardStats,
@@ -450,11 +451,26 @@ export const api = {
   saveExtendedSettings: (payload: Partial<ExtendedSettings>) =>
     request<ExtendedSettings>('/configs/extended/save', 'POST', payload),
   resetLocalApiToken: () => request<{ localApiToken: string }>('/configs/api-token/reset', 'POST', {}),
-  importBookmarksHtml: (html: string, mode: 'merge' | 'replace' = 'merge') =>
-    request<{ mode: string; count: number; bookmarks: { title: string; url: string; folder: string }[] }>(
+  getBookmarks: () =>
+    request<{ mode: 'merge' | 'replace' | string; count: number; bookmarks: BookmarkItem[] }>(
+      '/configs/bookmarks',
+      'GET'
+    ),
+  saveBookmarks: (payload: { bookmarks: BookmarkItem[]; mode?: 'merge' | 'replace' }) =>
+    request<{ mode: 'merge' | 'replace' | string; count: number; bookmarks: BookmarkItem[] }>(
+      '/configs/bookmarks/save',
+      'POST',
+      payload
+    ),
+  importBookmarksHtml: (
+    html: string,
+    mode: 'merge' | 'replace' = 'merge',
+    showOnBookmarkBar = false
+  ) =>
+    request<{ mode: string; count: number; bookmarks: BookmarkItem[] }>(
       '/configs/bookmarks/import',
       'POST',
-      { html, mode }
+      { html, mode, showOnBookmarkBar }
     ),
 
   // Batch Windows, Clone, Export/Import, Favorites, Tags, Cookie Backup (1:1 BitBrowser)

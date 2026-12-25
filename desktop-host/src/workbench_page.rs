@@ -1,3 +1,4 @@
+use fingerbox_host::profile_bookmarks::Bookmark;
 use serde::Serialize;
 use std::{
     fs, io,
@@ -28,6 +29,7 @@ pub struct WorkbenchData {
     pub core_version: String,
     pub os_name: String,
     pub local_cookie_count: usize,
+    pub bookmarks: Vec<Bookmark>,
 }
 
 fn escape_html(s: &str) -> String {
@@ -313,6 +315,95 @@ pub fn build_workbench_html(data: &WorkbenchData) -> io::Result<String> {
         String::new()
     };
 
+    let valid_bookmarks: Vec<&Bookmark> = data
+        .bookmarks
+        .iter()
+        .filter(|b| {
+            let u = b.url.trim().to_ascii_lowercase();
+            u.starts_with("http://") || u.starts_with("https://")
+        })
+        .collect();
+    let favorites_card_html = if valid_bookmarks.is_empty() {
+        String::new()
+    } else {
+        let mut folders: Vec<String> = Vec::new();
+        for bm in &valid_bookmarks {
+            let f = bm.folder.trim();
+            if !f.is_empty() && !folders.iter().any(|existing| existing == f) {
+                folders.push(f.to_owned());
+            }
+        }
+        let folder_tabs_html = if folders.is_empty() {
+            String::new()
+        } else {
+            let mut tabs = String::from(
+                r#"<div class="fav-tabs" id="fav-tabs"><button type="button" class="fav-tab active" data-folder="__all__">全部</button>"#,
+            );
+            for folder in &folders {
+                tabs.push_str(&format!(
+                    r#"<button type="button" class="fav-tab" data-folder="{}">{}</button>"#,
+                    escape_html(folder),
+                    escape_html(folder),
+                ));
+            }
+            if valid_bookmarks.iter().any(|b| b.folder.trim().is_empty()) {
+                tabs.push_str(
+                    r#"<button type="button" class="fav-tab" data-folder="__none__">未分组</button>"#,
+                );
+            }
+            tabs.push_str("</div>");
+            tabs
+        };
+        let mut items_html = String::new();
+        for bm in &valid_bookmarks {
+            let url = bm.url.trim();
+            let title = if bm.title.trim().is_empty() {
+                url
+            } else {
+                bm.title.trim()
+            };
+            let host = reqwest::Url::parse(url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+                .unwrap_or_else(|| url.to_owned());
+            let initial = title
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_else(|| "W".to_owned());
+            let folder_attr = bm.folder.trim();
+            let folder_badge = if folder_attr.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    r#"<span class="fav-folder">{}</span>"#,
+                    escape_html(folder_attr)
+                )
+            };
+            let tooltip = if bm.remark.trim().is_empty() {
+                format!("{} - {}", title, url)
+            } else {
+                format!("{} ({}) - {}", title, bm.remark.trim(), url)
+            };
+            items_html.push_str(&format!(
+                r#"<a class="fav-item" href="{url}" target="_blank" rel="noopener noreferrer" data-folder="{folder}" title="{tooltip}"><span class="fav-icon">{initial}</span><span class="fav-meta"><span class="fav-title">{title}</span><span class="fav-sub">{host}{folder_badge}</span></span></a>"#,
+                url = escape_html(url),
+                folder = escape_html(folder_attr),
+                tooltip = escape_html(&tooltip),
+                initial = escape_html(&initial),
+                title = escape_html(title),
+                host = escape_html(&host),
+                folder_badge = folder_badge,
+            ));
+        }
+        format!(
+            r#"<div class="card"><div class="fav-header"><div class="card-title" style="margin-bottom:0">共享收藏夹 <span class="fav-count">{count}</span></div>{folder_tabs_html}</div><div class="fav-grid" id="fav-grid">{items_html}</div></div>"#,
+            count = valid_bookmarks.len(),
+            folder_tabs_html = folder_tabs_html,
+            items_html = items_html,
+        )
+    };
+
     const FAVICON_SVG: &str = "%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%2338bdf8%22%2F%3E%3Cstop%20offset%3D%2255%25%22%20stop-color%3D%22%232563eb%22%2F%3E%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%231e40af%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Cpath%20d%3D%22M32%205L10%2014v16c0%2014.5%209.4%2027.6%2022%2031%2012.6-3.4%2022-16.5%2022-31V14L32%205z%22%20fill%3D%22url(%23g)%22%2F%3E%3Cpath%20d%3D%22M23%2030c0-5%204-9%209-9s9%204%209%209m-14%200c0-2.8%202.2-5%205-5s5%202.2%205%205v6c0%203-1%206-2.5%208m-7.5-14v8c0%202.5.5%204.8%201.5%206.8%22%20fill%3D%22none%22%20stroke%3D%22%23fff%22%20stroke-width%3D%223.2%22%20stroke-linecap%3D%22round%22%2F%3E%3C%2Fsvg%3E";
 
     let html = format!(
@@ -438,6 +529,20 @@ pub fn build_workbench_html(data: &WorkbenchData) -> io::Result<String> {
     .fp-k {{ text-align: right; color: #94a3b8; font-weight: 400; }}
     .fp-v {{ color: #1e293b; word-break: break-all; }}
     .fp-mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }}
+    .fav-header {{ display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }}
+    .fav-count {{ display: inline-flex; align-items: center; justify-content: center; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: #eff6ff; color: #2563eb; font-size: 11.5px; font-weight: 600; }}
+    .fav-tabs {{ display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }}
+    .fav-tab {{ border: 1px solid #e2e8f0; background: #f8fafc; color: #475569; font-size: 11.5px; padding: 3px 10px; border-radius: 999px; cursor: pointer; transition: all 0.15s; }}
+    .fav-tab:hover {{ border-color: #93c5fd; color: #2563eb; }}
+    .fav-tab.active {{ background: #2563eb; border-color: #2563eb; color: #ffffff; font-weight: 500; }}
+    .fav-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }}
+    .fav-item {{ display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid #eef2fa; background: #f8fbff; text-decoration: none; color: inherit; transition: all 0.15s; min-width: 0; }}
+    .fav-item:hover {{ border-color: #93c5fd; background: #eff6ff; transform: translateY(-1px); box-shadow: 0 4px 12px rgba(37, 99, 235, 0.08); }}
+    .fav-icon {{ width: 30px; height: 30px; border-radius: 8px; background: linear-gradient(135deg, #eff6ff, #dbeafe); color: #2563eb; border: 1px solid #cde0ff; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; flex-shrink: 0; }}
+    .fav-meta {{ display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 2px; }}
+    .fav-title {{ font-size: 13px; font-weight: 600; color: #1e293b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+    .fav-sub {{ display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: #64748b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+    .fav-folder {{ padding: 0 5px; border-radius: 4px; background: #e2e8f0; color: #475569; font-size: 10.5px; flex-shrink: 0; }}
     .toast {{
       position: fixed; top: 50px; left: 50%; transform: translateX(-50%) translateY(-10px);
       background: rgba(15, 23, 42, 0.88); color: #fff; padding: 7px 16px; border-radius: 999px;
@@ -549,6 +654,8 @@ pub fn build_workbench_html(data: &WorkbenchData) -> io::Result<String> {
         </div>
       </div>
     </div>
+
+    {favorites_card_html}
 
     <div class="card">
       <div class="card-title">指纹信息</div>
@@ -794,6 +901,21 @@ pub fn build_workbench_html(data: &WorkbenchData) -> io::Result<String> {
       setInterval(tick, 1000);
       wrap.addEventListener('click', () => copyText(codeEl.textContent, '2FA 验证码 '));
     }}
+
+    const favTabs = document.getElementById('fav-tabs');
+    if (favTabs) {{
+      favTabs.addEventListener('click', (ev) => {{
+        const btn = ev.target.closest('.fav-tab');
+        if (!btn) return;
+        const folder = btn.getAttribute('data-folder');
+        favTabs.querySelectorAll('.fav-tab').forEach((el) => el.classList.toggle('active', el === btn));
+        document.querySelectorAll('#fav-grid .fav-item').forEach((item) => {{
+          const itemFolder = item.getAttribute('data-folder') || '';
+          const visible = folder === '__all__' || (folder === '__none__' ? itemFolder === '' : itemFolder === folder);
+          item.style.display = visible ? '' : 'none';
+        }});
+      }});
+    }}
   </script>
 </body>
 </html>"##,
@@ -818,6 +940,7 @@ pub fn build_workbench_html(data: &WorkbenchData) -> io::Result<String> {
         group_label = escape_html(group_label),
         remark_label = escape_html(remark_label),
         env_id = escape_html(&data.id),
+        favorites_card_html = favorites_card_html,
         core_label = escape_html(core_label),
         os_label = escape_html(os_label),
         safe_json = safe_json,
@@ -875,12 +998,23 @@ mod tests {
             core_version: "148".into(),
             os_name: "Windows".into(),
             local_cookie_count: 5,
+            bookmarks: vec![Bookmark {
+                id: "bm-1".into(),
+                title: "Google Ads".into(),
+                url: "https://ads.google.com/".into(),
+                folder: "广告".into(),
+                show_on_bookmark_bar: false,
+                remark: "投放后台".into(),
+            }],
         };
         let path = write_workbench_page(dir.path(), &data)?;
         let content = fs::read_to_string(&path)?;
         assert!(content.contains("智纹浏览器账号安全台 - #1 test@gmail.com"));
         assert!(content.contains("1.2.3.4"));
         assert!(content.contains("本地 Cookie: 5 条"));
+        assert!(content.contains("共享收藏夹"));
+        assert!(content.contains("Google Ads"));
+        assert!(content.contains("https://ads.google.com/"));
         let url = reqwest::Url::from_file_path(&path).expect("valid file url");
         assert_eq!(url.scheme(), "file");
         Ok(())

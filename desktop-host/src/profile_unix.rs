@@ -577,12 +577,18 @@ impl ProfileProcess {
             return Err(io::Error::other("资料目录已移动，请重试"));
         }
         before_launch(created, &parent, &profile, &default)?;
-        if !options.bookmarks.is_empty() {
-            update_document(&default, "Bookmarks", !options.replace_bookmarks, |old|
-                profile_bookmarks::update(old, &options.bookmarks, options.replace_bookmarks))?;
-        }
-        if options.has_preference_updates() {
-            update_document(&default, "Preferences", true, |old| options.update_preferences(old))?;
+        let mut show_bookmark_bar = None;
+        let read_existing_bookmarks = !options.replace_bookmarks || options.bookmarks.is_empty();
+        update_document(&default, "Bookmarks", read_existing_bookmarks, |old| {
+            let outcome =
+                profile_bookmarks::sync(old, &options.bookmarks, options.replace_bookmarks)?;
+            show_bookmark_bar = outcome.show_bookmark_bar;
+            Ok(outcome.document)
+        })?;
+        if options.has_preference_updates_with_bookmark_bar(show_bookmark_bar) {
+            update_document(&default, "Preferences", true, |old| {
+                options.update_preferences_with_bookmark_bar(old, show_bookmark_bar)
+            })?;
         }
         let mut command = options.command(kernel, &path, urls);
         if options.manual_tab_env.is_some() && tab_registration::register(&profile).is_err() {

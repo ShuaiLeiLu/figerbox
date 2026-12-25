@@ -97,14 +97,27 @@ impl WindowOptions {
     }
 
     pub fn has_preference_updates(&self) -> bool {
+        self.has_preference_updates_with_bookmark_bar(None)
+    }
+
+    pub fn has_preference_updates_with_bookmark_bar(&self, show_bookmark_bar: Option<bool>) -> bool {
         self.preferences.is_some()
             || self.size.is_some()
             || !self.pin_extensions.is_empty()
             || !self.unpin_extensions.is_empty()
+            || show_bookmark_bar.is_some()
     }
 
     pub fn update_preferences(&self, existing: Option<&[u8]>) -> io::Result<Option<Value>> {
-        if !self.has_preference_updates() {
+        self.update_preferences_with_bookmark_bar(existing, None)
+    }
+
+    pub fn update_preferences_with_bookmark_bar(
+        &self,
+        existing: Option<&[u8]>,
+        show_bookmark_bar: Option<bool>,
+    ) -> io::Result<Option<Value>> {
+        if !self.has_preference_updates_with_bookmark_bar(show_bookmark_bar) {
             return Ok(None);
         }
         let mut prefs: Value = match existing {
@@ -169,6 +182,9 @@ impl WindowOptions {
             if let Some(enabled) = preferences.do_not_track {
                 set(&["enable_do_not_track"], json!(enabled))?;
             }
+        }
+        if let Some(show) = show_bookmark_bar {
+            set(&["bookmark_bar", "show_on_all_tabs"], json!(show))?;
         }
         if !self.starts_maximized_or_fullscreen() {
             if let Some([width, height]) = self.window_size() {
@@ -353,5 +369,22 @@ mod tests {
         .unwrap();
 
         assert!(options.update_preferences(None).unwrap().is_none());
+    }
+
+    #[test]
+    fn update_preferences_controls_bookmark_bar_visibility() {
+        let options = WindowOptions::default();
+        let hidden = options
+            .update_preferences_with_bookmark_bar(None, Some(false))
+            .unwrap()
+            .expect("should set show_on_all_tabs=false");
+        assert_eq!(hidden["bookmark_bar"]["show_on_all_tabs"], false);
+
+        let raw = serde_json::to_vec(&hidden).unwrap();
+        let shown = options
+            .update_preferences_with_bookmark_bar(Some(&raw), Some(true))
+            .unwrap()
+            .expect("should set show_on_all_tabs=true");
+        assert_eq!(shown["bookmark_bar"]["show_on_all_tabs"], true);
     }
 }

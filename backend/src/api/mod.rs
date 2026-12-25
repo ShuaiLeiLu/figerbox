@@ -240,6 +240,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/configs/extended", get(setting_routes::configs_extended_get).post(setting_routes::configs_extended_get))
         .route("/configs/extended/save", post(setting_routes::configs_extended_save))
         .route("/configs/api-token/reset", post(setting_routes::configs_reset_api_token))
+        .route("/configs/bookmarks", get(setting_routes::configs_bookmarks_get).post(setting_routes::configs_bookmarks_get))
+        .route("/configs/bookmarks/save", post(setting_routes::configs_bookmarks_save))
         .route("/configs/bookmarks/import", post(setting_routes::configs_import_bookmarks))
         // User Feedback & GitHub Issue Sync (Phase 1 + Phase 2)
         .route("/feedback/config", get(feedback_routes::feedback_config_get).post(feedback_routes::feedback_config_get))
@@ -963,7 +965,7 @@ async fn browser_open_plan(
             "geolocationSetting": plan.geolocation_setting,
             "doNotTrack": plan.do_not_track,
         },
-        "bookmarks": settings["bookmarks"].as_array().cloned().unwrap_or_default(),
+        "bookmarks": setting_routes::extract_bookmarks(&settings),
         "replaceBookmarks": settings["bookmarksMode"] == "replace",
     });
     let mut data = json!({

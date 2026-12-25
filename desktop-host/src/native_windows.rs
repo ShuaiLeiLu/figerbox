@@ -1145,6 +1145,7 @@ fn invoke_with_kernel(
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "Windows".into()),
             local_cookie_count,
+            bookmarks: plan.window_options.bookmarks.clone(),
         };
         match crate::workbench_page::write_workbench_page(&host.data_dir, &wb)
             .ok()

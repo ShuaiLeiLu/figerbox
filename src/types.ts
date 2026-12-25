@@ -331,9 +331,12 @@ export interface AppSettings {
 }
 
 export interface BookmarkItem {
+  id?: string;
   title: string;
   url: string;
   folder: string;
+  showOnBookmarkBar?: boolean;
+  remark?: string;
 }
 
 export interface AutoFillCredential {
@@ -584,6 +587,7 @@ export type NavTab =
   | 'groups'
   | 'proxies'
   | 'extensions'
+  | 'bookmarks'
   | 'employees'
   | 'recycle'
   | 'logs'

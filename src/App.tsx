@@ -27,6 +27,7 @@ const RpaPage = lazy(() => import('./pages/RpaPage').then(m => ({ default: m.Rpa
 const GroupsPage = lazy(() => import('./pages/GroupsPage').then(m => ({ default: m.GroupsPage })));
 const ProxiesPage = lazy(() => import('./pages/ProxiesPage').then(m => ({ default: m.ProxiesPage })));
 const ExtensionsPage = lazy(() => import('./pages/ExtensionsPage').then(m => ({ default: m.ExtensionsPage })));
+const FavoritesPage = lazy(() => import('./pages/FavoritesPage').then(m => ({ default: m.FavoritesPage })));
 const EmployeesPage = lazy(() => import('./pages/EmployeesPage').then(m => ({ default: m.EmployeesPage })));
 const RecyclePage = lazy(() => import('./pages/RecyclePage').then(m => ({ default: m.RecyclePage })));
 const LogsPage = lazy(() => import('./pages/LogsPage').then(m => ({ default: m.LogsPage })));
@@ -350,6 +351,9 @@ export const App: React.FC = () => {
               {activeTab === 'extensions' && (
                 <ExtensionsPage currentUser={user} groups={groups} onNotify={notify} />
               )}
+              {activeTab === 'bookmarks' && (
+                <FavoritesPage currentUser={user} refreshToken={refreshToken} onNotify={notify} />
+              )}
               {activeTab === 'employees' && (
                 <EmployeesPage
                   currentUser={user}
@@ -383,6 +387,7 @@ export const App: React.FC = () => {
                   appVersion={appMeta?.version}
                   updateStatus={updateStatus}
                   onOpenUpdateModal={() => setUpdateModalOpen(true)}
+                  onOpenFavorites={() => setActiveTab('bookmarks')}
                   onNotify={notify}
                 />
               )}

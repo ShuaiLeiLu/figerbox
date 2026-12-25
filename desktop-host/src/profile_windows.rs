@@ -125,14 +125,23 @@ impl ProfileProcess {
             io::Error::new(error.kind(), format!("准备窗口资料失败：{error}"))
         })?;
         let default = dir.join("Default");
-        if !options.bookmarks.is_empty() {
-            documents::apply(&default, "Bookmarks", !options.replace_bookmarks, |old|
-                crate::profile_bookmarks::update(old, &options.bookmarks, options.replace_bookmarks))
-                .map_err(|error| io::Error::new(error.kind(), format!("更新窗口书签失败：{error}")))?;
-        }
-        if options.has_preference_updates() {
-            documents::apply(&default, "Preferences", true, |old| options.update_preferences(old))
-                .map_err(|error| io::Error::new(error.kind(), format!("更新窗口偏好设置失败：{error}")))?;
+        let mut show_bookmark_bar = None;
+        let read_existing_bookmarks = !options.replace_bookmarks || options.bookmarks.is_empty();
+        documents::apply(&default, "Bookmarks", read_existing_bookmarks, |old| {
+            let outcome = crate::profile_bookmarks::sync(
+                old,
+                &options.bookmarks,
+                options.replace_bookmarks,
+            )?;
+            show_bookmark_bar = outcome.show_bookmark_bar;
+            Ok(outcome.document)
+        })
+        .map_err(|error| io::Error::new(error.kind(), format!("更新窗口书签失败：{error}")))?;
+        if options.has_preference_updates_with_bookmark_bar(show_bookmark_bar) {
+            documents::apply(&default, "Preferences", true, |old| {
+                options.update_preferences_with_bookmark_bar(old, show_bookmark_bar)
+            })
+            .map_err(|error| io::Error::new(error.kind(), format!("更新窗口偏好设置失败：{error}")))?;
         }
         let mut command = options.command(kernel, &dir, urls);
         if options.manual_tab_env.is_some() && tab_registration::register().is_err() {
