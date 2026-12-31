@@ -1,6 +1,9 @@
 #[cfg(windows)]
 use fingerbox_host::cache_paths;
+mod agent_runtime;
+mod agent_store;
 mod browser_inventory;
+mod cdp_agent;
 mod cdp_client;
 mod cdp_rpa;
 mod cdp_sync;
@@ -24,6 +27,8 @@ mod kernel;
 #[cfg(target_os = "linux")]
 mod linux_window;
 mod local_api;
+mod mcp_installer;
+mod mcp_server;
 #[cfg(target_os = "macos")]
 mod macos_window;
 mod native_windows;
@@ -94,6 +99,7 @@ struct Host {
     manual_rpa: native_windows::manual_rpa::Runs,
     cdp_sync: cdp_sync::CdpSynchronizer,
     cdp_rpa: cdp_rpa::CdpRpaRunner,
+    agent_runtime: agent_runtime::AgentRuntime,
     manual_tabs: tab_control::TabControl,
     manual_tab_assets: PathBuf,
 }
@@ -514,6 +520,143 @@ impl Host {
                 inactive_cache_unix::clear_inactive(self, request)
             }
             "getLocalApiStatus" => Ok(self.local_api.status()),
+            "mcpInfo" => Ok(mcp_server::info(self)),
+            "mcpListTools" => {
+                let ts = mcp_server::Toolset::parse(request.params["toolset"].as_str());
+                Ok(json!({
+                    "tools": mcp_server::tool_definitions_for(ts),
+                    "sensitiveTools": mcp_server::SENSITIVE_TOOLS,
+                    "toolset": ts.as_str(),
+                }))
+            }
+            "mcpDetectClients" => Ok(mcp_installer::detect_clients()),
+            "mcpInstallClients" => {
+                let ids: Vec<String> = request.params["clients"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let port = self.local_api.status()["port"].as_u64().unwrap_or(54345) as u16;
+                let toolset = mcp_server::Toolset::parse(request.params["toolset"].as_str());
+                let install_skill = request.params["installSkill"].as_bool().unwrap_or(true);
+                mcp_installer::install_clients(&ids, port, toolset, install_skill)
+            }
+            "mcpUninstallClient" => {
+                let id = request.params["clientId"]
+                    .as_str()
+                    .ok_or_else(|| io::Error::other("缺少 clientId"))?;
+                mcp_installer::uninstall_client(id)
+            }
+            "agentGetConfig" => {
+                let cfg = agent_store::load_config(&self.data_dir);
+                Ok(json!({
+                    "config": agent_store::public_config_json(&cfg),
+                    "usage": agent_store::usage_summary(&self.data_dir),
+                }))
+            }
+            "agentSaveConfig" => {
+                let cfg = agent_store::save_config_patch(&self.data_dir, &request.params)?;
+                Ok(json!({
+                    "config": agent_store::public_config_json(&cfg),
+                    "usage": agent_store::usage_summary(&self.data_dir),
+                }))
+            }
+            "agentListThreads" => Ok(json!({ "threads": agent_store::list_threads(&self.data_dir) })),
+            "agentGetThread" => {
+                let tid = request.params["threadId"]
+                    .as_str()
+                    .ok_or_else(|| io::Error::other("缺少 threadId"))?;
+                let thread = agent_store::load_thread(&self.data_dir, tid)
+                    .ok_or_else(|| io::Error::other("未找到对话记录"))?;
+                Ok(serde_json::to_value(thread).map_err(io::Error::other)?)
+            }
+            "agentDeleteThread" => {
+                let tid = request.params["threadId"]
+                    .as_str()
+                    .ok_or_else(|| io::Error::other("缺少 threadId"))?;
+                let deleted = agent_store::delete_thread(&self.data_dir, tid)?;
+                Ok(json!({ "deleted": deleted }))
+            }
+            "agentGetMemory" => {
+                let wid = request.params["windowId"]
+                    .as_str()
+                    .ok_or_else(|| io::Error::other("缺少 windowId"))?;
+                let mem = agent_store::read_window_memory(&self.data_dir, wid);
+                Ok(serde_json::to_value(mem).map_err(io::Error::other)?)
+            }
+            "agentSaveMemory" => {
+                let wid = request.params["windowId"]
+                    .as_str()
+                    .ok_or_else(|| io::Error::other("缺少 windowId"))?;
+                let mem = agent_store::save_window_memory_patch(
+                    &self.data_dir,
+                    wid,
+                    request.params["persona"].as_str(),
+                    request.params["sopPlaybook"].as_str(),
+                    request.params["key"].as_str(),
+                    request.params["value"].as_str(),
+                    request.params["deleteKey"].as_str(),
+                    None,
+                    None,
+                )?;
+                Ok(serde_json::to_value(mem).map_err(io::Error::other)?)
+            }
+            "agentClearMemory" => {
+                let wid = request.params["windowId"]
+                    .as_str()
+                    .ok_or_else(|| io::Error::other("缺少 windowId"))?;
+                let cleared = agent_store::clear_window_memory(&self.data_dir, wid)?;
+                Ok(json!({ "cleared": cleared }))
+            }
+            "agentListMemories" => {
+                let list = agent_store::list_window_memories(&self.data_dir);
+                Ok(json!({ "memories": list }))
+            }
+            "agentStartTurn" if request.logged_in => {
+                let cache_dir = request.params["chosenCacheDir"].as_str().unwrap_or("");
+                self.agent_runtime
+                    .start_turn(self, &request.session, cache_dir, &request.params)
+            }
+            "agentPollRun" => {
+                let run_id = request.params["runId"]
+                    .as_str()
+                    .ok_or_else(|| io::Error::other("缺少 runId"))?;
+                let cursor = request.params["cursor"].as_u64().unwrap_or(0) as usize;
+                self.agent_runtime.poll_run(run_id, cursor)
+            }
+            "agentRespondGate" => {
+                let run_id = request.params["runId"].as_str().unwrap_or("");
+                let gate_id = request.params["gateId"].as_str().unwrap_or("");
+                let approved = request.params["approved"].as_bool().unwrap_or(false);
+                let note = request.params["note"].as_str().unwrap_or("");
+                Ok(self.agent_runtime.respond_gate(run_id, gate_id, approved, note))
+            }
+            "agentStopRun" => {
+                let run_id = request.params["runId"].as_str().unwrap_or("");
+                Ok(self.agent_runtime.stop_run(run_id))
+            }
+            "mcpCallTool" if request.logged_in => {
+                let name = request.params["name"]
+                    .as_str()
+                    .ok_or_else(|| io::Error::other("缺少工具名称 name"))?;
+                let args = request
+                    .params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let cache_dir = request.params["chosenCacheDir"].as_str().unwrap_or("");
+                Ok(mcp_server::execute_tool(
+                    self,
+                    &request.session,
+                    cache_dir,
+                    name,
+                    &args,
+                ))
+            }
             "deleteKernel" => {
                 let version = request.params["version"]
                     .as_str()
@@ -561,6 +704,47 @@ impl Host {
 fn main() -> io::Result<()> {
     if let Some(result) = tab_transport::relay_if_requested() {
         return result;
+    }
+    {
+        let raw_args: Vec<String> = env::args().skip(1).collect();
+        let mut port = env::var("FINGERBOX_LOCAL_API_PORT")
+            .ok()
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(54345);
+        let mut toolset = mcp_server::Toolset::Full;
+        let draft_only = raw_args.iter().any(|a| a == "--draft-only");
+        for pair in raw_args.windows(2) {
+            if pair[0] == "--port" {
+                if let Ok(p) = pair[1].parse::<u16>() {
+                    port = p;
+                }
+            } else if pair[0] == "--toolset" {
+                toolset = mcp_server::Toolset::parse(Some(&pair[1]));
+            }
+        }
+        if raw_args.iter().any(|a| a == "--mcp") {
+            return mcp_server::run_stdio_bridge(port, toolset, draft_only);
+        }
+        if raw_args.iter().any(|a| a == "--install-mcp") {
+            let mut clients: Vec<String> = Vec::new();
+            for pair in raw_args.windows(2) {
+                if pair[0] == "--clients" {
+                    clients = pair[1]
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                }
+            }
+            let res = mcp_installer::install_clients(&clients, port, toolset, true)?;
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            return Ok(());
+        }
+        if let Some(pos) = raw_args.iter().position(|a| a == "--cli") {
+            let sub_args = raw_args[pos + 1..].to_vec();
+            return mcp_installer::run_cli_subcommand(&sub_args, port);
+        }
     }
     #[cfg(unix)]
     {
@@ -615,6 +799,7 @@ fn main() -> io::Result<()> {
         manual_rpa: Default::default(),
         cdp_sync: Default::default(),
         cdp_rpa: Default::default(),
+        agent_runtime: Default::default(),
         manual_tabs: Default::default(),
         manual_tab_assets: runtime.join("manual-tabs"),
     });

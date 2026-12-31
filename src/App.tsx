@@ -18,6 +18,7 @@ import { Sidebar } from './components/Sidebar';
 import { KernelModal } from './components/KernelModal';
 import { FeedbackModal } from './components/FeedbackModal';
 import { UpdateModal } from './components/UpdateModal';
+import { AiAgentDrawer } from './components/AiAgentDrawer';
 import { LoginPage } from './pages/LoginPage';
 
 const DashboardPage = lazy(() => import('./pages/DashboardPage').then(m => ({ default: m.DashboardPage })));
@@ -76,6 +77,7 @@ export const App: React.FC = () => {
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [kernelModalOpen, setKernelModalOpen] = useState(false);
   const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
+  const [aiAgentOpen, setAiAgentOpen] = useState(false);
   const [feedbackRefreshSignal, setFeedbackRefreshSignal] = useState(0);
   const [refreshToken, setRefreshToken] = useState(0);
   const [openingMessages, setOpeningMessages] = useState<Record<string, string>>({});
@@ -288,6 +290,8 @@ export const App: React.FC = () => {
         onOpenKernelModal={() => setKernelModalOpen(true)}
         onOpenUpdateModal={() => setUpdateModalOpen(true)}
         onOpenFeedback={() => setFeedbackModalOpen(true)}
+        onToggleAiAgent={() => setAiAgentOpen((v) => !v)}
+        aiAgentOpen={aiAgentOpen}
         onSwitchAccount={() => leaveAccount(false)}
         onLogout={() => leaveAccount(true)}
         onNotify={notify}
@@ -388,6 +392,7 @@ export const App: React.FC = () => {
                   updateStatus={updateStatus}
                   onOpenUpdateModal={() => setUpdateModalOpen(true)}
                   onOpenFavorites={() => setActiveTab('bookmarks')}
+                  onOpenAiAgent={() => setAiAgentOpen(true)}
                   onNotify={notify}
                 />
               )}
@@ -422,6 +427,12 @@ export const App: React.FC = () => {
         appMeta={appMeta}
         refreshSignal={feedbackRefreshSignal}
         onClose={() => setFeedbackModalOpen(false)}
+        onNotify={notify}
+      />
+
+      <AiAgentDrawer
+        open={aiAgentOpen}
+        onClose={() => setAiAgentOpen(false)}
         onNotify={notify}
       />
 

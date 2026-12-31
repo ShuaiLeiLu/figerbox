@@ -239,4 +239,135 @@ export const LANGUAGE_OPTIONS = [
   { label: '西班牙语 es-ES', value: 'es-ES,es' },
 ];
 
-export const RESOLUTION_OPTIONS = ['1920x1080', '2560x1440', '1600x900', '1536x864', '1440x900', '1366x768'];
+export const RESOLUTION_OPTIONS = [
+  '1920x1080',
+  '2560x1440',
+  '1728x1117',
+  '1600x900',
+  '1536x864',
+  '1512x982',
+  '1470x956',
+  '1440x900',
+  '1366x768',
+  '412x915',
+  '390x844',
+];
+
+export type FingerprintNoiseMode = 'stealth' | 'isolation' | 'custom';
+
+export function detectNoiseMode(fp: BrowserFingerPrint): FingerprintNoiseMode {
+  const allOff =
+    fp.canvas === '1' &&
+    fp.webGl === '1' &&
+    fp.audioContext === '1' &&
+    !fp.clientRectNoiseEnabled;
+  if (allOff) return 'stealth';
+  const allOn =
+    fp.canvas === '0' &&
+    fp.webGl === '0' &&
+    fp.audioContext === '0' &&
+    fp.clientRectNoiseEnabled;
+  if (allOn) return 'isolation';
+  return 'custom';
+}
+
+function inferUaOsFamily(ua?: string): 'ios' | 'android' | 'windows' | 'macos' | 'linux' | null {
+  const lower = String(ua || '').trim().toLowerCase();
+  if (!lower) return null;
+  if (lower.includes('iphone') || lower.includes('ipad') || lower.includes('cpu os')) return 'ios';
+  if (lower.includes('android')) return 'android';
+  if (lower.includes('windows')) return 'windows';
+  if (lower.includes('macintosh') || lower.includes('mac os x')) return 'macos';
+  if (lower.includes('linux') || lower.includes('x11;')) return 'linux';
+  return null;
+}
+
+/**
+ * Mirrors backend `validate_fingerprint_compatibility` so users see
+ * contradictory OS/GPU/CPU/UA/screen combinations immediately while editing.
+ */
+export function checkFingerprintCompatibility(fp: BrowserFingerPrint): string | null {
+  const rawOs = String(fp.osName || 'Windows').trim().toLowerCase();
+  const osFamily = rawOs === 'macos' || rawOs === 'mac' || rawOs === 'darwin'
+    ? 'macos'
+    : rawOs === 'linux'
+      ? 'linux'
+      : 'windows';
+  const ostype = String(fp.ostype || 'PC').trim().toLowerCase();
+  const isMobile = ostype === 'android' || ostype === 'ios';
+  const targetFamily = ostype === 'android' ? 'android' : ostype === 'ios' ? 'ios' : osFamily;
+
+  const gpuText = `${fp.webglVendor || ''} ${fp.webglRenderer || ''}`.toLowerCase();
+  if (gpuText.trim()) {
+    if ((gpuText.includes('apple') || gpuText.includes('metal renderer')) && targetFamily !== 'macos' && targetFamily !== 'ios') {
+      return `WebGL 显卡（${(fp.webglRenderer || '').trim()}）仅适用于 macOS/iOS，不能搭配 ${fp.osName}。`;
+    }
+    if ((gpuText.includes('direct3d') || gpuText.includes('d3d11') || gpuText.includes('d3d9')) && targetFamily !== 'windows') {
+      return `WebGL 显卡（${(fp.webglRenderer || '').trim()}）属于 Windows Direct3D 后端，不能搭配 ${fp.osName}。`;
+    }
+    if ((gpuText.includes('mesa') || gpuText.includes('radv')) && targetFamily !== 'linux') {
+      return `WebGL 显卡（${(fp.webglRenderer || '').trim()}）属于 Linux Mesa 驱动，不能搭配 ${fp.osName}。`;
+    }
+  }
+
+  const cores = Number(fp.hardwareConcurrency);
+  const hasCores = Number.isInteger(cores) && cores > 0;
+  if (targetFamily === 'macos' && gpuText.includes('apple m')) {
+    const verRaw = String(fp.platformVersion || fp.osVersion || '').trim();
+    const major = Number(verRaw.split('.')[0]);
+    const rules: [string, string, number, number[]][] = [
+      ['apple m4 max', 'Apple M4 Max', 15, [14, 16]],
+      ['apple m4 pro', 'Apple M4 Pro', 15, [12, 14]],
+      ['apple m4', 'Apple M4', 15, [10]],
+      ['apple m3 max', 'Apple M3 Max', 14, [14, 16]],
+      ['apple m3 pro', 'Apple M3 Pro', 14, [11, 12]],
+      ['apple m3', 'Apple M3', 14, [8]],
+      ['apple m2 max', 'Apple M2 Max', 12, [12]],
+      ['apple m2 pro', 'Apple M2 Pro', 12, [10, 12]],
+      ['apple m2', 'Apple M2', 12, [8]],
+      ['apple m1 max', 'Apple M1 Max', 11, [10]],
+      ['apple m1 pro', 'Apple M1 Pro', 11, [8, 10]],
+      ['apple m1', 'Apple M1', 11, [8]],
+    ];
+    for (const [needle, label, minMajor, validCores] of rules) {
+      if (gpuText.includes(needle)) {
+        if (Number.isFinite(major) && major > 0 && major < minMajor) {
+          return `${label} 机型最低需要 macOS ${minMajor}.0，当前平台版本 ${verRaw} 与显卡代际冲突。`;
+        }
+        if (hasCores && !validCores.includes(cores)) {
+          return `${label} 机型规格为 ${validCores.map((c) => `${c} 核`).join(' / ')}，不能搭配 ${cores} 核 CPU。`;
+        }
+        break;
+      }
+    }
+  }
+
+  if (hasCores) {
+    if (targetFamily === 'ios' && cores > 6) return `iOS 机型不支持 ${cores} 核逻辑处理器（最高 6 核）。`;
+    if (targetFamily === 'android' && cores > 10) return `Android 机型不支持 ${cores} 核逻辑处理器（最高 10 核）。`;
+    if (targetFamily === 'windows' && cores > 1 && cores % 2 === 1) {
+      return `Windows x86_64 机型不存在 ${cores} 核逻辑处理器，请改选偶数核心。`;
+    }
+  }
+
+  const uaFamily = inferUaOsFamily(fp.userAgent);
+  if (uaFamily && uaFamily !== targetFamily) {
+    return `User-Agent 属于 ${uaFamily} 系统，与当前选择的平台（${isMobile ? fp.ostype : fp.osName}）冲突。`;
+  }
+
+  const resParts = String(fp.resolution || '').split(/[xX×*]/);
+  if (resParts.length === 2) {
+    const sw = Number(resParts[0]);
+    const sh = Number(resParts[1]);
+    if (sw > 0 && sh > 0) {
+      const looksMobile = sw < 600 && sh > sw;
+      if (isMobile && sw >= 1024) return `移动设备（${fp.ostype}）不能搭配桌面分辨率 ${fp.resolution}。`;
+      if (!isMobile && looksMobile) return `桌面平台（${fp.osName}）不能搭配手机竖屏分辨率 ${fp.resolution}。`;
+      if (!isMobile && (fp.openWidth > sw || fp.openHeight > sh)) {
+        return `启动窗口尺寸 ${fp.openWidth}×${fp.openHeight} 超出屏幕分辨率 ${sw}×${sh}，请调小窗口或增大分辨率。`;
+      }
+    }
+  }
+
+  return null;
+}

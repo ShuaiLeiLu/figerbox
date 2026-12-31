@@ -5,7 +5,7 @@ import { api } from '../../api';
 import { Modal } from '../ui';
 import type { BrowserFingerPrint, BrowserProfile, Group, IpGeoResult, ProxyItem } from '../../types';
 
-import { DEFAULT_FP } from './profile/constants';
+import { checkFingerprintCompatibility, DEFAULT_FP, detectNoiseMode } from './profile/constants';
 import { parseProxyQuickString } from './profile/parseProxy';
 import { BaseSection } from './profile/BaseSection';
 import { CookieSection } from './profile/CookieSection';
@@ -112,8 +112,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     setUrlDraft('');
     if (editing) {
       setExtraUrls(splitStartupUrls(editing.url || ''));
+      const unboundPool = editing.proxyMethod === 3 && !(editing.proxyId || '').trim();
       setForm({
         ...editing,
+        proxyMethod: unboundPool ? 2 : editing.proxyMethod,
+        proxyId: unboundPool ? '' : editing.proxyId || '',
+        proxyType: unboundPool ? 'noproxy' : editing.proxyType,
+        host: unboundPool ? '' : editing.host,
+        port: unboundPool ? 0 : editing.port,
         tags: editing.tags || '',
         username: editing.username || '',
         password: editing.password || '',
@@ -187,9 +193,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     setActiveSec(current);
   };
 
-  const handleRandomFp = async (osName?: string) => {
+  const handleRandomFp = async (osName?: string, noiseMode?: 'stealth' | 'isolation') => {
     try {
-      const newFp = await api.randomFingerprint(osName || fp.osName);
+      const resolvedMode =
+        noiseMode || (detectNoiseMode(fp) === 'stealth' ? 'stealth' : 'isolation');
+      const newFp = await api.randomFingerprint(osName || fp.osName, undefined, resolvedMode);
       // Preserve the user's selected real kernel version when randomizing OS/UA/hardware,
       // but automatically upgrade unsupported non-catalog versions (e.g. 147/141) to a real kernel.
       const realMajors = new Set(['150', '148', '144', '142', '139', '138', '136', '135', '134', '133', '132', '130', '129']);
@@ -204,7 +212,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         }
       }
       updateFp(newFp);
-      onNotify('已一键随机生成指纹配置', 'success');
+      onNotify(
+        resolvedMode === 'stealth'
+          ? '已随机生成高隐匿（零噪声）真机指纹配置'
+          : '已随机生成强隔离真机指纹配置',
+        'success',
+      );
     } catch (e: unknown) {
       onNotify(String((e as Error).message || e), 'error');
     }
@@ -239,17 +252,25 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     let proxyUserName = form.proxyUserName || '';
     let proxyPassword = form.proxyPassword || '';
 
-    if (form.proxyMethod === 3 && form.proxyId) {
-      const bound = proxies.find((p) => p.id === form.proxyId);
-      if (!bound) {
-        onNotify('请先选择代理池中的代理 IP', 'error');
-        return;
+    if (form.proxyMethod === 3) {
+      if (form.proxyId?.trim()) {
+        const bound = proxies.find((p) => p.id === form.proxyId);
+        if (!bound) {
+          onNotify('请先选择代理池中的代理 IP', 'error');
+          return;
+        }
+        proxyType = bound.proxyType;
+        host = bound.host;
+        port = bound.port;
+        proxyUserName = bound.proxyUserName;
+        proxyPassword = bound.proxyPassword;
+      } else {
+        proxyType = 'noproxy';
+        host = '';
+        port = 0;
+        proxyUserName = '';
+        proxyPassword = '';
       }
-      proxyType = bound.proxyType;
-      host = bound.host;
-      port = bound.port;
-      proxyUserName = bound.proxyUserName;
-      proxyPassword = bound.proxyPassword;
     }
 
     setCheckingProxy(true);
@@ -267,6 +288,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const compatErr = checkFingerprintCompatibility(fp);
+    if (compatErr) {
+      onNotify(compatErr, 'error');
+      scrollToSection('fingerprint');
+      return;
+    }
     setSaving(true);
     try {
       if (checkDupByUser && form.platform?.trim() && form.username?.trim()) {
@@ -297,6 +324,26 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         ...form,
         url,
       };
+      if (payload.proxyMethod === 3 && !(payload.proxyId || '').trim()) {
+        payload.proxyMethod = 2;
+        payload.proxyId = '';
+        payload.proxyType = 'noproxy';
+        payload.host = '';
+        payload.port = 0;
+        payload.proxyUserName = '';
+        payload.proxyPassword = '';
+        payload.enableSocks5Udp = false;
+      } else if (payload.proxyMethod !== 3) {
+        payload.proxyId = '';
+        if (!payload.proxyType || payload.proxyType === 'noproxy') {
+          payload.proxyType = 'noproxy';
+          payload.host = '';
+          payload.port = 0;
+          payload.proxyUserName = '';
+          payload.proxyPassword = '';
+          payload.enableSocks5Udp = false;
+        }
+      }
       // Only send cookie when user explicitly edited it so untouched cookies on disk stay intact.
       if (!cookieEdited.current) delete payload.cookie;
       const saved = await api.saveBrowser(payload);

@@ -1,9 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Download, Loader2, RefreshCw } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Download, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import { api } from '../../../api';
 import type { BrowserFingerPrint, KernelStatus, KernelVersionItem } from '../../../types';
 import { Field } from '../../ui';
-import { LANGUAGE_OPTIONS, RESOLUTION_OPTIONS, TIMEZONE_OPTIONS } from './constants';
+import {
+  checkFingerprintCompatibility,
+  detectNoiseMode,
+  LANGUAGE_OPTIONS,
+  RESOLUTION_OPTIONS,
+  TIMEZONE_OPTIONS,
+} from './constants';
 import { SectionHeading } from './parts';
 
 const FALLBACK_KERNEL_VERSIONS: { major: string; version: string; sizeMb: number }[] = [
@@ -69,7 +75,7 @@ function StartupOptions({ value, onChange }: { value: string; onChange: (value: 
 interface FingerprintSectionProps {
   ordinary: boolean;
   fp: BrowserFingerPrint;
-  handleRandomFp: (osName?: string) => Promise<void>;
+  handleRandomFp: (osName?: string, noiseMode?: 'stealth' | 'isolation') => Promise<void>;
   updateFp: (patch: Partial<BrowserFingerPrint>) => void;
 }
 
@@ -170,10 +176,98 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ ordinary
     </>
   );
 
+  const noiseMode = detectNoiseMode(fp);
+  const compatError = ordinary ? null : checkFingerprintCompatibility(fp);
+  const hostOsName = (() => {
+    if (typeof navigator === 'undefined') return 'Windows';
+    const ua = navigator.userAgent || '';
+    if (/Mac OS X|Macintosh/i.test(ua)) return 'macOS';
+    if (/Linux/i.test(ua) && !/Android/i.test(ua)) return 'Linux';
+    return 'Windows';
+  })();
+
   return (
   <>
     <SectionHeading title={ordinary ? '内核与窗口' : '指纹设置'} />
     <div className="space-y-4">
+      {!ordinary && compatError && (
+        <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-md bg-danger-soft/75 border border-danger/25 text-fine text-danger">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{compatError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => handleRandomFp(fp.osName)}
+            className="btn btn-pearl !h-7 !px-3 !text-micro shrink-0"
+          >
+            一键对齐真机规格
+          </button>
+        </div>
+      )}
+
+      {!ordinary && (
+        <div className="rounded-md border border-black/[0.05] bg-parchment/75 p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1.5 text-caption font-semibold text-ink-80">
+              <ShieldCheck className="w-4 h-4 text-primary" />
+              <span>风控噪声策略分档</span>
+            </div>
+            <span className="text-micro text-ink-60">
+              {noiseMode === 'stealth'
+                ? '当前：高隐匿（零像素/音频注噪）'
+                : noiseMode === 'isolation'
+                  ? '当前：强隔离（C++ 确定性噪声）'
+                  : '当前：自定义'}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() =>
+                updateFp({
+                  canvas: '1',
+                  webGl: '1',
+                  audioContext: '1',
+                  clientRectNoiseEnabled: false,
+                })
+              }
+              className={`text-left px-3 py-2 rounded-sm border transition-colors ${
+                noiseMode === 'stealth'
+                  ? 'border-primary bg-primary-soft/60 text-ink'
+                  : 'border-black/[0.08] bg-canvas hover:border-black/[0.16] text-ink-80'
+              }`}
+            >
+              <div className="text-fine font-semibold">高隐匿模式（Stealth）</div>
+              <div className="text-micro text-ink-60 mt-0.5">
+                关闭 Canvas / WebGL / Audio / ClientRects 注噪，降低支付、广告与 ML 引擎异常分
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                updateFp({
+                  canvas: '0',
+                  webGl: '0',
+                  audioContext: '0',
+                  clientRectNoiseEnabled: true,
+                })
+              }
+              className={`text-left px-3 py-2 rounded-sm border transition-colors ${
+                noiseMode === 'isolation'
+                  ? 'border-primary bg-primary-soft/60 text-ink'
+                  : 'border-black/[0.08] bg-canvas hover:border-black/[0.16] text-ink-80'
+              }`}
+            >
+              <div className="text-fine font-semibold">强隔离模式（Isolation）</div>
+              <div className="text-micro text-ink-60 mt-0.5">
+                开启 C++ 底层确定性噪声，适合同机大规模多号硬件哈希去重
+              </div>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 5.1 浏览器与系统 */}
       <div className="rounded-md border border-black/[0.05] bg-parchment/75 p-4 space-y-3">
         {!ordinary && <div className="text-caption font-semibold text-ink-80">浏览器与系统</div>}
@@ -323,11 +417,19 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ ordinary
             )}
           </div>
         )}
-        {!ordinary && fp.osName && fp.osName !== 'Windows' && (
+        {!ordinary && fp.osName && fp.osName !== hostOsName && (
           <div className="flex items-center gap-1.5 text-micro text-warning-dark">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             <span>
-              当前宿主机为 Windows，建议保持操作系统为 Windows 以获得与系统字体/图形栈完全一致的防检测效果。
+              当前宿主机为 {hostOsName}，高风控平台建议保持操作系统为 {hostOsName} 以获得与系统字体/图形栈完全一致的防检测效果。
+            </span>
+          </div>
+        )}
+        {!ordinary && fp.ostype === 'iOS' && (
+          <div className="flex items-center gap-1.5 text-micro text-warning-dark">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              iOS 模拟底层仍为 Chromium BoringSSL（非 WebKit SecureTransport），高风控移动场景建议优先选用 Android 画像以保持 JA3/JA4 原生一致。
             </span>
           </div>
         )}
@@ -477,7 +579,7 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ ordinary
       {/* 5.3 显示与图形 */}
       <div className="rounded-md border border-black/[0.05] bg-parchment/75 p-4 space-y-3">
         <div className="text-caption font-semibold text-ink-80">显示与图形</div>
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-4 gap-3">
           {windowSizeFields}
           <Field label="分辨率">
             <select
@@ -485,9 +587,28 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ ordinary
               onChange={(e) => updateFp({ resolution: e.target.value })}
               className="field w-full"
             >
+              {!RESOLUTION_OPTIONS.includes(fp.resolution) && fp.resolution && (
+                <option value={fp.resolution}>{fp.resolution}</option>
+              )}
               {RESOLUTION_OPTIONS.map((r) => (
                 <option key={r} value={r}>
                   {r}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="缩放比 (DPR)">
+            <select
+              value={String(fp.devicePixelRatio || 1)}
+              onChange={(e) => updateFp({ devicePixelRatio: Number(e.target.value) })}
+              className="field w-full"
+            >
+              {!['1', '1.25', '1.5', '2', '2.625', '3'].includes(String(fp.devicePixelRatio || 1)) && (
+                <option value={String(fp.devicePixelRatio)}>{fp.devicePixelRatio}x</option>
+              )}
+              {['1', '1.25', '1.5', '2', '2.625', '3'].map((d) => (
+                <option key={d} value={d}>
+                  {d}x
                 </option>
               ))}
             </select>
@@ -675,7 +796,11 @@ export const FingerprintSection: React.FC<FingerprintSectionProps> = ({ ordinary
               onChange={(e) => updateFp({ hardwareConcurrency: e.target.value })}
               className="field w-full"
             >
-              {['2', '4', '6', '8', '12', '16'].map((c) => (
+              {!['2', '4', '6', '8', '10', '11', '12', '14', '16'].includes(String(fp.hardwareConcurrency)) &&
+                fp.hardwareConcurrency && (
+                  <option value={fp.hardwareConcurrency}>{fp.hardwareConcurrency} 核</option>
+                )}
+              {['2', '4', '6', '8', '10', '11', '12', '14', '16'].map((c) => (
                 <option key={c} value={c}>
                   {c} 核
                 </option>

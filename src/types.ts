@@ -593,11 +593,170 @@ export type NavTab =
   | 'logs'
   | 'settings';
 
+export interface McpToolSchema {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface McpServerInfo {
+  serverName: string;
+  protocolVersion: string;
+  port: number;
+  listening: boolean;
+  httpUrl: string;
+  executablePath: string;
+  toolCount: number;
+  safeToolCount?: number;
+  coreToolCount?: number;
+  sensitiveTools: string[];
+}
+
+export interface McpClientStatus {
+  id: string;
+  name: string;
+  detected: boolean;
+  installed: boolean;
+  toolset: string;
+  skillInstalled: boolean;
+  configPath: string;
+}
+
+export interface AgentProviderConfig {
+  id: string;
+  label: string;
+  protocol: 'openai' | 'anthropic' | string;
+  baseUrl: string;
+  model: string;
+  hasApiKey: boolean;
+  apiKeyHint: string;
+}
+
+export interface AgentHostConfig {
+  activeProvider: string;
+  providers: AgentProviderConfig[];
+  inputMode: 'auto' | 'human' | 'fast';
+  requireApproval: boolean;
+  draftOnly: boolean;
+  maxToolRounds: number;
+  autoDistillSop: boolean;
+}
+
+export interface AgentUsageSummary {
+  todayDate: string;
+  today: {
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    calls: number;
+  };
+  total30d: number;
+  calls30d: number;
+}
+
+export interface AgentThreadSummary {
+  id: string;
+  title: string;
+  windowIds: string[];
+  createdAt: number;
+  updatedAt: number;
+  messageCount: number;
+  totalTokens: number;
+}
+
+export interface AgentDisplayMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'tool';
+  content: string;
+  toolName?: string;
+  toolArgs?: Record<string, unknown>;
+  isError?: boolean;
+  imageDataUrl?: string;
+}
+
+export interface AgentThreadDetail extends AgentThreadSummary {
+  displayMessages: AgentDisplayMessage[];
+}
+
+export interface WindowMemoryRecord {
+  windowId: string;
+  persona: string;
+  sopPlaybook: string;
+  facts: Record<string, string>;
+  recentActions: string[];
+  lastUrl: string;
+  updatedAt: number;
+  sopUpdatedAt: number;
+  sopRunsSince: number;
+}
+
+export type AgentRunEvent =
+  | { type: 'thread'; threadId: string; title: string }
+  | { type: 'assistant_start'; messageId: string }
+  | { type: 'text_delta'; messageId: string; delta: string }
+  | { type: 'assistant_end'; messageId: string; content: string }
+  | { type: 'tool_start'; callId: string; toolName: string; args: Record<string, unknown> }
+  | {
+      type: 'tool_result';
+      callId: string;
+      toolName: string;
+      args: Record<string, unknown>;
+      content: string;
+      isError: boolean;
+      imageDataUrl?: string | null;
+    }
+  | {
+      type: 'approval_required';
+      gateId: string;
+      toolName: string;
+      args: Record<string, unknown>;
+      reason: string;
+      isPublish: boolean;
+    }
+  | {
+      type: 'takeover_required';
+      gateId: string;
+      windowId: string;
+      reason: string;
+      instructions: string;
+    }
+  | { type: 'gate_resolved'; gateId: string }
+  | { type: 'error'; message: string }
+  | { type: 'done'; threadId: string; totalTokens: number };
+
+export interface McpCallResult {
+  content: Array<
+    | { type: 'text'; text: string }
+    | { type: 'image'; mimeType: string; data: string }
+  >;
+  structuredContent?: unknown;
+  isError?: boolean;
+}
+
 export interface DesktopBridge {
   getBackendUrl: () => Promise<string>;
   getBackendPort: () => Promise<number>;
   setBackendUrl: (url: string) => Promise<string>;
   setAuthToken: (token: string, switchingAccount?: boolean) => Promise<boolean>;
+  mcpInfo?: () => Promise<McpServerInfo>;
+  mcpListTools?: (toolset?: 'safe' | 'core' | 'full') => Promise<{ tools: McpToolSchema[]; sensitiveTools: string[]; toolset?: string }>;
+  mcpCallTool?: (name: string, args: Record<string, unknown>) => Promise<McpCallResult>;
+  mcpDetectClients?: () => Promise<{ clients: McpClientStatus[] }>;
+  mcpInstallClients?: (opts: { clients?: string[]; toolset?: 'safe' | 'core' | 'full'; installSkill?: boolean }) => Promise<{ installed: Array<{ id: string; name: string; ok: boolean; error?: string }>; clients: McpClientStatus[] }>;
+  mcpUninstallClient?: (clientId: string) => Promise<{ removed: string; clients: McpClientStatus[] }>;
+  agentGetConfig?: () => Promise<{ config: AgentHostConfig; usage: AgentUsageSummary }>;
+  agentSaveConfig?: (patch: Record<string, unknown>) => Promise<{ config: AgentHostConfig; usage: AgentUsageSummary }>;
+  agentListThreads?: () => Promise<{ threads: AgentThreadSummary[] }>;
+  agentGetThread?: (threadId: string) => Promise<AgentThreadDetail>;
+  agentDeleteThread?: (threadId: string) => Promise<{ deleted: boolean }>;
+  agentGetMemory?: (windowId: string) => Promise<WindowMemoryRecord>;
+  agentSaveMemory?: (patch: { windowId: string; persona?: string; sopPlaybook?: string; key?: string; value?: string; deleteKey?: string }) => Promise<WindowMemoryRecord>;
+  agentClearMemory?: (windowId: string) => Promise<{ cleared: boolean }>;
+  agentListMemories?: () => Promise<{ memories: WindowMemoryRecord[] }>;
+  agentStartTurn?: (opts: { prompt: string; threadId?: string; windowIds?: string[] }) => Promise<{ runId: string; threadId: string }>;
+  agentPollRun?: (runId: string, cursor: number) => Promise<{ runId: string; cursor: number; done: boolean; events: AgentRunEvent[] }>;
+  agentRespondGate?: (opts: { runId: string; gateId: string; approved: boolean; note?: string }) => Promise<{ ok: boolean }>;
+  agentStopRun?: (runId: string) => Promise<{ stopped: boolean }>;
   minimize: () => void;
   toggleMaximize: () => void;
   close: () => void;

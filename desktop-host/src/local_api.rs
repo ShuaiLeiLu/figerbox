@@ -182,6 +182,8 @@ impl LocalApi {
                 StatusCode::FORBIDDEN,
                 json!({"success": false, "msg": "仅限本机同源访问"}),
             )
+        } else if path == "/mcp" {
+            self.handle_mcp(request).await
         } else if !matches!(path.as_str(), "/health" | "/status") {
             windows::route(self, request, path).await
         } else if !matches!(*request.method(), Method::GET | Method::POST | Method::HEAD) {
@@ -203,6 +205,74 @@ impl LocalApi {
             .header(header::CACHE_CONTROL, "no-store")
             .body(Full::new(Bytes::from(body.to_string())))
             .unwrap()
+    }
+
+    async fn handle_mcp(self: &Arc<Self>, request: Request<Incoming>) -> (StatusCode, Value) {
+        use http_body_util::{BodyExt, Limited};
+        if *request.method() == Method::GET {
+            let Some(host) = self.host.get().and_then(|h| h.upgrade()) else {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    json!({ "success": false, "msg": "本机后台尚未就绪" }),
+                );
+            };
+            return (StatusCode::OK, crate::mcp_server::info(&host));
+        }
+        if *request.method() != Method::POST {
+            return (
+                StatusCode::METHOD_NOT_ALLOWED,
+                json!({ "jsonrpc": "2.0", "id": Value::Null, "error": { "code": -32600, "message": "MCP 仅支持 POST/GET" } }),
+            );
+        }
+        let query = request.uri().query().unwrap_or("").to_owned();
+        let mut toolset = crate::mcp_server::Toolset::Full;
+        let mut draft_only = false;
+        for kv in query.split('&') {
+            if let Some((k, v)) = kv.split_once('=') {
+                if k == "toolset" {
+                    toolset = crate::mcp_server::Toolset::parse(Some(v));
+                } else if k == "draftOnly" && matches!(v, "1" | "true" | "yes") {
+                    draft_only = true;
+                }
+            }
+        }
+        let Ok(collected) = Limited::new(request.into_body(), 2 * 1024 * 1024).collect().await else {
+            return (
+                StatusCode::BAD_REQUEST,
+                json!({ "jsonrpc": "2.0", "id": Value::Null, "error": { "code": -32700, "message": "请求体读取失败或过大" } }),
+            );
+        };
+        let bytes = collected.to_bytes();
+        let Ok(msg) = serde_json::from_slice::<Value>(&bytes) else {
+            return (
+                StatusCode::BAD_REQUEST,
+                json!({ "jsonrpc": "2.0", "id": Value::Null, "error": { "code": -32700, "message": "无效的 JSON-RPC 请求体" } }),
+            );
+        };
+        let Some(host) = self.host.get().and_then(|h| h.upgrade()) else {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({ "jsonrpc": "2.0", "id": msg.get("id").cloned().unwrap_or(Value::Null), "error": { "code": -32000, "message": "本机后台尚未就绪" } }),
+            );
+        };
+        let (session, cache_dir) = {
+            let cur = self.session.lock().unwrap();
+            (cur.token.clone(), cur.cache_directory.clone())
+        };
+        match tokio::task::spawn_blocking(move || {
+            crate::mcp_server::handle_jsonrpc_with_options(
+                &host, &session, &cache_dir, msg, toolset, draft_only,
+            )
+        })
+        .await
+        {
+            Ok(Some(reply)) => (StatusCode::OK, reply),
+            Ok(None) => (StatusCode::ACCEPTED, json!({})),
+            Err(err) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "jsonrpc": "2.0", "id": Value::Null, "error": { "code": -32603, "message": format!("MCP 执行线程异常: {err}") } }),
+            ),
+        }
     }
 }
 
@@ -270,5 +340,6 @@ fn capabilities() -> &'static [&'static str] {
         "browser/bring-to-front",
         "windowbounds",
         "windowbounds/flexable",
+        "mcp",
     ]
 }

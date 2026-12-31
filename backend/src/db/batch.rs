@@ -1,5 +1,5 @@
 use super::{now_str, postgres_db::numbered_parameters, Database};
-use crate::fingerprint::generate_random_fingerprint;
+use crate::fingerprint::{generate_coherent_fingerprint, NoiseMode};
 use crate::models::{BrowserFingerPrint, BrowserProfile, CookieBackupItem, UserAccount, WindowTag};
 use anyhow::{anyhow, Result};
 use postgres::{types::ToSql, Row, Transaction};
@@ -154,7 +154,7 @@ impl CloneProxy {
     fn from_source(tx: &mut Transaction<'_>, actor: &UserAccount, source: &Row) -> Result<Self> {
         let method: i64 = source.try_get("proxy_method")?;
         let mut id: String = source.try_get("proxy_id")?;
-        let (kind, host, port): (String, String, i64) = if method == 3 {
+        let (kind, host, port): (String, String, i64) = if method == 3 && !id.trim().is_empty() {
             // Copy an allowed pool reference and its public endpoint only. The
             // normal launch path resolves and authorizes the live binding again.
             let pool = tx
@@ -165,6 +165,14 @@ impl CloneProxy {
                 )?
                 .ok_or(OrdinaryCloneError::Proxy)?;
             (pool.try_get(0)?, pool.try_get(1)?, pool.try_get(2)?)
+        } else if method == 3 {
+            return Ok(Self {
+                method: 2,
+                id: String::new(),
+                kind: "noproxy".into(),
+                host: String::new(),
+                port: 0,
+            });
         } else if method == 2 {
             id.clear();
             let kind: String = source.try_get("proxy_type")?;
@@ -415,12 +423,17 @@ impl Database {
 
         let os_name = os_name.trim();
         let os_name = (!os_name.is_empty()).then_some(os_name);
+        let mut used_sigs = if ordinary_window {
+            std::collections::HashMap::new()
+        } else {
+            self.load_team_hardware_signatures(user, None)
+        };
         let mut profiles = Vec::with_capacity(count as usize);
         for i in 0..count {
             let fp = if ordinary_window {
                 BrowserFingerPrint::ordinary_window()
             } else {
-                generate_random_fingerprint(os_name)
+                generate_coherent_fingerprint(os_name, NoiseMode::Isolation, Some(&mut used_sigs))
             };
             let mut p = BrowserProfile {
                 id: String::new(),
@@ -501,6 +514,11 @@ impl Database {
             .get_profile(source_id)?
             .ok_or_else(|| anyhow!("原窗口不存在"))?;
 
+        let mut used_sigs = if random_fp {
+            self.load_team_hardware_signatures(user, None)
+        } else {
+            std::collections::HashMap::new()
+        };
         let mut cloned = Vec::with_capacity(count as usize);
         for i in 0..count {
             let mut copy = src.clone();
@@ -508,8 +526,11 @@ impl Database {
             copy.seq = 0;
             copy.name = format!("{}_克隆{}", src.name, i + 1);
             if random_fp {
-                copy.browser_finger_print =
-                    generate_random_fingerprint(Some(&src.browser_finger_print.os_name));
+                copy.browser_finger_print = generate_coherent_fingerprint(
+                    Some(&src.browser_finger_print.os_name),
+                    NoiseMode::Isolation,
+                    Some(&mut used_sigs),
+                );
             }
             let saved = self.create_profile(&copy, user, None)?;
             cloned.push(saved);
@@ -640,6 +661,7 @@ impl Database {
         ids: &[String],
         patch: &Value,
     ) -> Result<usize> {
+        let mut used_sigs = self.load_team_hardware_signatures(user, None);
         let mut updated = 0usize;
         for id in ids {
             if !self.can_edit_profile(user, id)? {
@@ -649,17 +671,26 @@ impl Database {
                 continue;
             };
             if let Some(os) = patch.get("osName").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-                let fresh = generate_random_fingerprint(Some(os));
+                let fresh = generate_coherent_fingerprint(Some(os), NoiseMode::Isolation, Some(&mut used_sigs));
                 p.browser_finger_print.os_name = fresh.os_name;
                 p.browser_finger_print.os = fresh.os;
                 p.browser_finger_print.os_version = fresh.os_version;
                 p.browser_finger_print.platform_version = fresh.platform_version;
                 p.browser_finger_print.architecture = fresh.architecture;
                 p.browser_finger_print.user_agent = fresh.user_agent;
+                p.browser_finger_print.webgl_vendor = fresh.webgl_vendor;
+                p.browser_finger_print.webgl_renderer = fresh.webgl_renderer;
+                p.browser_finger_print.hardware_concurrency = fresh.hardware_concurrency;
+                p.browser_finger_print.device_memory = fresh.device_memory;
+                p.browser_finger_print.device_pixel_ratio = fresh.device_pixel_ratio;
             }
             if let Some(ua_mode) = patch.get("uaMode").and_then(|v| v.as_str()) {
                 if ua_mode == "random" {
-                    let fresh = generate_random_fingerprint(Some(&p.browser_finger_print.os_name));
+                    let fresh = generate_coherent_fingerprint(
+                        Some(&p.browser_finger_print.os_name),
+                        NoiseMode::Isolation,
+                        None,
+                    );
                     p.browser_finger_print.user_agent = fresh.user_agent;
                 } else if ua_mode == "equal" {
                     if let Some(ua) = patch.get("customUa").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {

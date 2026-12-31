@@ -27,7 +27,24 @@ export const ProxySection: React.FC<ProxySectionProps> = ({ form, setForm, proxi
           <Segment
             label="代理方式"
             value={form.proxyMethod === 3 ? 'pool' : 'custom'}
-            onChange={(v) => setForm({ ...form, proxyMethod: v === 'pool' ? 3 : 2 })}
+            onChange={(v) => {
+              if (v === 'pool') {
+                const currentPoolProxy = proxies.find((p) => p.id === (form.proxyId || ''));
+                setForm({
+                  ...form,
+                  proxyMethod: 3,
+                  proxyId: currentPoolProxy ? currentPoolProxy.id : '',
+                  proxyType: currentPoolProxy ? currentPoolProxy.proxyType : 'noproxy',
+                  host: currentPoolProxy ? currentPoolProxy.host : '',
+                  port: currentPoolProxy ? currentPoolProxy.port : 0,
+                  proxyUserName: currentPoolProxy ? currentPoolProxy.proxyUserName : '',
+                  proxyPassword: currentPoolProxy ? currentPoolProxy.proxyPassword : '',
+                  enableSocks5Udp: currentPoolProxy ? Boolean(currentPoolProxy.enableSocks5Udp) : false,
+                });
+              } else {
+                setForm({ ...form, proxyMethod: 2, proxyId: '' });
+              }
+            }}
             options={[
               ['custom', '自定义代理'],
               ['pool', '从代理 IP 池选择'],
@@ -49,11 +66,14 @@ export const ProxySection: React.FC<ProxySectionProps> = ({ form, setForm, proxi
                 proxyType: px ? px.proxyType : 'noproxy',
                 host: px ? px.host : '',
                 port: px ? px.port : 0,
+                proxyUserName: px ? px.proxyUserName : '',
+                proxyPassword: px ? px.proxyPassword : '',
+                enableSocks5Udp: px ? Boolean(px.enableSocks5Udp) : false,
               });
             }}
             className="field w-full"
           >
-            <option value="">-- 请选择代理池中的代理 --</option>
+            <option value="">-- 请选择代理池中的代理（留空则直连） --</option>
             {proxies.map((p) => (
               <option key={p.id} value={p.id}>
                 [{p.proxyType.toUpperCase()}] {p.host}:{p.port}

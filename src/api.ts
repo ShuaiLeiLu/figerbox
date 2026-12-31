@@ -726,8 +726,8 @@ export const api = {
       ? desktopHost.bringToFront(id)
       : request<boolean>('/browser/bring-to-front', 'POST', { id }),
 
-  randomFingerprint: (osName?: string, browserId?: string) =>
-    request<BrowserFingerPrint>('/browser/fingerprint/random', 'POST', { osName, browserId }),
+  randomFingerprint: (osName?: string, browserId?: string, noiseMode?: 'stealth' | 'isolation') =>
+    request<BrowserFingerPrint>('/browser/fingerprint/random', 'POST', { osName, browserId, noiseMode }),
 
   batchUpdateGroup: (ids: string[], groupId: string) =>
     request('/browser/group/update', 'POST', { ids, groupId }),

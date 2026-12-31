@@ -10,6 +10,7 @@ import {
   Minus,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Users,
   Square,
   X,
@@ -28,6 +29,8 @@ interface TopBarProps {
   onOpenKernelModal: () => void;
   onOpenUpdateModal: () => void;
   onOpenFeedback: () => void;
+  onToggleAiAgent?: () => void;
+  aiAgentOpen?: boolean;
   onSwitchAccount: () => void;
   onLogout: () => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
@@ -49,6 +52,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenKernelModal,
   onOpenUpdateModal,
   onOpenFeedback,
+  onToggleAiAgent,
+  aiAgentOpen,
   onSwitchAccount,
   onLogout,
   onNotify,
@@ -211,6 +216,22 @@ export const TopBar: React.FC<TopBarProps> = ({
                   : '未配置内核'}
             </span>
           </button>
+
+          {onToggleAiAgent && (
+            <button
+              type="button"
+              onClick={onToggleAiAgent}
+              title="打开内置 AI 控窗助手（Side Agent）"
+              className={`flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-fine transition-colors ${
+                aiAgentOpen
+                  ? 'bg-primary text-white border-primary shadow-xs'
+                  : 'bg-canvas border-black/[0.07] text-ink-80 hover:text-primary hover:border-primary/40 shadow-xs'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>AI 助手</span>
+            </button>
+          )}
 
           <button
             onClick={onOpenFeedback}

@@ -1,6 +1,6 @@
 use super::{api_error, auth_routes::AuthUser, ApiError, AppState};
 use crate::db::{LocalProfilePatch, LocalProfileProxyPatch, OrdinaryCloneError};
-use crate::fingerprint::generate_random_fingerprint;
+use crate::fingerprint::{generate_coherent_fingerprint, NoiseMode};
 use crate::models::{ApiResponse, BrowserFingerPrint, BrowserProfile, WindowTag};
 use axum::{extract::State, http::StatusCode, Json};
 use serde::{Deserialize, Deserializer};
@@ -458,6 +458,11 @@ pub async fn browser_import(
         }
     }
 
+    let mut used_sigs = if req.ordinary_window {
+        std::collections::HashMap::new()
+    } else {
+        st.db.load_team_hardware_signatures(&auth.user, None)
+    };
     let mut success = 0usize;
     let mut failed = 0usize;
     let mut created_ids: Vec<String> = Vec::new();
@@ -511,7 +516,11 @@ pub async fn browser_import(
                 BrowserFingerPrint::ordinary_window()
             } else {
                 let os = str_field(row, "osName").filter(|s| !s.is_empty());
-                generate_random_fingerprint(Some(os.as_deref().unwrap_or("Windows")))
+                generate_coherent_fingerprint(
+                    Some(os.as_deref().unwrap_or("Windows")),
+                    NoiseMode::Isolation,
+                    Some(&mut used_sigs),
+                )
             };
             let proxy_id = str_field(row, "proxyId").unwrap_or_default();
             let proxy_method = row

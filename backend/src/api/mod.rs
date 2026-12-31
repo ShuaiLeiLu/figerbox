@@ -18,7 +18,8 @@ use crate::browser::{
 };
 use crate::db::Database;
 use crate::fingerprint::{
-    build_chromium_args_str, build_profile_preferences_patch, generate_random_fingerprint,
+    build_chromium_args_str, build_profile_preferences_patch, generate_coherent_fingerprint,
+    generate_random_fingerprint, validate_fingerprint_compatibility, NoiseMode,
 };
 use crate::kernel::KernelManager;
 use crate::models::*;
@@ -556,8 +557,21 @@ fn save_browser_profile(
             }
             profile.allow_multi_open = true;
         }
-    } else if profile.browser_finger_print.seed == 0 {
-        profile.browser_finger_print = generate_random_fingerprint(Some(&profile.browser_finger_print.os_name));
+    } else {
+        if profile.browser_finger_print.seed == 0 {
+            let mut used = st.db.load_team_hardware_signatures(
+                &auth.user,
+                (!is_new).then_some(profile.id.as_str()),
+            );
+            profile.browser_finger_print = generate_coherent_fingerprint(
+                Some(&profile.browser_finger_print.os_name),
+                NoiseMode::Isolation,
+                Some(&mut used),
+            );
+        }
+        if let Err(msg) = validate_fingerprint_compatibility(&profile.browser_finger_print) {
+            return Json(ApiResponse::err(msg));
+        }
     }
     let result = if is_new {
         st.db.create_profile(&profile, &auth.user, None)
@@ -904,7 +918,7 @@ async fn browser_open_plan(
     let response = |body| ([(header::CACHE_CONTROL, "no-store")], Json(body));
     let plan = launch_identity(&st, &auth, &req.id)?;
     if !plan.unsupported_options.is_empty() {
-        return Ok(response(ApiResponse::err(format!("该环境依赖尚未迁移的启动配置（{}），请在正式版中打开", plan.unsupported_options))));
+        return Ok(response(ApiResponse::err(format!("窗口代理配置异常（{}），请检查窗口代理设置后重试", plan.unsupported_options))));
     }
     if plan.cleanup.enabled() && !req.supports_cleanup {
         return Ok(response(ApiResponse::err("当前客户端不支持该环境的启动前清理，请使用支持此设置的客户端")));
@@ -1569,6 +1583,8 @@ struct RandomFpReq {
     os_name: Option<String>,
     #[serde(default)]
     browser_id: Option<String>,
+    #[serde(default)]
+    noise_mode: Option<String>,
 }
 
 async fn browser_fp_random(
@@ -1577,7 +1593,11 @@ async fn browser_fp_random(
     body: Option<Json<RandomFpReq>>,
 ) -> Json<ApiResponse<BrowserFingerPrint>> {
     let req = body.map(|b| b.0).unwrap_or_default();
-    let fp = generate_random_fingerprint(req.os_name.as_deref());
+    let mode = NoiseMode::from_opt(req.noise_mode.as_deref());
+    let mut used = auth.as_ref().ok().map(|a| {
+        st.db.load_team_hardware_signatures(&a.user, req.browser_id.as_deref())
+    });
+    let fp = generate_coherent_fingerprint(req.os_name.as_deref(), mode, used.as_mut());
     if let Some(bid) = req.browser_id.filter(|s| !s.is_empty()) {
         let Ok(auth) = auth else {
             return Json(ApiResponse::err("登录后才能修改已有窗口"));

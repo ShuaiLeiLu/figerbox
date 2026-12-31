@@ -189,6 +189,7 @@ impl Database {
             "ALTER TABLE proxies ADD COLUMN IF NOT EXISTS is_public BIGINT NOT NULL DEFAULT 1;",
             "ALTER TABLE proxies ADD COLUMN IF NOT EXISTS allow_member_edit BIGINT NOT NULL DEFAULT 0;",
             "ALTER TABLE proxies ADD COLUMN IF NOT EXISTS tags TEXT NOT NULL DEFAULT '';",
+            "UPDATE profiles SET proxy_method = 2, proxy_id = '', proxy_type = 'noproxy', host = '', port = 0, proxy_user_name = '', proxy_password = '', enable_socks5_udp = 0 WHERE proxy_method = 3 AND TRIM(proxy_id) = '';",
         ] {
             self.conn.exec_batch(stmt)?;
         }
@@ -669,7 +670,8 @@ impl Database {
             )
             SELECT p.seq, COALESCE(NULLIF(p.fingerprint_json::jsonb->>'coreVersion', ''), '148'), p.url,
             concat_ws('、',
-                CASE WHEN p.proxy_method = 3 AND px.id IS NULL THEN '绑定代理不存在或无权使用'
+                CASE WHEN p.proxy_method = 3 AND TRIM(p.proxy_id) <> '' AND px.id IS NULL THEN '绑定代理不存在或无权使用'
+                    WHEN p.proxy_method = 3 AND TRIM(p.proxy_id) = '' THEN NULL
                     WHEN endpoint.kind IN ('http','https','socks5','ssh') THEN NULL
                     WHEN p.proxy_method = 3 OR endpoint.kind NOT IN ('noproxy','') THEN '代理配置' END),
                 p.fingerprint_json::jsonb->>'openWidth', p.fingerprint_json::jsonb->>'openHeight',
@@ -698,17 +700,17 @@ impl Database {
                 COALESCE(p.extra_json, '{{}}'),
                 COALESCE(g.group_name, ''),
                 COALESCE(p.remark, ''),
-                p.proxy_method,
+                CASE WHEN p.proxy_method = 3 AND TRIM(p.proxy_id) = '' THEN 2 ELSE p.proxy_method END,
                 COALESCE(p.last_country, '')
             FROM selected p LEFT JOIN groups g ON p.group_id = g.id AND p.team_id = g.team_id
-                LEFT JOIN proxies px ON p.proxy_method = 3 AND px.id = p.proxy_id
+                LEFT JOIN proxies px ON p.proxy_method = 3 AND TRIM(p.proxy_id) <> '' AND px.id = p.proxy_id
                 AND px.team_id = p.team_id AND (?::bigint <= 2 OR px.is_public = 1)
             CROSS JOIN LATERAL (VALUES (
-                lower(CASE WHEN p.proxy_method = 3 THEN px.proxy_type ELSE p.proxy_type END),
-                CASE WHEN p.proxy_method = 3 THEN px.host ELSE p.host END,
-                CASE WHEN p.proxy_method = 3 THEN px.port ELSE p.port END,
-                CASE WHEN p.proxy_method = 3 THEN px.proxy_user_name ELSE p.proxy_user_name END,
-                CASE WHEN p.proxy_method = 3 THEN px.proxy_password ELSE p.proxy_password END
+                lower(CASE WHEN p.proxy_method = 3 THEN COALESCE(px.proxy_type, 'noproxy') ELSE p.proxy_type END),
+                CASE WHEN p.proxy_method = 3 THEN COALESCE(px.host, '') ELSE p.host END,
+                CASE WHEN p.proxy_method = 3 THEN COALESCE(px.port, 0) ELSE p.port END,
+                CASE WHEN p.proxy_method = 3 THEN COALESCE(px.proxy_user_name, '') ELSE p.proxy_user_name END,
+                CASE WHEN p.proxy_method = 3 THEN COALESCE(px.proxy_password, '') ELSE p.proxy_password END
             )) AS endpoint(kind,host,port,username,password)");
         let Some(r) = self.conn.query_one(&sql, &params)? else { return Ok(None) };
         let mut unsupported_options = r.get_str(3);
@@ -801,6 +803,34 @@ impl Database {
                 cache: r.get_bool(8), cookies: r.get_bool(9), history: r.get_bool(10),
             },
         }))
+    }
+
+    pub fn load_team_hardware_signatures(
+        &self,
+        user: &UserAccount,
+        exclude_id: Option<&str>,
+    ) -> std::collections::HashMap<String, usize> {
+        let mut counts = std::collections::HashMap::new();
+        let mut params = vec![user.team_id.clone().into()];
+        let mut sql = String::from(
+            "SELECT fingerprint_json FROM profiles WHERE team_id = ? AND deleted_at = ''",
+        );
+        if let Some(ex) = exclude_id.map(str::trim).filter(|s| !s.is_empty()) {
+            sql.push_str(" AND id != ?");
+            params.push(ex.into());
+        }
+        if let Ok(rows) = self.conn.query(&sql, &params) {
+            for r in rows {
+                let raw = r.get_str(0);
+                if let Ok(fp) = serde_json::from_str::<BrowserFingerPrint>(&raw) {
+                    let sig = crate::fingerprint::hardware_signature(&fp);
+                    if !sig.is_empty() {
+                        *counts.entry(sig).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+        counts
     }
 
     pub fn update_profile_fingerprint(&self, user: &UserAccount, id: &str, fp: &BrowserFingerPrint) -> Result<bool> {
@@ -897,6 +927,43 @@ impl Database {
         .to_string()
     }
 
+    fn normalize_profile_proxy(
+        proxy_method: &mut i64,
+        proxy_id: &mut String,
+        proxy_type: &mut String,
+        host: &mut String,
+        port: &mut i64,
+        user: &mut String,
+        pass: &mut String,
+        udp: &mut bool,
+    ) {
+        let trimmed_id = proxy_id.trim();
+        if *proxy_method == 3 {
+            if trimmed_id.is_empty() {
+                *proxy_method = 2;
+                proxy_id.clear();
+                *proxy_type = "noproxy".into();
+                host.clear();
+                *port = 0;
+                user.clear();
+                pass.clear();
+                *udp = false;
+            } else if trimmed_id.len() != proxy_id.len() {
+                *proxy_id = trimmed_id.to_owned();
+            }
+        } else {
+            proxy_id.clear();
+            if proxy_type.trim().is_empty() || proxy_type.trim().eq_ignore_ascii_case("noproxy") {
+                *proxy_type = "noproxy".into();
+                host.clear();
+                *port = 0;
+                user.clear();
+                pass.clear();
+                *udp = false;
+            }
+        }
+    }
+
     pub(super) fn create_profiles(
         &self,
         mut profiles: Vec<BrowserProfile>,
@@ -907,6 +974,18 @@ impl Database {
         anyhow::ensure!(profiles.iter().all(|profile| profile.id.trim().is_empty()), "新建窗口不应指定已有 ID");
         if profiles.is_empty() {
             return Ok(profiles);
+        }
+        for profile in &mut profiles {
+            Self::normalize_profile_proxy(
+                &mut profile.proxy_method,
+                &mut profile.proxy_id,
+                &mut profile.proxy_type,
+                &mut profile.host,
+                &mut profile.port,
+                &mut profile.proxy_user_name,
+                &mut profile.proxy_password,
+                &mut profile.enable_socks5_udp,
+            );
         }
         let actor = actor.clone();
         let prefix = prefix.map(str::to_owned);
@@ -1002,7 +1081,9 @@ impl Database {
         let id = profile.id.clone();
 
         // Resolve proxy details if bound to proxy pool
-        let (mut p_type, mut host, mut port, mut user, mut pass, mut udp) = (
+        let (mut proxy_method, mut proxy_id, mut p_type, mut host, mut port, mut user, mut pass, mut udp) = (
+            profile.proxy_method,
+            profile.proxy_id.clone(),
             profile.proxy_type.clone(),
             profile.host.clone(),
             profile.port,
@@ -1010,8 +1091,18 @@ impl Database {
             profile.proxy_password.clone(),
             profile.enable_socks5_udp,
         );
-        if profile.proxy_method == 3 && !profile.proxy_id.is_empty() {
-            let px = self.bound_proxy(actor, &profile.proxy_id)?;
+        Self::normalize_profile_proxy(
+            &mut proxy_method,
+            &mut proxy_id,
+            &mut p_type,
+            &mut host,
+            &mut port,
+            &mut user,
+            &mut pass,
+            &mut udp,
+        );
+        if proxy_method == 3 && !proxy_id.is_empty() {
+            let px = self.bound_proxy(actor, &proxy_id)?;
             p_type = px.proxy_type;
             host = px.host;
             port = px.port;
@@ -1046,8 +1137,8 @@ impl Database {
             profile.remark.clone().into(),
             profile.platform.clone().into(),
             profile.url.clone().into(),
-            profile.proxy_method.into(),
-            profile.proxy_id.clone().into(),
+            proxy_method.into(),
+            proxy_id.into(),
             p_type.into(),
             host.into(),
             port.into(),
@@ -1138,7 +1229,9 @@ impl Database {
         pass: &str,
         udp: bool,
     ) -> Result<()> {
-        let (mut pt, mut h, mut po, mut u, mut pa, mut ud) = (
+        let (mut pm, mut pid, mut pt, mut h, mut po, mut u, mut pa, mut ud) = (
+            proxy_method,
+            proxy_id.to_string(),
             proxy_type.to_string(),
             host.to_string(),
             port,
@@ -1146,8 +1239,11 @@ impl Database {
             pass.to_string(),
             udp,
         );
-        if proxy_method == 3 && !proxy_id.is_empty() {
-            let px = self.bound_proxy(actor, proxy_id)?;
+        Self::normalize_profile_proxy(
+            &mut pm, &mut pid, &mut pt, &mut h, &mut po, &mut u, &mut pa, &mut ud,
+        );
+        if pm == 3 && !pid.is_empty() {
+            let px = self.bound_proxy(actor, &pid)?;
             pt = px.proxy_type;
             h = px.host;
             po = px.port;
@@ -1164,7 +1260,7 @@ impl Database {
                 proxy_user_name=?, proxy_password=?, enable_socks5_udp=?
             WHERE id IN (SELECT id FROM allowed)
               AND (SELECT COUNT(*) FROM allowed) = (SELECT COUNT(*) FROM requested)");
-        let values: [postgres_db::SqlVal; 8] = [proxy_method.into(), proxy_id.into(), pt.into(), h.into(),
+        let values: [postgres_db::SqlVal; 8] = [pm.into(), pid.into(), pt.into(), h.into(),
             po.into(), u.into(), pa.into(), ud.into()];
         params.extend(values);
         let changed = self.conn.execute(&sql, &params)?;
@@ -1313,5 +1409,132 @@ impl Database {
             total_groups,
             total_proxies,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Database;
+
+    #[test]
+    fn empty_pool_proxy_normalizes_to_direct() {
+        let mut method = 3;
+        let mut proxy_id = "   ".to_string();
+        let mut proxy_type = "http".to_string();
+        let mut host = "1.2.3.4".to_string();
+        let mut port = 8080;
+        let mut user = "u".to_string();
+        let mut pass = "p".to_string();
+        let mut udp = true;
+
+        Database::normalize_profile_proxy(
+            &mut method,
+            &mut proxy_id,
+            &mut proxy_type,
+            &mut host,
+            &mut port,
+            &mut user,
+            &mut pass,
+            &mut udp,
+        );
+
+        assert_eq!(method, 2);
+        assert_eq!(proxy_id, "");
+        assert_eq!(proxy_type, "noproxy");
+        assert_eq!(host, "");
+        assert_eq!(port, 0);
+        assert_eq!(user, "");
+        assert_eq!(pass, "");
+        assert!(!udp);
+    }
+
+    #[test]
+    fn custom_noproxy_clears_stale_proxy_fields() {
+        let mut method = 2;
+        let mut proxy_id = "stale-id".to_string();
+        let mut proxy_type = "NoProxy".to_string();
+        let mut host = "1.2.3.4".to_string();
+        let mut port = 8080;
+        let mut user = "u".to_string();
+        let mut pass = "p".to_string();
+        let mut udp = true;
+
+        Database::normalize_profile_proxy(
+            &mut method,
+            &mut proxy_id,
+            &mut proxy_type,
+            &mut host,
+            &mut port,
+            &mut user,
+            &mut pass,
+            &mut udp,
+        );
+
+        assert_eq!(method, 2);
+        assert_eq!(proxy_id, "");
+        assert_eq!(proxy_type, "noproxy");
+        assert_eq!(host, "");
+        assert_eq!(port, 0);
+        assert_eq!(user, "");
+        assert_eq!(pass, "");
+        assert!(!udp);
+    }
+
+    #[test]
+    fn bound_pool_proxy_keeps_trimmed_id() {
+        let mut method = 3;
+        let mut proxy_id = " px-123 ".to_string();
+        let mut proxy_type = "noproxy".to_string();
+        let mut host = String::new();
+        let mut port = 0;
+        let mut user = String::new();
+        let mut pass = String::new();
+        let mut udp = false;
+
+        Database::normalize_profile_proxy(
+            &mut method,
+            &mut proxy_id,
+            &mut proxy_type,
+            &mut host,
+            &mut port,
+            &mut user,
+            &mut pass,
+            &mut udp,
+        );
+
+        assert_eq!(method, 3);
+        assert_eq!(proxy_id, "px-123");
+    }
+
+    #[test]
+    fn custom_proxy_clears_stale_pool_id_only() {
+        let mut method = 2;
+        let mut proxy_id = "stale-id".to_string();
+        let mut proxy_type = "socks5".to_string();
+        let mut host = "10.0.0.1".to_string();
+        let mut port = 1080;
+        let mut user = "alice".to_string();
+        let mut pass = "secret".to_string();
+        let mut udp = true;
+
+        Database::normalize_profile_proxy(
+            &mut method,
+            &mut proxy_id,
+            &mut proxy_type,
+            &mut host,
+            &mut port,
+            &mut user,
+            &mut pass,
+            &mut udp,
+        );
+
+        assert_eq!(method, 2);
+        assert_eq!(proxy_id, "");
+        assert_eq!(proxy_type, "socks5");
+        assert_eq!(host, "10.0.0.1");
+        assert_eq!(port, 1080);
+        assert_eq!(user, "alice");
+        assert_eq!(pass, "secret");
+        assert!(udp);
     }
 }

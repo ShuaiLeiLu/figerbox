@@ -265,6 +265,25 @@ func (s *Shell) Invoke(method string, params map[string]any) (map[string]any, er
 		defer s.authMu.RUnlock()
 		merged := map[string]any{"task": params["task"], "chosenCacheDir": s.chosenCacheDir}
 		return s.host.invoke(method, merged)
+	case "mcpCallTool":
+		s.authMu.RLock()
+		defer s.authMu.RUnlock()
+		merged := map[string]any{
+			"name":           params["name"],
+			"arguments":      params["arguments"],
+			"chosenCacheDir": s.chosenCacheDir,
+		}
+		return s.host.invoke(method, merged)
+	case "agentStartTurn":
+		s.authMu.RLock()
+		defer s.authMu.RUnlock()
+		merged := map[string]any{
+			"prompt":         params["prompt"],
+			"threadId":       params["threadId"],
+			"windowIds":      params["windowIds"],
+			"chosenCacheDir": s.chosenCacheDir,
+		}
+		return s.host.invoke(method, merged)
 	case "nativeRunRpa", "nativeRpaProgress", "nativeStopRpa":
 		s.authMu.RLock()
 		defer s.authMu.RUnlock()
@@ -294,7 +313,7 @@ func (s *Shell) Invoke(method string, params map[string]any) (map[string]any, er
 			s.pickedFile = ""
 		}
 		return result, err
-	case "kernelStatus", "downloadKernel", "deleteKernel", "fetchStoreExtension", "getLocalApiStatus":
+	case "kernelStatus", "downloadKernel", "deleteKernel", "fetchStoreExtension", "getLocalApiStatus", "mcpInfo", "mcpListTools", "mcpDetectClients", "mcpInstallClients", "mcpUninstallClient", "agentGetConfig", "agentSaveConfig", "agentListThreads", "agentGetThread", "agentDeleteThread", "agentGetMemory", "agentSaveMemory", "agentClearMemory", "agentListMemories", "agentPollRun", "agentRespondGate", "agentStopRun":
 		return s.host.invoke(method, params)
 	default:
 		return nil, errors.New("本机后台尚未支持此操作")

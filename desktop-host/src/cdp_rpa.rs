@@ -240,20 +240,43 @@ fn run_single_window(
                         .or_else(|| st["value"].as_i64())
                         .or_else(|| st["value"].as_str().and_then(|s| s.parse().ok()))
                         .unwrap_or(600);
-                    let _ = cdp_client::eval_on_page(
-                        &http_endpoint,
-                        &format!("window.scrollBy({{ top: {px}, behavior: 'smooth' }})"),
-                    )?;
+                    if cdp_client::dispatch_wheel(&http_endpoint, 640, 360, 0, px).is_err() {
+                        let _ = cdp_client::eval_isolated_on_page(
+                            &http_endpoint,
+                            "fingerbox_rpa",
+                            &format!("window.scrollBy({{ top: {px}, behavior: 'smooth' }})"),
+                        )?;
+                    }
                     log_step("info", &format!("步骤 {}: 滚动页面 {px}px", idx + 1));
                     host.cdp_rpa.sleep_interruptible(task_id, 800);
                 }
                 "click" => {
                     if let Some(selector) = st["selector"].as_str().filter(|s| !s.is_empty()) {
                         let sel = serde_json::to_string(selector)?;
-                        let _ = cdp_client::eval_on_page(
+                        let locate_script = format!(
+                            r#"(() => {{
+                              const el = document.querySelector({sel});
+                              if (!el) return null;
+                              el.scrollIntoView({{ block: 'center', inline: 'center' }});
+                              const r = el.getBoundingClientRect();
+                              if (r.width > 0 && r.height > 0) {{
+                                return {{ x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }};
+                              }}
+                              el.click();
+                              return {{ fallback: true }};
+                            }})()"#
+                        );
+                        let located = cdp_client::eval_isolated_on_page(
                             &http_endpoint,
-                            &format!("(() => {{ const el = document.querySelector({sel}); if (el) el.click(); return !!el; }})()"),
+                            "fingerbox_rpa",
+                            &locate_script,
                         )?;
+                        if let (Some(x), Some(y)) = (
+                            located.pointer("/result/value/x").and_then(Value::as_i64),
+                            located.pointer("/result/value/y").and_then(Value::as_i64),
+                        ) {
+                            let _ = cdp_client::dispatch_click(&http_endpoint, x, y);
+                        }
                         log_step("info", &format!("步骤 {}: 点击元素 {selector}", idx + 1));
                         host.cdp_rpa.sleep_interruptible(task_id, 600);
                     }
@@ -266,9 +289,10 @@ fn run_single_window(
                             .or_else(|| st["value"].as_str())
                             .unwrap_or("");
                         let val = serde_json::to_string(text)?;
-                        let _ = cdp_client::eval_on_page(
+                        let _ = cdp_client::eval_isolated_on_page(
                             &http_endpoint,
-                            &format!("(() => {{ const el = document.querySelector({sel}); if (el) {{ el.focus(); el.value = {val}; el.dispatchEvent(new Event('input', {{ bubbles: true }})); }} return !!el; }})()"),
+                            "fingerbox_rpa",
+                            &format!("(() => {{ const el = document.querySelector({sel}); if (el) {{ el.focus(); el.value = {val}; el.dispatchEvent(new Event('input', {{ bubbles: true }})); el.dispatchEvent(new Event('change', {{ bubbles: true }})); }} return !!el; }})()"),
                         )?;
                         log_step("info", &format!("步骤 {}: 填写元素 {selector}", idx + 1));
                         host.cdp_rpa.sleep_interruptible(task_id, 500);

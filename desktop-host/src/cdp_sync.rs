@@ -49,28 +49,38 @@ impl Default for CdpSynchronizer {
     }
 }
 
+const SYNC_WORLD_NAME: &str = "fingerbox_sync";
+
+// Runs strictly inside a dedicated CDP isolated world (`Page.createIsolatedWorld`),
+// so `globalThis` state is 100% invisible to the page's MAIN world (`Object.keys(window)`).
 const HOOK_SCRIPT: &str = r#"(() => {
-  if (window.__fbSyncHooked) return true;
-  window.__fbSyncHooked = true;
-  window.__fbSyncQ = [];
+  if (globalThis.__fbSyncHooked) return true;
+  globalThis.__fbSyncHooked = true;
+  globalThis.__fbSyncQ = [];
   document.addEventListener('click', (e) => {
-    window.__fbSyncQ.push({ t: 'click', x: Math.round(e.clientX), y: Math.round(e.clientY) });
+    globalThis.__fbSyncQ.push({ t: 'click', x: Math.round(e.clientX), y: Math.round(e.clientY) });
   }, true);
   document.addEventListener('wheel', (e) => {
-    window.__fbSyncQ.push({ t: 'wheel', dx: Math.round(e.deltaX), dy: Math.round(e.deltaY) });
+    globalThis.__fbSyncQ.push({
+      t: 'wheel',
+      x: Math.round(e.clientX || 0),
+      y: Math.round(e.clientY || 0),
+      dx: Math.round(e.deltaX),
+      dy: Math.round(e.deltaY),
+    });
   }, { capture: true, passive: true });
   document.addEventListener('input', (e) => {
     const el = e.target;
     if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
-      window.__fbSyncQ.push({ t: 'input', val: el.value || '', name: el.name || '', id: el.id || '', type: el.type || '' });
+      globalThis.__fbSyncQ.push({ t: 'input', val: el.value || '', name: el.name || '', id: el.id || '', type: el.type || '' });
     }
   }, true);
   return true;
 })()"#;
 
 const DRAIN_SCRIPT: &str = r#"(() => {
-  const q = window.__fbSyncQ || [];
-  window.__fbSyncQ = [];
+  const q = globalThis.__fbSyncQ || [];
+  globalThis.__fbSyncQ = [];
   return { url: location.href, events: q };
 })()"#;
 
@@ -169,7 +179,6 @@ impl CdpSynchronizer {
 
         // Stop any existing sync loop before starting new one
         let _ = host.cdp_sync.stop();
-        let _ = cdp_client::eval_on_page(&master_ep.http, HOOK_SCRIPT);
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let snapshot = {
@@ -191,6 +200,11 @@ impl CdpSynchronizer {
         let session_clone = request.session.clone();
 
         thread::spawn(move || {
+            // Keep one persistent isolated-world CDP session to the master page
+            // so listeners live completely outside the page's MAIN world without Runtime.enable.
+            let mut master_conn: Option<(String, cdp_client::CdpSession, i64)> = None;
+            let poll_timeout = Duration::from_secs(3);
+
             while !stop_flag.load(Ordering::Acquire) {
                 thread::sleep(Duration::from_millis(120));
                 if stop_flag.load(Ordering::Acquire) {
@@ -219,11 +233,37 @@ impl CdpSynchronizer {
                     break;
                 };
                 if master_info.http.is_empty() {
+                    master_conn = None;
                     continue;
                 }
-                let _ = cdp_client::eval_on_page(&master_info.http, HOOK_SCRIPT);
-                let Ok(res) = cdp_client::eval_on_page(&master_info.http, DRAIN_SCRIPT) else {
+                let Ok(Some(page_ws)) = cdp_client::first_page_ws(&master_info.http) else {
+                    master_conn = None;
                     continue;
+                };
+                if master_conn.as_ref().is_none_or(|(ws, _, _)| ws != &page_ws) {
+                    master_conn = match cdp_client::CdpSession::connect(&page_ws, poll_timeout) {
+                        Ok(mut sess) => match sess.create_isolated_world(SYNC_WORLD_NAME, poll_timeout) {
+                            Ok(ctx_id) => {
+                                let _ = sess.eval_in_context(ctx_id, HOOK_SCRIPT, poll_timeout);
+                                Some((page_ws, sess, ctx_id))
+                            }
+                            Err(_) => None,
+                        },
+                        Err(_) => None,
+                    };
+                }
+                let Some((_, sess, ctx_id)) = master_conn.as_mut() else {
+                    continue;
+                };
+                let res = match sess.eval_in_context(*ctx_id, HOOK_SCRIPT, poll_timeout)
+                    .and_then(|_| sess.eval_in_context(*ctx_id, DRAIN_SCRIPT, poll_timeout))
+                {
+                    Ok(v) if v.get("exceptionDetails").is_none() => v,
+                    _ => {
+                        // Document navigated or isolated context expired; recreate cleanly on next tick.
+                        master_conn = None;
+                        continue;
+                    }
                 };
                 let events = res
                     .pointer("/result/value/events")
@@ -250,16 +290,14 @@ impl CdpSynchronizer {
                                 Some("click") => {
                                     let x = ev.get("x").and_then(Value::as_i64).unwrap_or(0);
                                     let y = ev.get("y").and_then(Value::as_i64).unwrap_or(0);
-                                    let _ = cdp_client::dispatch_mouse(&follower_http, "mousePressed", x, y);
-                                    let _ = cdp_client::dispatch_mouse(&follower_http, "mouseReleased", x, y);
+                                    let _ = cdp_client::dispatch_click(&follower_http, x, y);
                                 }
                                 Some("wheel") => {
+                                    let x = ev.get("x").and_then(Value::as_i64).unwrap_or(640);
+                                    let y = ev.get("y").and_then(Value::as_i64).unwrap_or(360);
                                     let dx = ev.get("dx").and_then(Value::as_i64).unwrap_or(0);
                                     let dy = ev.get("dy").and_then(Value::as_i64).unwrap_or(0);
-                                    let _ = cdp_client::eval_on_page(
-                                        &follower_http,
-                                        &format!("window.scrollBy({dx}, {dy})"),
-                                    );
+                                    let _ = cdp_client::dispatch_wheel(&follower_http, x, y, dx, dy);
                                 }
                                 Some("input") => {
                                     let val = serde_json::to_string(
@@ -296,7 +334,11 @@ impl CdpSynchronizer {
                                           }}
                                         }})()"#
                                     );
-                                    let _ = cdp_client::eval_on_page(&follower_http, &script);
+                                    let _ = cdp_client::eval_isolated_on_page(
+                                        &follower_http,
+                                        SYNC_WORLD_NAME,
+                                        &script,
+                                    );
                                 }
                                 _ => {}
                             }
@@ -371,7 +413,7 @@ impl CdpSynchronizer {
                   return true;
                 }})()"#
             );
-            if cdp_client::eval_on_page(&ep.http, &script).is_ok() {
+            if cdp_client::eval_isolated_on_page(&ep.http, SYNC_WORLD_NAME, &script).is_ok() {
                 count += 1;
             }
         }

@@ -1,9 +1,9 @@
 import { desktopHost, isMyGoDesktop } from '../desktopHost';
 import React, { useEffect, useRef, useState } from 'react';
-import { Copy, Download, FolderOpen, Loader2, Plus, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
+import { Copy, Download, FolderOpen, Loader2, Plus, RefreshCw, Save, Sparkles, Trash2, Upload } from 'lucide-react';
 import { Card, confirmDialog, Field, PageHeader, SearchBox, Segment, SettingRow, Switch } from '../components/ui';
 import { api, getAuthToken, getBackendUrl, isProductionBuild } from '../api';
-import type { AppUpdateStatus, AutoFillCredential, ExtendedSettings, UserAccount } from '../types';
+import type { AppUpdateStatus, AutoFillCredential, ExtendedSettings, McpClientStatus, McpServerInfo, UserAccount } from '../types';
 
 interface SettingsPageProps {
   currentUser: UserAccount;
@@ -11,6 +11,7 @@ interface SettingsPageProps {
   updateStatus?: AppUpdateStatus | null;
   onOpenUpdateModal?: () => void;
   onOpenFavorites?: () => void;
+  onOpenAiAgent?: () => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -35,6 +36,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   updateStatus,
   onOpenUpdateModal,
   onOpenFavorites,
+  onOpenAiAgent,
   onNotify,
 }) => {
   const [topTab, setTopTab] = useState<'global' | 'windowPref' | 'bookmarks'>('global');
@@ -45,6 +47,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [loadError, setLoadError] = useState('');
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [localApiStatus, setLocalApiStatus] = useState<{ port: number; listening: boolean; error: string } | null>(null);
+  const [mcpInfo, setMcpInfo] = useState<McpServerInfo | null>(null);
+  const [mcpClientTab, setMcpClientTab] = useState<'claude' | 'codex' | 'cursor' | 'cli'>('claude');
+  const [mcpToolset, setMcpToolset] = useState<'safe' | 'core' | 'full'>('safe');
+  const [mcpClients, setMcpClients] = useState<McpClientStatus[]>([]);
+  const [mcpInstalling, setMcpInstalling] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // Add autofill credential inline state
@@ -79,6 +86,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       }
     };
     void refresh();
+    desktopHost?.mcpInfo?.().then(info => { if (active) setMcpInfo(info); }).catch(() => {});
+    desktopHost?.mcpDetectClients?.().then(res => { if (active) setMcpClients(res.clients || []); }).catch(() => {});
     return () => { active = false; clearTimeout(retry); };
   }, [onNotify]);
 
@@ -512,7 +521,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             )}
 
             {/* Network & Local API Auth */}
-            {matchSection('network', '网络 代理 Local API Token X-API-KEY 鉴权 端口 提取IP') && (
+            {matchSection('network', '网络 代理 Local API Token X-API-KEY 鉴权 端口 提取IP MCP AI Agent Claude Codex Cursor') && (
               <Card title={isProductionBuild ? '网络代理与 API' : '网络代理与 Local API 鉴权'} description={isProductionBuild ? undefined : "供 Playwright / Puppeteer / Selenium 自动化脚本通过本地 API 端口调用。"}>
                 <SettingRow
                   label="本机 Local API 地址"
@@ -619,6 +628,226 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </div>
               </Card>
             )}
+
+            {/* AI Agent & MCP Server Integration */}
+            {matchSection('network', 'AI Agent MCP Claude Code Codex Cursor Antigravity Windsurf CLI 助手 工具 控窗') && (() => {
+              const port = mcpInfo?.port || localApiStatus?.port || 54345;
+              const exePath = mcpInfo?.executablePath || 'fingerbox-host';
+              const httpUrl = mcpInfo?.httpUrl || `http://127.0.0.1:${port}/mcp`;
+              const snippets = {
+                claude: `claude mcp add fingerbox -- "${exePath}" --mcp --port ${port} --toolset ${mcpToolset}`,
+                codex: `[mcp_servers.fingerbox]\ncommand = "${exePath.replace(/\\/g, '\\\\')}"\nargs = ["--mcp", "--port", "${port}", "--toolset", "${mcpToolset}"]`,
+                cursor: JSON.stringify(
+                  {
+                    mcpServers: {
+                      fingerbox: {
+                        command: exePath,
+                        args: ['--mcp', '--port', String(port), '--toolset', mcpToolset],
+                      },
+                    },
+                  },
+                  null,
+                  2,
+                ),
+                cli: `# 1. 一键给本机已安装的 Coding Agent 写入 MCP + SKILL.md\n"${exePath}" --install-mcp --toolset ${mcpToolset} --port ${port}\n\n# 2. 单次批量控窗执行（加 --draft-only 物理拦截发布/提交/支付）\n"${exePath}" --cli run <windowId> --draft-only <<'EOF'\n[\n  {"type": "open_or_reuse", "url": "https://example.com"},\n  {"type": "snapshot"}\n]\nEOF`,
+              };
+              const copyText = (text: string, label: string) => {
+                navigator.clipboard?.writeText(text);
+                onNotify(`已复制 ${label}`, 'success');
+              };
+              const installTargets = async (clients?: string[]) => {
+                if (!desktopHost?.mcpInstallClients) {
+                  onNotify('请在桌面客户端中使用一键装配功能', 'error');
+                  return;
+                }
+                setMcpInstalling(true);
+                try {
+                  const res = await desktopHost.mcpInstallClients({
+                    clients,
+                    toolset: mcpToolset,
+                    installSkill: true,
+                  });
+                  setMcpClients(res.clients || []);
+                  const okCount = (res.installed || []).filter((r) => r.ok).length;
+                  onNotify(
+                    okCount > 0
+                      ? `已成功为 ${okCount} 个 AI 客户端写入 FingerBox MCP 与 SKILL.md（档位：${mcpToolset}）`
+                      : '未检测到可写入的目标客户端目录',
+                    okCount > 0 ? 'success' : 'info',
+                  );
+                } catch (err) {
+                  onNotify(`一键装配失败: ${String((err as Error).message || err)}`, 'error');
+                } finally {
+                  setMcpInstalling(false);
+                }
+              };
+              const uninstallTarget = async (clientId: string) => {
+                if (!desktopHost?.mcpUninstallClient) return;
+                setMcpInstalling(true);
+                try {
+                  const res = await desktopHost.mcpUninstallClient(clientId);
+                  setMcpClients(res.clients || []);
+                  onNotify(`已移除 ${clientId} 的 FingerBox MCP 配置`, 'info');
+                } catch (err) {
+                  onNotify(`移除失败: ${String((err as Error).message || err)}`, 'error');
+                } finally {
+                  setMcpInstalling(false);
+                }
+              };
+              return (
+                <Card
+                  title="AI Agent 与 MCP 服务接入"
+                  description="原生内置 Rust MCP Server（39 个隔离控窗与页面工具），复用团队 RBAC 权限，支持内置 Side Agent 与外部 Coding Agent 双轨协同。"
+                  action={
+                    <div className="flex items-center gap-2">
+                      {desktopHost?.mcpInstallClients && (
+                        <button
+                          type="button"
+                          disabled={mcpInstalling}
+                          onClick={() => void installTargets(undefined)}
+                          className="btn btn-pearl"
+                        >
+                          {mcpInstalling ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                          一键装配本机 Agent
+                        </button>
+                      )}
+                      {onOpenAiAgent && (
+                        <button type="button" onClick={onOpenAiAgent} className="btn btn-primary">
+                          <Sparkles className="w-3.5 h-3.5" /> 打开内置 AI 助手
+                        </button>
+                      )}
+                    </div>
+                  }
+                >
+                  <SettingRow
+                    label="Streamable HTTP MCP 端点"
+                    desc="与 Local API 共享本机回环监听端口，支持 ?toolset=safe|core|full&draftOnly=1。"
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="tag font-mono">{httpUrl}</span>
+                      <button
+                        type="button"
+                        onClick={() => copyText(httpUrl, 'MCP HTTP 地址')}
+                        className="btn btn-pearl !h-7 !px-2.5 !text-micro"
+                      >
+                        <Copy className="w-3 h-3" /> 复制
+                      </button>
+                    </div>
+                  </SettingRow>
+                  <SettingRow
+                    label="外部 Agent 默认权限档位（Toolset）"
+                    desc="safe 最小权限（隐藏 JS 注入/Cookie/清缓存）；core 含抓包与 JS；full 开放全部 39 个工具。"
+                  >
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={mcpToolset}
+                        onChange={(e) => setMcpToolset(e.target.value as 'safe' | 'core' | 'full')}
+                        className="field !h-8 !text-fine"
+                      >
+                        <option value="safe">safe（最小权限 · {mcpInfo?.safeToolCount || 35} 工具）</option>
+                        <option value="core">core（开发调试 · {mcpInfo?.coreToolCount || 38} 工具）</option>
+                        <option value="full">full（完整权限 · {mcpInfo?.toolCount || 39} 工具）</option>
+                      </select>
+                    </div>
+                  </SettingRow>
+
+                  {/* Auto-Detected External AI Clients One-Click Grid */}
+                  {mcpClients.length > 0 && (
+                    <div className="pt-2 space-y-2 border-t border-divider">
+                      <div className="text-micro text-ink-60 font-medium">
+                        本机外部 Coding Agent 检测与一键装配（同时写入 MCP 配置与 SKILL.md）
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                        {mcpClients.map((c) => (
+                          <div
+                            key={c.id}
+                            className="px-3 py-2 rounded-sm bg-parchment/70 border border-black/[0.06] flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 text-fine font-medium text-ink">
+                                <span className="truncate">{c.name}</span>
+                                {c.installed ? (
+                                  <span className="px-1.5 py-0.5 rounded-xs bg-success-soft text-success-dark text-[10px]">
+                                    已装配 ({c.toolset || 'full'})
+                                  </span>
+                                ) : c.detected ? (
+                                  <span className="px-1.5 py-0.5 rounded-xs bg-primary-soft text-primary text-[10px]">
+                                    已检测到
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] text-ink-40">未安装</span>
+                                )}
+                              </div>
+                              <div className="text-[11px] font-mono text-ink-50 truncate" title={c.configPath}>
+                                {c.configPath}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={mcpInstalling}
+                                onClick={() => void installTargets([c.id])}
+                                className="btn btn-pearl !h-7 !px-2 !text-micro"
+                              >
+                                {c.installed ? '更新' : '装配'}
+                              </button>
+                              {c.installed && (
+                                <button
+                                  type="button"
+                                  disabled={mcpInstalling}
+                                  onClick={() => void uninstallTarget(c.id)}
+                                  className="btn btn-pearl !h-7 !px-2 !text-micro text-danger"
+                                >
+                                  移除
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="pt-2 space-y-2 border-t border-divider">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-1.5">
+                        {(
+                          [
+                            ['claude', 'Claude Code'],
+                            ['codex', 'OpenAI Codex'],
+                            ['cursor', 'Cursor / Antigravity'],
+                            ['cli', 'CLI 批量执行'],
+                          ] as const
+                        ).map(([k, label]) => (
+                          <button
+                            key={k}
+                            type="button"
+                            onClick={() => setMcpClientTab(k)}
+                            className={`px-2.5 py-1 rounded-xs text-micro ${
+                              mcpClientTab === k
+                                ? 'bg-primary text-white font-medium'
+                                : 'bg-parchment text-ink-80 hover:bg-black/[0.06]'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => copyText(snippets[mcpClientTab], 'MCP / CLI 配置')}
+                        className="btn btn-pearl !h-7 !px-2.5 !text-micro"
+                      >
+                        <Copy className="w-3 h-3" /> 复制
+                      </button>
+                    </div>
+                    <pre className="p-3 rounded-sm bg-parchment border border-black/[0.06] font-mono text-micro text-ink-80 overflow-x-auto whitespace-pre">
+                      {snippets[mcpClientTab]}
+                    </pre>
+                  </div>
+                </Card>
+              );
+            })()}
             </div>
           </div>
         </div>
