@@ -1,0 +1,2723 @@
+//! Main GPUI Root View (`FingerBoxApp`): glossy TopBar with redesigned vector logo,
+//! collapsible frosted Sidebar, fluid page switcher, Toast host, and complete
+//! BackendClient + in-process EmbeddedHost business logic.
+
+use crate::{
+    api::BackendClient,
+    assets::LOGO_SVG_PATH,
+    models::*,
+    shell::{LocalAuthStore, WindowBehavior, APP_VERSION},
+    theme::{self, ambient_canvas, glass_btn, glossy_primary_btn, status_pill},
+    updater::AppUpdater,
+};
+use fingerbox_host::EmbeddedHost;
+use gpui::{
+    div, prelude::FluentBuilder as _, px, rgb, rgba, svg, Animation, AnimationExt, AppContext,
+    Context, Entity, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render,
+    SharedString, StatefulInteractiveElement, Styled, Window,
+};
+use gpui_component::input::InputState;
+use serde_json::{json, Value};
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
+
+#[derive(Clone)]
+pub struct ToastItem {
+    pub id: u64,
+    pub msg: String,
+    pub kind: &'static str, // "success" | "error" | "info"
+}
+
+/// Lazily allocated inputs for the Create/Edit Profile modal (dropped on close to save memory).
+pub struct ProfileModalInputs {
+    pub name: Entity<InputState>,
+    pub url: Entity<InputState>,
+    pub proxy_type: Entity<InputState>,
+    pub proxy_host: Entity<InputState>,
+    pub proxy_port: Entity<InputState>,
+    pub proxy_user: Entity<InputState>,
+    pub proxy_pass: Entity<InputState>,
+    pub os: Entity<InputState>,
+    pub remark: Entity<InputState>,
+}
+
+/// Lazily allocated inputs for the Batch Create modal.
+pub struct BatchCreateInputs {
+    pub count: Entity<InputState>,
+    pub prefix: Entity<InputState>,
+    pub url: Entity<InputState>,
+}
+
+/// Lazily allocated inputs for the Feedback modal.
+pub struct FeedbackInputs {
+    pub title: Entity<InputState>,
+    pub desc: Entity<InputState>,
+}
+
+pub struct FingerBoxApp {
+    pub api: Arc<BackendClient>,
+    pub host: EmbeddedHost,
+    pub updater: Arc<AppUpdater>,
+    pub data_dir: PathBuf,
+    pub auth_store: LocalAuthStore,
+    pub window_behavior: WindowBehavior,
+
+    // Auth & Navigation
+    pub user: Option<UserAccount>,
+    pub active_tab: NavTab,
+    pub sidebar_collapsed: bool,
+
+    // Login state
+    pub login_register_mode: bool,
+    pub login_require_2fa: bool,
+    pub login_busy: bool,
+    pub login_error: String,
+    pub login_server_input: Entity<InputState>,
+    pub login_user_input: Entity<InputState>,
+    pub login_name_input: Entity<InputState>,
+    pub login_pass_input: Entity<InputState>,
+    pub login_totp_input: Entity<InputState>,
+
+    // Live Data State
+    pub overview: DashboardOverview,
+    pub kernel: Option<KernelStatus>,
+    pub local_api_status_text: String,
+    pub update_status: AppUpdateStatus,
+
+    pub browsers: Vec<BrowserProfile>,
+    pub browsers_total: usize,
+    pub browser_filter_group: String,
+    pub selected_browser_ids: HashSet<String>,
+    pub opening_browser_ids: HashSet<String>,
+    pub opened_windows: Vec<OpenedWindowInfo>,
+    pub browser_search_input: Entity<InputState>,
+
+    pub groups: Vec<Group>,
+    pub group_name_input: Entity<InputState>,
+    pub group_remark_input: Entity<InputState>,
+
+    pub proxies: Vec<ProxyItem>,
+    pub proxy_type_input: Entity<InputState>,
+    pub proxy_line_input: Entity<InputState>,
+
+    pub sync_status: SyncStatus,
+    pub sync_master_id: String,
+    pub sync_url_input: Entity<InputState>,
+    pub sync_text_input: Entity<InputState>,
+
+    pub rpa_tasks: Vec<RpaTask>,
+    pub rpa_logs: Vec<RpaLogItem>,
+    pub rpa_name_input: Entity<InputState>,
+    pub rpa_url_input: Entity<InputState>,
+    pub rpa_cron_input: Entity<InputState>,
+
+    pub extensions: Vec<ExtensionItem>,
+    pub ext_store_url_input: Entity<InputState>,
+
+    pub bookmarks: Vec<BookmarkItem>,
+    pub bookmark_title_input: Entity<InputState>,
+    pub bookmark_url_input: Entity<InputState>,
+
+    pub team_users: Vec<UserAccount>,
+    pub roles: Vec<Role>,
+    pub emp_user_input: Entity<InputState>,
+    pub emp_name_input: Entity<InputState>,
+    pub emp_pass_input: Entity<InputState>,
+
+    pub recycled: Vec<RecycledProfile>,
+
+    pub logs: Vec<OperationLogItem>,
+    pub log_kind: String,
+    pub log_search_input: Entity<InputState>,
+
+    pub ext_settings: ExtendedSettings,
+    pub memory_pool: MemoryPoolStatus,
+
+    // Lazily allocated Modals & AI Agent Drawer (0 bytes when closed)
+    pub editing_profile_id: Option<String>,
+    pub profile_modal: Option<ProfileModalInputs>,
+    pub batch_create_modal: Option<BatchCreateInputs>,
+
+    pub kernel_modal_open: bool,
+    pub update_modal_open: bool,
+    pub feedback_modal: Option<FeedbackInputs>,
+
+    pub ai_drawer_open: bool,
+    pub agent_running: bool,
+    pub agent_thread_id: Option<String>,
+    pub agent_messages: Vec<AgentDisplayMessage>,
+    pub agent_prompt_input: Option<Entity<InputState>>,
+
+    // Toast stack
+    pub toasts: Vec<ToastItem>,
+    toast_seq: u64,
+}
+
+impl FingerBoxApp {
+    pub fn new(
+        api: Arc<BackendClient>,
+        host: EmbeddedHost,
+        updater: Arc<AppUpdater>,
+        data_dir: PathBuf,
+        auth_store: LocalAuthStore,
+        window_behavior: WindowBehavior,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let base_url = api.base_url();
+        let update_status = updater.status(0);
+
+        let app = Self {
+            api,
+            host,
+            updater,
+            data_dir,
+            auth_store,
+            window_behavior,
+            user: None,
+            active_tab: NavTab::Browsers,
+            sidebar_collapsed: false,
+            login_register_mode: false,
+            login_require_2fa: false,
+            login_busy: false,
+            login_error: String::new(),
+            login_server_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("https://your-server/fingerbox")
+                    .default_value(base_url)
+            }),
+            login_user_input: cx.new(|cx| InputState::new(window, cx).placeholder("请输入用户名")),
+            login_name_input: cx.new(|cx| InputState::new(window, cx).placeholder("团队/个人昵称")),
+            login_pass_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("请输入密码")
+                    .masked(true)
+            }),
+            login_totp_input: cx.new(|cx| InputState::new(window, cx).placeholder("6 位动态验证码")),
+
+            overview: DashboardOverview::default(),
+            kernel: None,
+            local_api_status_text: "127.0.0.1:54345".into(),
+            update_status,
+
+            browsers: Vec::new(),
+            browsers_total: 0,
+            browser_filter_group: String::new(),
+            selected_browser_ids: HashSet::new(),
+            opening_browser_ids: HashSet::new(),
+            opened_windows: Vec::new(),
+            browser_search_input: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("搜索窗口名称、序号、备注或 IP...")
+            }),
+
+            groups: Vec::new(),
+            group_name_input: cx.new(|cx| InputState::new(window, cx).placeholder("新分组名称")),
+            group_remark_input: cx.new(|cx| InputState::new(window, cx).placeholder("分组备注（可选）")),
+
+            proxies: Vec::new(),
+            proxy_type_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("socks5")
+                    .default_value("socks5")
+            }),
+            proxy_line_input: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("host:port:user:pass 或 socks5://user:pass@host:port")
+            }),
+
+            sync_status: SyncStatus::default(),
+            sync_master_id: String::new(),
+            sync_url_input: cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com")),
+            sync_text_input: cx.new(|cx| InputState::new(window, cx).placeholder("输入要同步广播到所有窗口的文本")),
+
+            rpa_tasks: Vec::new(),
+            rpa_logs: Vec::new(),
+            rpa_name_input: cx.new(|cx| InputState::new(window, cx).placeholder("任务名称")),
+            rpa_url_input: cx.new(|cx| InputState::new(window, cx).placeholder("目标网址（如 https://www.google.com）")),
+            rpa_cron_input: cx.new(|cx| InputState::new(window, cx).placeholder("Cron（可选，如 0 9 * * *）")),
+
+            extensions: Vec::new(),
+            ext_store_url_input: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("粘贴 Chrome 应用商店链接或扩展 ID")
+            }),
+
+            bookmarks: Vec::new(),
+            bookmark_title_input: cx.new(|cx| InputState::new(window, cx).placeholder("书签标题")),
+            bookmark_url_input: cx.new(|cx| InputState::new(window, cx).placeholder("https://...")),
+
+            team_users: Vec::new(),
+            roles: Vec::new(),
+            emp_user_input: cx.new(|cx| InputState::new(window, cx).placeholder("登录账号")),
+            emp_name_input: cx.new(|cx| InputState::new(window, cx).placeholder("成员姓名")),
+            emp_pass_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("初始密码")
+                    .masked(true)
+            }),
+
+            recycled: Vec::new(),
+            logs: Vec::new(),
+            log_kind: "action".into(),
+            log_search_input: cx.new(|cx| InputState::new(window, cx).placeholder("按关键词筛选日志...")),
+            ext_settings: ExtendedSettings::default(),
+            memory_pool: MemoryPoolStatus::default(),
+
+            editing_profile_id: None,
+            profile_modal: None,
+            batch_create_modal: None,
+
+            kernel_modal_open: false,
+            update_modal_open: false,
+            feedback_modal: None,
+
+            ai_drawer_open: false,
+            agent_running: false,
+            agent_thread_id: None,
+            agent_messages: Vec::new(),
+            agent_prompt_input: None,
+
+            toasts: Vec::new(),
+            toast_seq: 0,
+        };
+
+        // Attempt auto-login if a saved session token exists
+        if !app.api.token().is_empty() {
+            let api = Arc::clone(&app.api);
+            cx.spawn(async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { api.me() })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Ok(u) = res {
+                        this.user = Some(u);
+                        this.refresh_all_bg(cx);
+                    } else {
+                        this.api.set_token("");
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+
+        app
+    }
+
+    // ── Toast notifications ─────────────────────────────────────────────────
+
+    pub fn notify(&mut self, msg: impl Into<String>, kind: &'static str, cx: &mut Context<Self>) {
+        self.toast_seq += 1;
+        let id = self.toast_seq;
+        self.toasts.push(ToastItem {
+            id,
+            msg: msg.into(),
+            kind,
+        });
+        if self.toasts.len() > 4 {
+            self.toasts.remove(0);
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(3600)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.toasts.retain(|t| t.id != id);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ── Auth actions ────────────────────────────────────────────────────────
+
+    pub fn submit_login_or_register(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let server = self.login_server_input.read(cx).value().to_string();
+        let username = self.login_user_input.read(cx).value().trim().to_owned();
+        let password = self.login_pass_input.read(cx).value().to_string();
+        let name = self.login_name_input.read(cx).value().trim().to_owned();
+        let totp = self.login_totp_input.read(cx).value().trim().to_owned();
+        if username.is_empty() || password.is_empty() {
+            self.login_error = "请输入用户名和密码".into();
+            cx.notify();
+            return;
+        }
+        if !server.trim().is_empty() {
+            self.api.set_base_url(&server);
+            self.auth_store.server_url = self.api.base_url();
+        }
+        self.login_busy = true;
+        self.login_error.clear();
+        cx.notify();
+
+        let is_reg = self.login_register_mode;
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    if is_reg {
+                        api.register(&username, &password, &name)
+                    } else {
+                        api.login(&username, &password, Some(&totp))
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.login_busy = false;
+                match res {
+                    Ok(val) => {
+                        if val["require2fa"].as_bool() == Some(true) {
+                            this.login_require_2fa = true;
+                            this.login_error = "请输入双因素认证 (2FA) 动态验证码".into();
+                            cx.notify();
+                            return;
+                        }
+                        let token = val["token"].as_str().unwrap_or("").to_owned();
+                        let user: Option<UserAccount> =
+                            serde_json::from_value(val["user"].clone()).ok();
+                        if let (false, Some(u)) = (token.is_empty(), user) {
+                            this.complete_login(token, u, cx);
+                        } else {
+                            this.login_error = "登录响应缺少用户信息".into();
+                        }
+                    }
+                    Err(e) => {
+                        this.login_error = e;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn login_with_saved_account(
+        &mut self,
+        acc: SavedAccount,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !acc.server_url.is_empty() {
+            self.api.set_base_url(&acc.server_url);
+        }
+        self.api.set_token(&acc.token);
+        self.login_busy = true;
+        self.login_error.clear();
+        cx.notify();
+
+        let api = Arc::clone(&self.api);
+        let token = acc.token;
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.me() }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.login_busy = false;
+                match res {
+                    Ok(u) => this.complete_login(token, u, cx),
+                    Err(e) => {
+                        this.api.set_token("");
+                        this.login_error = format!("已保存会话已失效：{e}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn complete_login(&mut self, token: String, user: UserAccount, cx: &mut Context<Self>) {
+        self.api.set_token(&token);
+        self.auth_store.active_token = token.clone();
+        self.auth_store.server_url = self.api.base_url();
+        self.auth_store
+            .saved_accounts
+            .retain(|a| a.username != user.username);
+        self.auth_store.saved_accounts.insert(
+            0,
+            SavedAccount {
+                username: user.username.clone(),
+                name: user.name.clone(),
+                role_name: user.role_badge().into(),
+                token,
+                server_url: self.api.base_url(),
+            },
+        );
+        self.auth_store.saved_accounts.truncate(8);
+        let _ = self.auth_store.save(&self.data_dir);
+        self.user = Some(user);
+        self.login_require_2fa = false;
+        self.notify("登录成功，已连接纯 Rust 本机引擎", "success", cx);
+        self.refresh_all_bg(cx);
+    }
+
+    pub fn logout(&mut self, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        cx.background_executor()
+            .spawn(async move {
+                let _ = api.logout();
+            })
+            .detach();
+        self.api.set_token("");
+        self.auth_store.active_token.clear();
+        let _ = self.auth_store.save(&self.data_dir);
+        self.user = None;
+        self.notify("已安全退出登录", "info", cx);
+        cx.notify();
+    }
+
+    // ── Navigation & Data Loading ───────────────────────────────────────────
+
+    pub fn select_tab(&mut self, tab: NavTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.active_tab = tab;
+        match tab {
+            NavTab::Dashboard => self.refresh_all_bg(cx),
+            NavTab::Browsers => self.load_browsers(window, cx),
+            NavTab::Synchronizer => self.refresh_opened_windows(cx),
+            NavTab::Rpa => self.load_rpa_tasks(cx),
+            NavTab::Groups => self.load_groups(cx),
+            NavTab::Proxies => self.load_proxies(cx),
+            NavTab::Extensions => self.load_extensions(cx),
+            NavTab::Bookmarks => self.load_bookmarks(cx),
+            NavTab::Employees => self.load_team(cx),
+            NavTab::Recycle => self.load_recycle(cx),
+            NavTab::Logs => self.load_logs(cx),
+            NavTab::Settings => self.load_settings(cx),
+        }
+        cx.notify();
+    }
+
+    pub fn refresh_all_data(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_all_bg(cx);
+        self.notify("正在刷新工作台数据...", "info", cx);
+    }
+
+    pub fn refresh_all_bg(&mut self, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        let host = self.host.clone();
+        let token = api.token();
+        let group = self.browser_filter_group.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let ov = api.dashboard_overview().ok();
+                    let groups = api.list_groups().ok().map(|p| p.list).unwrap_or_default();
+                    let browsers = api.list_browsers(0, 50, &group, "", None).ok();
+                    let proxies = api.list_proxies("").ok().map(|p| p.list).unwrap_or_default();
+                    let kernel_val = host.invoke("kernelStatus", json!({}), &token, "").ok();
+                    let local_api_val = host.invoke("getLocalApiStatus", json!({}), &token, "").ok();
+                    let opened_val = host.invoke("nativeListOpened", json!({}), &token, "").ok();
+                    let sync_val = host.invoke("syncStatus", json!({}), &token, "").ok();
+                    let mem_val = host.invoke("memoryPoolStatus", json!({}), &token, "").ok();
+                    (ov, groups, browsers, proxies, kernel_val, local_api_val, opened_val, sync_val, mem_val)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let (ov, groups, browsers, proxies, kernel_val, local_api_val, opened_val, sync_val, mem_val) = res;
+                if let Some(o) = ov {
+                    this.overview = o;
+                }
+                this.groups = groups;
+                if let Some(bp) = browsers {
+                    this.browsers = bp.list;
+                    this.browsers_total = bp.total_num;
+                }
+                this.proxies = proxies;
+                if let Some(kv) = kernel_val {
+                    this.kernel = serde_json::from_value(kv).ok();
+                }
+                if let Some(la) = local_api_val {
+                    if let Some(port) = la["port"].as_u64() {
+                        let ok = la["listening"].as_bool().unwrap_or(false);
+                        this.local_api_status_text = if ok {
+                            format!("127.0.0.1:{port} (在线)")
+                        } else {
+                            format!("端口 {port} (未监听)")
+                        };
+                    }
+                }
+                if let Some(ov_w) = opened_val {
+                    if let Ok(list) = serde_json::from_value::<Vec<OpenedWindowInfo>>(ov_w["windows"].clone()) {
+                        this.opened_windows = list;
+                    }
+                }
+                if let Some(sv) = sync_val {
+                    if let Ok(st) = serde_json::from_value::<SyncStatus>(sv) {
+                        this.sync_status = st;
+                    }
+                }
+                if let Some(mv) = mem_val {
+                    if let Ok(mp) = serde_json::from_value::<MemoryPoolStatus>(mv) {
+                        this.memory_pool = mp;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn load_browsers(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let kw = self.browser_search_input.read(cx).value().trim().to_owned();
+        let group = self.browser_filter_group.clone();
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { api.list_browsers(0, 50, &group, &kw, None) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(p) => {
+                        this.browsers = p.list;
+                        this.browsers_total = p.total_num;
+                    }
+                    Err(e) => this.notify(e, "error", cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn refresh_opened_windows(&mut self, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let w = host.invoke("nativeListOpened", json!({}), &token, "");
+                    let s = host.invoke("syncStatus", json!({}), &token, "");
+                    (w, s)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(v) = res.0 {
+                    if let Ok(list) = serde_json::from_value::<Vec<OpenedWindowInfo>>(v["windows"].clone()) {
+                        this.opened_windows = list;
+                    }
+                }
+                if let Ok(v) = res.1 {
+                    if let Ok(st) = serde_json::from_value::<SyncStatus>(v) {
+                        this.sync_status = st;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ── Browser lifecycle via EmbeddedHost ──────────────────────────────────
+
+    pub fn open_browser(&mut self, id: String, _window: &mut Window, cx: &mut Context<Self>) {
+        self.opening_browser_ids.insert(id.clone());
+        cx.notify();
+        let host = self.host.clone();
+        let token = self.api.token();
+        let cache = self.auth_store.chosen_cache_dir.clone();
+        let id_c = id.clone();
+        cx.spawn(async move |this, cx| {
+            let res: Result<Value, String> = cx
+                .background_executor()
+                .spawn(async move {
+                    let queued = host
+                        .invoke(
+                            "nativeQueueOpen",
+                            json!({ "ids": [&id_c], "args": [], "chosenCacheDir": &cache }),
+                            &token,
+                            &cache,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let ticket = queued["ticket"].as_str().unwrap_or("").to_owned();
+                    loop {
+                        let prog = host
+                            .invoke("nativeOpeningProgress", json!({ "ticket": &ticket }), &token, &cache)
+                            .map_err(|e| e.to_string())?;
+                        if prog["done"].as_bool() == Some(true) {
+                            if let Some(err) = prog["errors"].as_array().and_then(|a| a.first()) {
+                                return Err(err["message"].as_str().unwrap_or("启动窗口失败").to_owned());
+                            }
+                            return Ok(prog);
+                        }
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.opening_browser_ids.remove(&id);
+                match res {
+                    Ok(_) => {
+                        this.notify("浏览器窗口已启动", "success", cx);
+                        this.refresh_all_bg(cx);
+                    }
+                    Err(e) => this.notify(e, "error", cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn batch_open_browsers(&mut self, ids: Vec<String>, _window: &mut Window, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        for id in &ids {
+            self.opening_browser_ids.insert(id.clone());
+        }
+        cx.notify();
+        let host = self.host.clone();
+        let token = self.api.token();
+        let cache = self.auth_store.chosen_cache_dir.clone();
+        let ids_c = ids.clone();
+        cx.spawn(async move |this, cx| {
+            let res: Result<usize, String> = cx
+                .background_executor()
+                .spawn(async move {
+                    let queued = host
+                        .invoke(
+                            "nativeQueueOpen",
+                            json!({ "ids": &ids_c, "args": [], "chosenCacheDir": &cache }),
+                            &token,
+                            &cache,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let ticket = queued["ticket"].as_str().unwrap_or("").to_owned();
+                    loop {
+                        let prog = host
+                            .invoke("nativeOpeningProgress", json!({ "ticket": &ticket }), &token, &cache)
+                            .map_err(|e| e.to_string())?;
+                        if prog["done"].as_bool() == Some(true) {
+                            let n = prog["opened"].as_array().map(|a| a.len()).unwrap_or(0);
+                            return Ok(n);
+                        }
+                        std::thread::sleep(Duration::from_millis(300));
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                for id in &ids {
+                    this.opening_browser_ids.remove(id);
+                }
+                match res {
+                    Ok(n) => {
+                        this.notify(format!("批量打开完成：已启动 {n} 个窗口"), "success", cx);
+                        this.refresh_all_bg(cx);
+                    }
+                    Err(e) => this.notify(e, "error", cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn close_browser(&mut self, id: String, _window: &mut Window, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        let cache = self.auth_store.chosen_cache_dir.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke("nativeCloseWindow", json!({ "id": id, "chosenCacheDir": &cache }), &token, &cache)
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(_) => {
+                        this.notify("窗口已关闭", "info", cx);
+                        this.refresh_all_bg(cx);
+                    }
+                    Err(e) => this.notify(e, "error", cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn close_all_browsers(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        let cache = self.auth_store.chosen_cache_dir.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke("nativeCloseAllWindows", json!({ "chosenCacheDir": &cache }), &token, &cache)
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(_) => {
+                        this.notify("已关闭所有运行中的浏览器窗口", "info", cx);
+                        this.refresh_all_bg(cx);
+                    }
+                    Err(e) => this.notify(e, "error", cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn bring_browser_to_front(&mut self, id: String, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke("nativeBringToFront", json!({ "id": id }), &token, "")
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(e) = res {
+                    this.notify(e, "error", cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn arrange_windows_flexable(&mut self, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke("arrangeFlexable", json!({ "seqlist": [], "orderBy": "asc" }), &token, "")
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(v) => this.notify(
+                    format!("已自动平铺排列 {} 个窗口", v["arranged"].as_u64().unwrap_or(0)),
+                    "success",
+                    cx,
+                ),
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn clear_browser_caches(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        let cache = self.auth_store.chosen_cache_dir.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke(
+                        "clearCache",
+                        json!({ "ids": ids, "exceptExtensions": false, "chosenCacheDir": &cache }),
+                        &token,
+                        &cache,
+                    )
+                    .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => this.notify("已清理所选窗口本地缓存", "success", cx),
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn clone_single_browser(&mut self, id: String, _window: &mut Window, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { api.clone_browser(&id, 1, true) })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("已克隆窗口并生成全新随机指纹", "success", cx);
+                    this.refresh_all_bg(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn recycle_browsers(&mut self, ids: Vec<String>, _window: &mut Window, cx: &mut Context<Self>) {
+        // Optimistic UI removal for instant tactile response
+        let remove_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        self.browsers.retain(|b| !remove_set.contains(b.id.as_str()));
+        self.selected_browser_ids.retain(|id| !remove_set.contains(id.as_str()));
+        cx.notify();
+
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { api.recycle_browsers(&ids) })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("已移入窗口回收站", "info", cx);
+                    this.refresh_all_bg(cx);
+                }
+                Err(e) => {
+                    this.notify(e, "error", cx);
+                    this.refresh_all_bg(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    // ── Two-Tier Memory Pool (Tier-1 CDP Light Freeze + Tier-2 Hibernation) ─
+
+    pub fn refresh_memory_pool(&mut self, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { host.invoke("memoryPoolStatus", json!({}), &token, "") })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(v) = res {
+                    if let Ok(mp) = serde_json::from_value::<MemoryPoolStatus>(v) {
+                        this.memory_pool = mp;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_memory_governor(&mut self, cx: &mut Context<Self>) {
+        let next = !self.memory_pool.config.enabled;
+        self.memory_pool.config.enabled = next;
+        cx.notify();
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke("memoryPoolSaveConfig", json!({ "enabled": next }), &token, "")
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(v) => {
+                    if let Ok(mp) = serde_json::from_value::<MemoryPoolStatus>(v) {
+                        this.memory_pool = mp;
+                    }
+                    this.notify(
+                        if next { "已开启智能内存池自动休眠" } else { "已关闭自动休眠" },
+                        "success",
+                        cx,
+                    );
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_memory_pool_preset(&mut self, max_concurrent: u32, idle_min: u32, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke(
+                        "memoryPoolSaveConfig",
+                        json!({
+                            "enabled": true,
+                            "maxConcurrent": max_concurrent,
+                            "idleHibernateMinutes": idle_min,
+                        }),
+                        &token,
+                        "",
+                    )
+                    .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(v) => {
+                    if let Ok(mp) = serde_json::from_value::<MemoryPoolStatus>(v) {
+                        this.memory_pool = mp;
+                    }
+                    this.notify(
+                        format!("已应用省内存策略：上限 {max_concurrent} 窗口 · 闲置 {idle_min} 分钟自动休眠"),
+                        "success",
+                        cx,
+                    );
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn freeze_browser(&mut self, id: String, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke("memoryPoolFreeze", json!({ "windowId": id }), &token, "")
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(v) => {
+                    let n = v["frozenTabs"].as_u64().unwrap_or(0);
+                    this.notify(format!("一级轻冻结完成（已压缩 {n} 个标签页内存，切回秒恢复）"), "success", cx);
+                    this.refresh_memory_pool(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn hibernate_browser(&mut self, id: String, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke(
+                        "memoryPoolHibernate",
+                        json!({ "windowId": id, "reason": "manual" }),
+                        &token,
+                        "",
+                    )
+                    .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("窗口已深休眠（标签页与 Cookie 已保存，释放 ~280MB 内存）", "success", cx);
+                    this.refresh_all_bg(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn wake_browser(&mut self, id: String, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        let cache = self.auth_store.chosen_cache_dir.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke(
+                        "memoryPoolWake",
+                        json!({ "windowId": id, "chosenCacheDir": &cache }),
+                        &token,
+                        &cache,
+                    )
+                    .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(v) => {
+                    let tabs = v["restoredTabs"].as_u64().unwrap_or(0);
+                    this.notify(format!("窗口已唤醒并恢复 {tabs} 个标签页"), "success", cx);
+                    this.refresh_all_bg(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_pin_browser(&mut self, id: String, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke("memoryPoolPin", json!({ "windowId": id }), &token, "")
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(v) => {
+                    let pinned = v["pinned"].as_bool().unwrap_or(false);
+                    this.notify(
+                        if pinned { "已钉选窗口（防自动休眠）" } else { "已取消钉选" },
+                        "info",
+                        cx,
+                    );
+                    this.refresh_memory_pool(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    // ── Lazily Allocated Modals & Drawer ────────────────────────────────────
+
+    pub fn open_new_profile_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing_profile_id = None;
+        self.profile_modal = Some(ProfileModalInputs {
+            name: cx.new(|cx| InputState::new(window, cx).placeholder("如：美区店铺-01")),
+            url: cx.new(|cx| InputState::new(window, cx).placeholder("https://")),
+            proxy_type: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("noproxy / http / socks5")
+                    .default_value("noproxy")
+            }),
+            proxy_host: cx.new(|cx| InputState::new(window, cx).placeholder("127.0.0.1")),
+            proxy_port: cx.new(|cx| InputState::new(window, cx).placeholder("7890")),
+            proxy_user: cx.new(|cx| InputState::new(window, cx).placeholder("代理账号")),
+            proxy_pass: cx.new(|cx| InputState::new(window, cx).placeholder("代理密码").masked(true)),
+            os: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Windows")
+                    .default_value("Windows")
+            }),
+            remark: cx.new(|cx| InputState::new(window, cx).placeholder("窗口备注")),
+        });
+        cx.notify();
+    }
+
+    pub fn open_edit_profile_modal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.browsers.iter().find(|b| b.id == id).cloned() else {
+            return;
+        };
+        let ptype = if p.proxy_type.is_empty() { "noproxy".into() } else { p.proxy_type };
+        let pport = if p.port == 0 { String::new() } else { p.port.to_string() };
+        let pos = if p.browser_finger_print.os_name.is_empty() {
+            "Windows".into()
+        } else {
+            p.browser_finger_print.os_name
+        };
+        self.editing_profile_id = Some(p.id);
+        self.profile_modal = Some(ProfileModalInputs {
+            name: cx.new(|cx| InputState::new(window, cx).default_value(p.name)),
+            url: cx.new(|cx| InputState::new(window, cx).default_value(p.url)),
+            proxy_type: cx.new(|cx| InputState::new(window, cx).default_value(ptype)),
+            proxy_host: cx.new(|cx| InputState::new(window, cx).default_value(p.host)),
+            proxy_port: cx.new(|cx| InputState::new(window, cx).default_value(pport)),
+            proxy_user: cx.new(|cx| InputState::new(window, cx).default_value(p.proxy_user_name)),
+            proxy_pass: cx.new(|cx| InputState::new(window, cx).default_value(p.proxy_password).masked(true)),
+            os: cx.new(|cx| InputState::new(window, cx).default_value(pos)),
+            remark: cx.new(|cx| InputState::new(window, cx).default_value(p.remark)),
+        });
+        cx.notify();
+    }
+
+    pub fn open_batch_create_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.batch_create_modal = Some(BatchCreateInputs {
+            count: cx.new(|cx| InputState::new(window, cx).default_value("5")),
+            prefix: cx.new(|cx| InputState::new(window, cx).default_value("窗口")),
+            url: cx.new(|cx| InputState::new(window, cx).placeholder("https://")),
+        });
+        cx.notify();
+    }
+
+    pub fn open_feedback_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.feedback_modal = Some(FeedbackInputs {
+            title: cx.new(|cx| InputState::new(window, cx).placeholder("简要概括问题或建议")),
+            desc: cx.new(|cx| InputState::new(window, cx).placeholder("详细复现步骤或功能诉求")),
+        });
+        cx.notify();
+    }
+
+    pub fn toggle_ai_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ai_drawer_open = !self.ai_drawer_open;
+        if self.ai_drawer_open {
+            if self.agent_prompt_input.is_none() {
+                self.agent_prompt_input = Some(cx.new(|cx| {
+                    InputState::new(window, cx).placeholder("例如：打开 1 号窗口并访问 amazon.com 截图")
+                }));
+            }
+        } else if !self.agent_running {
+            self.agent_prompt_input = None;
+        }
+        cx.notify();
+    }
+
+    pub fn submit_profile_modal(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(inputs) = &self.profile_modal else {
+            return;
+        };
+        let mut payload = json!({
+            "name": inputs.name.read(cx).value().trim(),
+            "url": inputs.url.read(cx).value().trim(),
+            "proxyMethod": 2,
+            "proxyType": inputs.proxy_type.read(cx).value().trim(),
+            "host": inputs.proxy_host.read(cx).value().trim(),
+            "port": inputs.proxy_port.read(cx).value().trim().parse::<u16>().unwrap_or(0),
+            "proxyUserName": inputs.proxy_user.read(cx).value().trim(),
+            "proxyPassword": inputs.proxy_pass.read(cx).value().to_string(),
+            "remark": inputs.remark.read(cx).value().trim(),
+            "cookie": "",
+        });
+        let os_name = inputs.os.read(cx).value().trim().to_owned();
+        if let Some(id) = &self.editing_profile_id {
+            payload["id"] = json!(id);
+        }
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    if payload.get("id").is_none() {
+                        if let Ok(fp) = api.random_fingerprint(if os_name.is_empty() { "Windows" } else { &os_name }) {
+                            payload["browserFingerPrint"] = serde_json::to_value(fp).unwrap_or_default();
+                        }
+                    }
+                    api.save_browser(&payload)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.profile_modal = None;
+                    this.notify("窗口配置已保存", "success", cx);
+                    this.refresh_all_bg(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn submit_batch_create(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(inputs) = &self.batch_create_modal else {
+            return;
+        };
+        let count: usize = inputs.count.read(cx).value().trim().parse().unwrap_or(5).clamp(1, 100);
+        let prefix = inputs.prefix.read(cx).value().trim().to_owned();
+        let url = inputs.url.read(cx).value().trim().to_owned();
+        let group_id = self.browser_filter_group.clone();
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    api.batch_create_browsers(&json!({
+                        "count": count,
+                        "namePrefix": prefix,
+                        "groupId": group_id,
+                        "url": url,
+                        "osName": "Windows",
+                    }))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.batch_create_modal = None;
+                    this.notify(format!("已成功批量创建 {count} 个指纹窗口"), "success", cx);
+                    this.refresh_all_bg(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    // ── CDP Synchronizer actions ────────────────────────────────────────────
+
+    pub fn start_cdp_sync(&mut self, cx: &mut Context<Self>) {
+        if self.opened_windows.len() < 2 {
+            self.notify("需要至少 2 个已打开的窗口才能启动同步器", "error", cx);
+            return;
+        }
+        let master = if !self.sync_master_id.is_empty()
+            && self.opened_windows.iter().any(|w| w.id == self.sync_master_id)
+        {
+            self.sync_master_id.clone()
+        } else {
+            self.opened_windows[0].id.clone()
+        };
+        let followers: Vec<String> = self
+            .opened_windows
+            .iter()
+            .filter(|w| w.id != master)
+            .map(|w| w.id.clone())
+            .collect();
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke(
+                        "syncStart",
+                        json!({
+                            "masterId": master,
+                            "followerIds": followers,
+                            "clickDelayMin": 20,
+                            "clickDelayMax": 80,
+                            "typingDelayMs": 30,
+                            "autoArrange": true,
+                        }),
+                        &token,
+                        "",
+                    )
+                    .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("纯 Rust CDP 多窗口同步已启动", "success", cx);
+                    this.refresh_opened_windows(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_pause_cdp_sync(&mut self, cx: &mut Context<Self>) {
+        let next = !self.sync_status.paused;
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke("syncPause", json!({ "paused": next }), &token, "")
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => this.refresh_opened_windows(cx),
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn stop_cdp_sync(&mut self, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move { host.invoke("syncStop", json!({}), &token, "") })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.notify("已停止多窗口同步", "info", cx);
+                this.refresh_opened_windows(cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn sync_tabs_action(&mut self, action: &'static str, cx: &mut Context<Self>) {
+        let url_text = self.sync_url_input.read(cx).value().trim().to_owned();
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let params = if action == "open_urls" {
+                        let urls: Vec<&str> = url_text.split_whitespace().collect();
+                        json!({ "action": action, "urls": urls, "openFirstInCurrent": true })
+                    } else {
+                        json!({ "action": action })
+                    };
+                    host.invoke("syncTabsAction", params, &token, "")
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => this.notify("同步标签页指令已下发", "success", cx),
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn sync_broadcast_text(&mut self, clear_before: bool, cx: &mut Context<Self>) {
+        let text = self.sync_text_input.read(cx).value().to_string();
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke(
+                        "syncInputText",
+                        json!({ "mode": "unified", "text": text, "clearBefore": clear_before }),
+                        &token,
+                        "",
+                    )
+                    .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(v) => this.notify(
+                    format!("已同步输入至 {} 个窗口", v["count"].as_u64().unwrap_or(0)),
+                    "success",
+                    cx,
+                ),
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    // ── RPA actions ─────────────────────────────────────────────────────────
+
+    pub fn load_rpa_tasks(&mut self, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.list_rpa_tasks() }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(list) = res {
+                    this.rpa_tasks = list;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn quick_create_rpa_task(&mut self, cx: &mut Context<Self>) {
+        let name = self.rpa_name_input.read(cx).value().trim().to_owned();
+        let url = self.rpa_url_input.read(cx).value().trim().to_owned();
+        let cron = self.rpa_cron_input.read(cx).value().trim().to_owned();
+        if name.is_empty() || url.is_empty() {
+            self.notify("请填写任务名称和目标网址", "error", cx);
+            return;
+        }
+        let browser_ids: Vec<String> = if !self.selected_browser_ids.is_empty() {
+            self.selected_browser_ids.iter().cloned().collect()
+        } else {
+            self.browsers.iter().take(1).map(|b| b.id.clone()).collect()
+        };
+        let freq = if cron.is_empty() { "once" } else { "cron" };
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    api.save_rpa_task(&json!({
+                        "name": name,
+                        "taskType": "rpa",
+                        "browserIds": browser_ids,
+                        "frequency": freq,
+                        "cronExpr": cron,
+                        "concurrency": 2,
+                        "timeoutSec": 120,
+                        "steps": [
+                            { "type": "open_url", "url": url, "waitMs": 3000 },
+                            { "type": "scroll", "pixels": 600 },
+                            { "type": "delay", "ms": 2000 }
+                        ]
+                    }))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("RPA 自动化任务已创建", "success", cx);
+                    this.load_rpa_tasks(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn run_rpa_task(&mut self, task: RpaTask, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        let cache = self.auth_store.chosen_cache_dir.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let val = serde_json::to_value(&task).unwrap_or_default();
+                    host.invoke(
+                        "runRpaTask",
+                        json!({ "task": val, "chosenCacheDir": &cache }),
+                        &token,
+                        &cache,
+                    )
+                    .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("RPA 任务已启动", "success", cx);
+                    this.load_rpa_tasks(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn stop_rpa_task(&mut self, id: String, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move { host.invoke("stopRpaTask", json!({ "taskId": id }), &token, "") })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.notify("已请求停止 RPA 任务", "info", cx);
+                this.load_rpa_tasks(cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn load_rpa_logs(&mut self, task_id: String, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.list_rpa_logs(&task_id) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(list) = res {
+                    this.rpa_logs = list;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn delete_rpa_task(&mut self, id: String, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.delete_rpa_tasks(&[id]) }).await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("已删除任务", "info", cx);
+                    this.load_rpa_tasks(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    // ── Groups, Proxies, Extensions, Bookmarks, Team, Recycle, Logs, Settings ─
+
+    pub fn load_groups(&mut self, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.list_groups() }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(p) = res {
+                    this.groups = p.list;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn create_group(&mut self, cx: &mut Context<Self>) {
+        let name = self.group_name_input.read(cx).value().trim().to_owned();
+        let remark = self.group_remark_input.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            self.notify("请输入分组名称", "error", cx);
+            return;
+        }
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.add_group(&name, 0, &remark) }).await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("分组已创建", "success", cx);
+                    this.load_groups(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn delete_group(&mut self, id: String, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.delete_group(&id) }).await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("分组已删除", "info", cx);
+                    this.load_groups(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn load_proxies(&mut self, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.list_proxies("") }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(p) = res {
+                    this.proxies = p.list;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn add_proxies_from_input(&mut self, cx: &mut Context<Self>) {
+        let ptype = self.proxy_type_input.read(cx).value().trim().to_owned();
+        let line = self.proxy_line_input.read(cx).value().trim().to_owned();
+        if line.is_empty() {
+            self.notify("请输入代理地址", "error", cx);
+            return;
+        }
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    api.batch_add_proxies(if ptype.is_empty() { "socks5" } else { &ptype }, &line)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("代理已导入", "success", cx);
+                    this.load_proxies(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn check_proxy(&mut self, id: String, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke("checkProxyById", json!({ "id": id }), &token, "")
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("代理连通性检测完成", "success", cx);
+                    this.load_proxies(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn delete_proxy(&mut self, id: String, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.delete_proxy(&id) }).await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("已删除代理", "info", cx);
+                    this.load_proxies(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn load_extensions(&mut self, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.list_extensions("") }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(list) = res {
+                    this.extensions = list;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_store_extension(&mut self, cx: &mut Context<Self>) {
+        let url = self.ext_store_url_input.read(cx).value().trim().to_owned();
+        if url.is_empty() {
+            self.notify("请粘贴 Chrome 商店链接或扩展 ID", "error", cx);
+            return;
+        }
+        let host = self.host.clone();
+        let api = Arc::clone(&self.api);
+        let token = api.token();
+        cx.spawn(async move |this, cx| {
+            let res: Result<ExtensionItem, String> = cx
+                .background_executor()
+                .spawn(async move {
+                    let meta = host
+                        .invoke("fetchStoreExtension", json!({ "url": url }), &token, "")
+                        .map_err(|e| e.to_string())?;
+                    api.add_extension(&meta)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(ext) => {
+                    this.notify(format!("已导入扩展「{}」", ext.name), "success", cx);
+                    this.load_extensions(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn pick_and_import_local_extension(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择本地 Chrome 扩展目录".into()),
+        });
+        let host = self.host.clone();
+        let api = Arc::clone(&self.api);
+        let token = api.token();
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(dir) = paths.into_iter().next() else { return };
+            let res: Result<ExtensionItem, String> = cx
+                .background_executor()
+                .spawn(async move {
+                    let meta = host
+                        .invoke("inspectExtensionDir", json!({ "path": dir.to_string_lossy() }), &token, "")
+                        .map_err(|e| e.to_string())?;
+                    api.add_extension(&meta)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(ext) => {
+                    this.notify(format!("已导入本地扩展「{}」", ext.name), "success", cx);
+                    this.load_extensions(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_extension(&mut self, id: String, enabled: bool, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.toggle_extension(&id, enabled) }).await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => this.load_extensions(cx),
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn delete_extension(&mut self, id: String, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.delete_extension(&id) }).await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("扩展已删除", "info", cx);
+                    this.load_extensions(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn load_bookmarks(&mut self, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.get_bookmarks() }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(v) = res {
+                    if let Ok(list) = serde_json::from_value::<Vec<BookmarkItem>>(v["bookmarks"].clone()) {
+                        this.bookmarks = list;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn add_bookmark(&mut self, cx: &mut Context<Self>) {
+        let title = self.bookmark_title_input.read(cx).value().trim().to_owned();
+        let url = self.bookmark_url_input.read(cx).value().trim().to_owned();
+        if title.is_empty() || url.is_empty() {
+            self.notify("请输入书签标题和网址", "error", cx);
+            return;
+        }
+        let mut next = self.bookmarks.clone();
+        next.push(BookmarkItem {
+            id: None,
+            title,
+            url,
+            folder: "默认书签".into(),
+            show_on_bookmark_bar: Some(true),
+            remark: None,
+        });
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.save_bookmarks(&next, "replace") }).await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("书签已保存", "success", cx);
+                    this.load_bookmarks(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn remove_bookmark(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx >= self.bookmarks.len() {
+            return;
+        }
+        let mut next = self.bookmarks.clone();
+        next.remove(idx);
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.save_bookmarks(&next, "replace") }).await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => this.load_bookmarks(cx),
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn load_team(&mut self, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { (api.list_users(""), api.list_roles()) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(u) = res.0 {
+                    this.team_users = u;
+                }
+                if let Ok(r) = res.1 {
+                    this.roles = r;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn create_employee(&mut self, cx: &mut Context<Self>) {
+        let username = self.emp_user_input.read(cx).value().trim().to_owned();
+        let name = self.emp_name_input.read(cx).value().trim().to_owned();
+        let password = self.emp_pass_input.read(cx).value().to_string();
+        if username.is_empty() || password.is_empty() {
+            self.notify("请填写登录账号和初始密码", "error", cx);
+            return;
+        }
+        let role_id = self.roles.first().map(|r| r.id.clone()).unwrap_or_default();
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    api.add_employee(&json!({
+                        "username": username,
+                        "name": if name.is_empty() { username.clone() } else { name },
+                        "password": password,
+                        "userType": 4,
+                        "roleId": role_id,
+                    }))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("成员已添加", "success", cx);
+                    this.load_team(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_employee_status(&mut self, id: String, status: i32, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.toggle_user_status(&id, status) }).await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => this.load_team(cx),
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn delete_employee(&mut self, id: String, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.delete_employee(&id) }).await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("成员已移除", "info", cx);
+                    this.load_team(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn load_recycle(&mut self, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.list_recycle() }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(p) = res {
+                    this.recycled = p.list;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn recover_recycled(&mut self, ids: Vec<String>, group_id: String, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.recover_recycle(&ids, &group_id) }).await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("窗口已恢复", "success", cx);
+                    this.load_recycle(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn purge_recycled(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        let cache = self.auth_store.chosen_cache_dir.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke(
+                        "deleteRecycledProfiles",
+                        json!({ "ids": ids, "chosenCacheDir": &cache }),
+                        &token,
+                        &cache,
+                    )
+                    .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("已彻底删除并清理本地缓存", "info", cx);
+                    this.load_recycle(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn empty_recycle_bin(&mut self, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        let cache = self.auth_store.chosen_cache_dir.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke("emptyRecycleBin", json!({ "chosenCacheDir": &cache }), &token, &cache)
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("回收站已清空", "info", cx);
+                    this.load_recycle(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn load_logs(&mut self, cx: &mut Context<Self>) {
+        let kind = self.log_kind.clone();
+        let kw = self.log_search_input.read(cx).value().trim().to_owned();
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.list_logs(&kind, &kw) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(p) = res {
+                    this.logs = p.list;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn load_settings(&mut self, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.get_extended_settings() }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(s) = res {
+                    this.ext_settings = s;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn pick_cache_directory(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择浏览器缓存根目录".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(dir) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.auth_store.chosen_cache_dir = dir.to_string_lossy().into_owned();
+                let _ = this.auth_store.save(&this.data_dir);
+                this.notify("已更新本机缓存目录", "success", cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn clear_all_local_cache(&mut self, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        let cache = self.auth_store.chosen_cache_dir.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke("clearAllLocalCache", json!({ "chosenCacheDir": &cache }), &token, &cache)
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => this.notify("已清理全部闲置窗口本地缓存", "success", cx),
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_launch_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
+        self.window_behavior.software_launch = mode.to_owned();
+        let _ = self.window_behavior.save(&self.data_dir);
+        self.notify(format!("已保存启动样式：{mode}"), "success", cx);
+        cx.notify();
+    }
+
+    pub fn reset_local_api_token(&mut self, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api.reset_local_api_token() }).await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("已重置 Local API 访问令牌", "success", cx);
+                    this.load_settings(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn auto_install_mcp_clients(&mut self, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke(
+                        "mcpInstallClients",
+                        json!({ "toolset": "core", "installSkill": true }),
+                        &token,
+                        "",
+                    )
+                    .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => this.notify("已自动写入本机 MCP 客户端配置", "success", cx),
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    // ── Kernel, Updater, Feedback & AI Agent actions ────────────────────────
+
+    pub fn download_kernel(&mut self, major: String, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke("downloadKernel", json!({ "version": major }), &token, "")
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("已启动内核下载任务", "success", cx);
+                    this.refresh_all_bg(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn delete_kernel(&mut self, version: String, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke("deleteKernel", json!({ "version": version }), &token, "")
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("已移除内核", "info", cx);
+                    this.refresh_all_bg(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn pick_custom_kernel(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择本机 Chromium / Chrome 可执行文件".into()),
+        });
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(file) = paths.into_iter().next() else { return };
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke(
+                        "setKernelPath",
+                        json!({ "kernelPath": file.to_string_lossy(), "picked": true }),
+                        &token,
+                        "",
+                    )
+                    .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.notify("已配置自定义指纹内核路径", "success", cx);
+                    this.refresh_all_bg(cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn check_app_update(&mut self, cx: &mut Context<Self>) {
+        let updater = Arc::clone(&self.updater);
+        let running = self.opened_windows.len();
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { updater.check(running) }).await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(st) => this.update_status = st,
+                    Err(e) => {
+                        this.update_status = this.updater.status(running);
+                        this.notify(e, "error", cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn download_app_update(&mut self, cx: &mut Context<Self>) {
+        let updater = Arc::clone(&self.updater);
+        let running = self.opened_windows.len();
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { updater.download(running) }).await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(st) => {
+                        this.update_status = st;
+                        this.notify("更新包已下载并 SHA-256 校验通过", "success", cx);
+                    }
+                    Err(e) => this.notify(e, "error", cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_app_update(&mut self, cx: &mut Context<Self>) {
+        let updater = Arc::clone(&self.updater);
+        let running = self.opened_windows.len();
+        match updater.apply(running, true) {
+            Ok(st) => {
+                self.update_status = st;
+                self.host.shutdown();
+                cx.quit();
+            }
+            Err(e) => self.notify(e, "error", cx),
+        }
+    }
+
+    pub fn submit_feedback(&mut self, cx: &mut Context<Self>) {
+        let Some(inputs) = &self.feedback_modal else {
+            return;
+        };
+        let title = inputs.title.read(cx).value().trim().to_owned();
+        let desc = inputs.desc.read(cx).value().trim().to_owned();
+        if title.is_empty() {
+            self.notify("请填写反馈标题", "error", cx);
+            return;
+        }
+        let api = Arc::clone(&self.api);
+        let tab = self.active_tab.key().to_owned();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    api.submit_feedback(&json!({
+                        "kind": "bug",
+                        "module": tab,
+                        "severity": "normal",
+                        "title": title,
+                        "description": desc,
+                        "includeEnv": true,
+                        "env": {
+                            "appVersion": APP_VERSION,
+                            "platform": std::env::consts::OS,
+                            "arch": std::env::consts::ARCH,
+                            "activeTab": tab,
+                        }
+                    }))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(_) => {
+                    this.feedback_modal = None;
+                    this.notify("反馈已提交，感谢您的建议！", "success", cx);
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn send_agent_prompt(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt_ent) = &self.agent_prompt_input else {
+            return;
+        };
+        let prompt = prompt_ent.read(cx).value().trim().to_owned();
+        if prompt.is_empty() || self.agent_running {
+            return;
+        }
+        self.agent_messages.push(AgentDisplayMessage {
+            id: format!("u-{}", self.agent_messages.len()),
+            role: "user".into(),
+            content: prompt.clone(),
+            ..Default::default()
+        });
+        self.agent_running = true;
+        cx.notify();
+
+        let host = self.host.clone();
+        let token = self.api.token();
+        let cache = self.auth_store.chosen_cache_dir.clone();
+        let tid = self.agent_thread_id.clone();
+        cx.spawn(async move |this, cx| {
+            let started = cx
+                .background_executor()
+                .spawn(async move {
+                    let start = host
+                        .invoke(
+                            "agentStartTurn",
+                            json!({ "prompt": prompt, "threadId": tid, "chosenCacheDir": &cache }),
+                            &token,
+                            &cache,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let run_id = start["runId"].as_str().unwrap_or("").to_owned();
+                    let thread_id = start["threadId"].as_str().unwrap_or("").to_owned();
+                    let mut cursor = 0usize;
+                    let mut reply = String::new();
+                    for _ in 0..300 {
+                        let poll = host
+                            .invoke("agentPollRun", json!({ "runId": &run_id, "cursor": cursor }), &token, &cache)
+                            .map_err(|e| e.to_string())?;
+                        cursor = poll["cursor"].as_u64().unwrap_or(cursor as u64) as usize;
+                        if let Some(evts) = poll["events"].as_array() {
+                            for ev in evts {
+                                match ev["type"].as_str() {
+                                    Some("text_delta") => {
+                                        if let Some(d) = ev["delta"].as_str() {
+                                            reply.push_str(d);
+                                        }
+                                    }
+                                    Some("assistant_end") => {
+                                        if let Some(c) = ev["content"].as_str() {
+                                            if !c.is_empty() {
+                                                reply = c.to_owned();
+                                            }
+                                        }
+                                    }
+                                    Some("error") => {
+                                        return Err(ev["message"].as_str().unwrap_or("AI 执行出错").to_owned());
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        if poll["done"].as_bool() == Some(true) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                    Ok::<(String, String), String>((thread_id, reply))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.agent_running = false;
+                match started {
+                    Ok((tid, reply)) => {
+                        if !tid.is_empty() {
+                            this.agent_thread_id = Some(tid);
+                        }
+                        this.agent_messages.push(AgentDisplayMessage {
+                            id: format!("a-{}", this.agent_messages.len()),
+                            role: "assistant".into(),
+                            content: if reply.is_empty() { "已完成操作".into() } else { reply },
+                            ..Default::default()
+                        });
+                    }
+                    Err(e) => {
+                        this.agent_messages.push(AgentDisplayMessage {
+                            id: format!("e-{}", this.agent_messages.len()),
+                            role: "assistant".into(),
+                            content: format!("执行提示：{e}"),
+                            is_error: Some(true),
+                            ..Default::default()
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ── Chrome: Glossy TopBar + Collapsible Sidebar + Toast Stack ───────────
+
+    fn render_topbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let user_label = self
+            .user
+            .as_ref()
+            .map(|u| {
+                format!(
+                    "{} · {}",
+                    if u.name.is_empty() { &u.username } else { &u.name },
+                    u.role_badge()
+                )
+            })
+            .unwrap_or_default();
+        let kernel_ok = self.kernel.as_ref().is_some_and(|k| k.ready);
+
+        div()
+            .h(px(54.))
+            .w_full()
+            .px(px(18.))
+            .bg(theme::bg_topbar())
+            .border_b_1()
+            .border_color(theme::border_glass())
+            .flex()
+            .items_center()
+            .justify_between()
+            // Brand Logo + Name
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .w(px(30.))
+                            .h(px(30.))
+                            .rounded(px(8.))
+                            .shadow(theme::shadow_glow_primary())
+                            .child(svg().path(LOGO_SVG_PATH).w(px(30.)).h(px(30.))),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(15.5))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(theme::ink())
+                            .child("FingerBox"),
+                    )
+                    .child(status_pill(
+                        format!("Rust GPUI v{APP_VERSION}"),
+                        theme::primary(),
+                        theme::primary_soft(),
+                        None,
+                    )),
+            )
+            // Right Actions
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .id("top-mem")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.select_tab(NavTab::Settings, window, cx);
+                            }))
+                            .child(if self.memory_pool.config.enabled {
+                                theme::live_pill(
+                                    format!(
+                                        "内存池 · 休眠{} · 省{}MB",
+                                        self.memory_pool.hibernated_count,
+                                        self.memory_pool.metrics.estimated_saved_mb
+                                    ),
+                                    theme::violet(),
+                                    theme::violet_soft(),
+                                )
+                            } else {
+                                status_pill(
+                                    format!("常驻 {} 窗", self.opened_windows.len()),
+                                    theme::ink_secondary(),
+                                    theme::surface_subtle(),
+                                    None,
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("top-kernel")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.kernel_modal_open = true;
+                                cx.notify();
+                            }))
+                            .child(if kernel_ok {
+                                theme::live_pill("内核就绪", theme::success(), theme::success_soft())
+                            } else {
+                                status_pill("配置内核", theme::warning(), theme::warning_soft(), None)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("top-ai")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_ai_drawer(window, cx);
+                            }))
+                            .child(glossy_primary_btn("top-ai-in", "✨ AI Agent")),
+                    )
+                    .child(
+                        div()
+                            .id("top-upd")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.update_modal_open = true;
+                                cx.notify();
+                            }))
+                            .child(glass_btn("top-upd-in", "更新")),
+                    )
+                    .child(
+                        div()
+                            .id("top-fb")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_feedback_modal(window, cx);
+                            }))
+                            .child(glass_btn("top-fb-in", "反馈")),
+                    )
+                    .child(
+                        div()
+                            .px(px(10.))
+                            .py(px(5.))
+                            .rounded_full()
+                            .bg(theme::surface_subtle())
+                            .border_1()
+                            .border_color(theme::border_glass())
+                            .text_size(px(12.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme::ink_secondary())
+                            .child(user_label),
+                    )
+                    .child(
+                        div()
+                            .id("top-logout")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.logout(cx);
+                            }))
+                            .child(glass_btn("top-logout-in", "退出")),
+                    ),
+            )
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let collapsed = self.sidebar_collapsed;
+        let groups: &[(&str, &[NavTab])] = &[
+            (
+                "工作台",
+                &[NavTab::Dashboard, NavTab::Browsers, NavTab::Synchronizer, NavTab::Rpa],
+            ),
+            (
+                "资源管理",
+                &[NavTab::Groups, NavTab::Proxies, NavTab::Extensions, NavTab::Bookmarks],
+            ),
+            (
+                "团队与系统",
+                &[NavTab::Employees, NavTab::Recycle, NavTab::Logs, NavTab::Settings],
+            ),
+        ];
+
+        let mut nav = div().flex_1().flex().flex_col().gap(px(14.)).p(px(12.));
+        for (title, items) in groups {
+            let visible: Vec<NavTab> = items
+                .iter()
+                .copied()
+                .filter(|t| self.user.as_ref().is_none_or(|u| u.can_see_tab(*t)))
+                .collect();
+            if visible.is_empty() {
+                continue;
+            }
+            let mut sec = div().flex().flex_col().gap(px(3.));
+            if !collapsed {
+                sec = sec.child(
+                    div()
+                        .px(px(10.))
+                        .pb(px(4.))
+                        .text_size(px(11.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme::ink_muted())
+                        .child(*title),
+                );
+            }
+            for tab in visible {
+                let active = self.active_tab == tab;
+                sec = sec.child(
+                    div()
+                        .id(SharedString::from(format!("nav-tab-{}", tab.key())))
+                        .h(px(36.))
+                        .px(px(12.))
+                        .rounded(px(10.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .text_size(px(13.))
+                        .when(active, |s| {
+                            s.bg(rgb(0xFFFFFF))
+                                .border_1()
+                                .border_color(theme::border_primary_soft())
+                                .shadow(theme::shadow_card())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme::primary())
+                        })
+                        .when(!active, |s| {
+                            s.text_color(theme::ink_secondary())
+                                .hover(|h| h.bg(rgba(0xFFFFFFAA)).text_color(theme::ink()))
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_tab(tab, window, cx);
+                        }))
+                        .child(
+                            div()
+                                .w(px(6.))
+                                .h(px(6.))
+                                .rounded_full()
+                                .bg(if active {
+                                    theme::primary()
+                                } else {
+                                    rgba(0x94A3B866).into()
+                                }),
+                        )
+                        .when(!collapsed, |el| el.child(tab.label())),
+                );
+            }
+            nav = nav.child(sec);
+        }
+
+        div()
+            .w(px(if collapsed { 66. } else { 216. }))
+            .h_full()
+            .bg(theme::bg_sidebar())
+            .border_r_1()
+            .border_color(theme::border_glass())
+            .flex()
+            .flex_col()
+            .child(nav)
+            .child(
+                div()
+                    .p(px(12.))
+                    .border_t_1()
+                    .border_color(theme::border_glass())
+                    .child(
+                        div()
+                            .id("sidebar-collapse")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sidebar_collapsed = !this.sidebar_collapsed;
+                                cx.notify();
+                            }))
+                            .child(glass_btn(
+                                "sidebar-collapse-in",
+                                if collapsed { "»" } else { "« 收起侧栏" },
+                            )),
+                    ),
+            )
+    }
+
+    fn render_toasts(&self) -> impl IntoElement {
+        let mut stack = div()
+            .absolute()
+            .top(px(66.))
+            .right(px(20.))
+            .flex()
+            .flex_col()
+            .gap(px(8.));
+        for t in &self.toasts {
+            let (fg, bg) = match t.kind {
+                "success" => (theme::success(), theme::success_soft()),
+                "error" => (theme::danger(), theme::danger_soft()),
+                _ => (theme::primary(), theme::primary_soft()),
+            };
+            stack = stack.child(
+                div()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .rounded(px(12.))
+                    .bg(bg)
+                    .border_1()
+                    .border_color(fg.opacity(0.35))
+                    .shadow(theme::shadow_card())
+                    .text_size(px(12.5))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .with_animation(
+                        ("toast", t.id),
+                        Animation::new(Duration::from_millis(200))
+                            .with_easing(gpui::ease_out_quint()),
+                        |el, d| el.opacity(0.2 + d * 0.8).mt(px((1.0 - d) * -8.0)),
+                    )
+                    .child(t.msg.clone()),
+            );
+        }
+        stack
+    }
+}
+
+impl Render for FingerBoxApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.user.is_none() {
+            return div()
+                .size_full()
+                .relative()
+                .child(self.render_login_page(window, cx))
+                .child(self.render_toasts());
+        }
+
+        let main_body = match self.active_tab {
+            NavTab::Dashboard => self.render_dashboard_page(window, cx).into_any_element(),
+            NavTab::Browsers => self.render_browsers_page(window, cx).into_any_element(),
+            NavTab::Synchronizer => self.render_synchronizer_page(window, cx).into_any_element(),
+            NavTab::Rpa => self.render_rpa_page(window, cx).into_any_element(),
+            NavTab::Groups => self.render_groups_page(window, cx).into_any_element(),
+            NavTab::Proxies => self.render_proxies_page(window, cx).into_any_element(),
+            NavTab::Extensions => self.render_extensions_page(window, cx).into_any_element(),
+            NavTab::Bookmarks => self.render_bookmarks_page(window, cx).into_any_element(),
+            NavTab::Employees => self.render_employees_page(window, cx).into_any_element(),
+            NavTab::Recycle => self.render_recycle_page(window, cx).into_any_element(),
+            NavTab::Logs => self.render_logs_page(window, cx).into_any_element(),
+            NavTab::Settings => self.render_settings_page(window, cx).into_any_element(),
+        };
+
+        ambient_canvas()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(self.render_topbar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(self.render_sidebar(cx))
+                    .child(
+                        div()
+                            .id("main-scroll-pane")
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_y_scroll()
+                            .p(px(24.))
+                            .child(main_body),
+                    ),
+            )
+            .child(self.render_overlays(window, cx))
+            .child(self.render_toasts())
+    }
+}

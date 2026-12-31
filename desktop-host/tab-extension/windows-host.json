@@ -1,7 +1,0 @@
-{
-  "name": "com.fingerbox.manual_tabs",
-  "description": "FingerBox manual tab controls",
-  "path": "fingerbox-host.exe",
-  "type": "stdio",
-  "allowed_origins": ["chrome-extension://inlbophljggohmpdjjaljbbppohlmfkl/"]
-}

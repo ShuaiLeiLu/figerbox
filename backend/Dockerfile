@@ -1,24 +1,19 @@
 # ==============================================================================
-# FingerBox - Rust Backend (Linux Docker Container)
+# FingerBox - 100% Pure-Rust Backend (Linux Docker Container, rustls, zero OpenSSL)
 # ==============================================================================
 FROM rust:1-slim-bookworm AS builder
 
 WORKDIR /app
 
-# Install OpenSSL build dependencies.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends pkg-config libssl-dev ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-
-# Cache dependencies first
-COPY Cargo.toml Cargo.lock ./
+# Cache dependency builds first (standalone build context: ./backend)
+COPY Cargo.toml ./
 RUN mkdir -p src && echo "fn main() {}" > src/main.rs \
-    && cargo build --locked --release \
+    && cargo build --release \
     && rm -rf src
 
 # Build the real Rust backend binary
 COPY src ./src
-RUN touch src/main.rs && cargo build --locked --release
+RUN touch src/main.rs && cargo build --release
 
 # ------------------------------------------------------------------------------
 # Runtime Stage
@@ -26,7 +21,7 @@ RUN touch src/main.rs && cargo build --locked --release
 FROM debian:bookworm-slim AS runtime
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libssl3 ca-certificates curl tzdata \
+    && apt-get install -y --no-install-recommends ca-certificates curl tzdata \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

@@ -224,6 +224,13 @@ impl LocalApi {
                 json!({ "jsonrpc": "2.0", "id": Value::Null, "error": { "code": -32600, "message": "MCP 仅支持 POST/GET" } }),
             );
         }
+        let bearer = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")))
+            .map(str::trim)
+            .map(str::to_owned);
         let query = request.uri().query().unwrap_or("").to_owned();
         let mut toolset = crate::mcp_server::Toolset::Full;
         let mut draft_only = false;
@@ -255,6 +262,35 @@ impl LocalApi {
                 json!({ "jsonrpc": "2.0", "id": msg.get("id").cloned().unwrap_or(Value::Null), "error": { "code": -32000, "message": "本机后台尚未就绪" } }),
             );
         };
+        match crate::agent_store::verify_mcp_bearer_token(&host.data_dir, bearer.as_deref()) {
+            Ok(Some((tok_ts, tok_draft))) => {
+                // Scoped token can only restrict permissions (never escalate beyond requested toolset).
+                let allowed_ts = crate::mcp_server::Toolset::parse(Some(&tok_ts));
+                toolset = match (toolset, allowed_ts) {
+                    (crate::mcp_server::Toolset::Safe, _) | (_, crate::mcp_server::Toolset::Safe) => {
+                        crate::mcp_server::Toolset::Safe
+                    }
+                    (crate::mcp_server::Toolset::Core, _) | (_, crate::mcp_server::Toolset::Core) => {
+                        crate::mcp_server::Toolset::Core
+                    }
+                    _ => crate::mcp_server::Toolset::Full,
+                };
+                if tok_draft {
+                    draft_only = true;
+                }
+            }
+            Ok(None) => {}
+            Err(reason) => {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": msg.get("id").cloned().unwrap_or(Value::Null),
+                        "error": { "code": -32001, "message": reason }
+                    }),
+                );
+            }
+        }
         let (session, cache_dir) = {
             let cur = self.session.lock().unwrap();
             (cur.token.clone(), cur.cache_directory.clone())

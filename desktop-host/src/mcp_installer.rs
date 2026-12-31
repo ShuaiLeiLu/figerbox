@@ -22,10 +22,16 @@ const EMBEDDED_SKILL_MD: &str = include_str!("../../SKILL.md");
 enum ConfigFormat {
     /// Standard `{ "mcpServers": { "fingerbox": { command, args } } }`
     McpServersJson,
-    /// Codex TOML `[mcp_servers.fingerbox]`
+    /// Standard JSON with `type: "stdio"` (`copilot`, `droid`)
+    McpServersTypedJson,
+    /// Codex / Grok TOML `[mcp_servers.fingerbox]`
     CodexToml,
     /// OpenCode `{ "mcp": { "fingerbox": { type: "local", command: [...] } } }`
     OpenCodeJson,
+    /// Amp `{ "amp.mcpServers": { "fingerbox": { command, args } } }`
+    AmpJson,
+    /// Nested `{ "mcp": { "servers": { "fingerbox": { command, args } } } }` (`openclaw`)
+    NestedMcpServersJson,
 }
 
 #[derive(Clone)]
@@ -138,6 +144,86 @@ fn all_clients() -> Vec<ClientSpec> {
             skill_path: None,
             detect_dir: cd_dir,
         },
+        ClientSpec {
+            id: "cline",
+            name: "Cline",
+            format: ConfigFormat::McpServersJson,
+            config_path: home.join(".cline/data/settings/cline_mcp_settings.json"),
+            skill_path: Some(home.join(".cline/skills/fingerbox-browser/SKILL.md")),
+            detect_dir: home.join(".cline"),
+        },
+        ClientSpec {
+            id: "roo",
+            name: "Roo Code",
+            format: ConfigFormat::McpServersJson,
+            config_path: home.join(".roo/mcp.json"),
+            skill_path: Some(home.join(".roo/skills/fingerbox-browser/SKILL.md")),
+            detect_dir: home.join(".roo"),
+        },
+        ClientSpec {
+            id: "kilo",
+            name: "Kilo Code",
+            format: ConfigFormat::McpServersJson,
+            config_path: home.join(".kilocode/mcp.json"),
+            skill_path: Some(home.join(".kilocode/skills/fingerbox-browser/SKILL.md")),
+            detect_dir: home.join(".kilocode"),
+        },
+        ClientSpec {
+            id: "kiro",
+            name: "Kiro",
+            format: ConfigFormat::McpServersJson,
+            config_path: home.join(".kiro/settings/mcp.json"),
+            skill_path: Some(home.join(".kiro/skills/fingerbox-browser/SKILL.md")),
+            detect_dir: home.join(".kiro"),
+        },
+        ClientSpec {
+            id: "copilot",
+            name: "GitHub Copilot CLI",
+            format: ConfigFormat::McpServersTypedJson,
+            config_path: home.join(".copilot/mcp-config.json"),
+            skill_path: Some(home.join(".copilot/skills/fingerbox-browser/SKILL.md")),
+            detect_dir: home.join(".copilot"),
+        },
+        ClientSpec {
+            id: "droid",
+            name: "Factory Droid",
+            format: ConfigFormat::McpServersTypedJson,
+            config_path: home.join(".factory/mcp.json"),
+            skill_path: Some(home.join(".factory/skills/fingerbox-browser/SKILL.md")),
+            detect_dir: home.join(".factory"),
+        },
+        ClientSpec {
+            id: "kimi",
+            name: "Kimi Code CLI",
+            format: ConfigFormat::McpServersJson,
+            config_path: home.join(".kimi/mcp.json"),
+            skill_path: Some(home.join(".kimi/skills/fingerbox-browser/SKILL.md")),
+            detect_dir: home.join(".kimi"),
+        },
+        ClientSpec {
+            id: "amp",
+            name: "Amp (Sourcegraph)",
+            format: ConfigFormat::AmpJson,
+            config_path: home.join(".config/amp/settings.json"),
+            skill_path: Some(home.join(".config/amp/skills/fingerbox-browser/SKILL.md")),
+            detect_dir: home.join(".config/amp"),
+        },
+        ClientSpec {
+            id: "openclaw",
+            name: "OpenClaw",
+            format: ConfigFormat::NestedMcpServersJson,
+            config_path: home.join(".openclaw/openclaw.json"),
+            skill_path: Some(home.join(".openclaw/skills/fingerbox-browser/SKILL.md")),
+            detect_dir: home.join(".openclaw"),
+        },
+        ClientSpec {
+            id: "grok",
+            name: "Grok Build",
+            format: ConfigFormat::CodexToml,
+            config_path: home.join(".grok/config.toml"),
+            skill_path: Some(home.join(".grok/skills/fingerbox-browser/SKILL.md")),
+            detect_dir: home.join(".grok"),
+        },
     ]
 }
 
@@ -234,10 +320,28 @@ fn inspect_client(spec: &ClientSpec) -> Value {
     let mut installed = false;
     let mut toolset = String::new();
     match spec.format {
-        ConfigFormat::McpServersJson => {
+        ConfigFormat::McpServersJson | ConfigFormat::McpServersTypedJson => {
             if spec.config_path.is_file() {
                 let obj = load_json_obj(&spec.config_path);
                 if let Some(entry) = obj.pointer("/mcpServers/fingerbox").filter(|v| v.is_object()) {
+                    installed = true;
+                    toolset = extract_toolset_from_value(&entry["args"]);
+                }
+            }
+        }
+        ConfigFormat::AmpJson => {
+            if spec.config_path.is_file() {
+                let obj = load_json_obj(&spec.config_path);
+                if let Some(entry) = obj.get("amp.mcpServers").and_then(|s| s.get("fingerbox")).filter(|v| v.is_object()) {
+                    installed = true;
+                    toolset = extract_toolset_from_value(&entry["args"]);
+                }
+            }
+        }
+        ConfigFormat::NestedMcpServersJson => {
+            if spec.config_path.is_file() {
+                let obj = load_json_obj(&spec.config_path);
+                if let Some(entry) = obj.pointer("/mcp/servers/fingerbox").filter(|v| v.is_object()) {
                     installed = true;
                     toolset = extract_toolset_from_value(&entry["args"]);
                 }
@@ -295,12 +399,29 @@ fn extract_toolset_from_value(arr: &Value) -> String {
     "full".into()
 }
 
-fn upsert_codex_toml(existing: &str, exe: &str, port: u16, toolset: Toolset) -> String {
+fn upsert_codex_toml(
+    existing: &str,
+    exe: &str,
+    port: u16,
+    toolset: Toolset,
+    token: Option<&str>,
+) -> String {
     let cleaned = remove_codex_toml(existing);
     let escaped_exe = exe.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut args = vec![
+        "\"--mcp\"".to_owned(),
+        "\"--port\"".to_owned(),
+        format!("\"{port}\""),
+        "\"--toolset\"".to_owned(),
+        format!("\"{}\"", toolset.as_str()),
+    ];
+    if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("\"--token\"".to_owned());
+        args.push(format!("\"{}\"", tok.replace('"', "\\\"")));
+    }
     let block = format!(
-        "[mcp_servers.fingerbox]\ncommand = \"{escaped_exe}\"\nargs = [\"--mcp\", \"--port\", \"{port}\", \"--toolset\", \"{}\"]\n",
-        toolset.as_str()
+        "[mcp_servers.fingerbox]\ncommand = \"{escaped_exe}\"\nargs = [{}]\n",
+        args.join(", ")
     );
     let trimmed = cleaned.trim_end();
     if trimmed.is_empty() {
@@ -344,6 +465,7 @@ pub fn install_clients(
     port: u16,
     toolset: Toolset,
     install_skill: bool,
+    token: Option<&str>,
 ) -> io::Result<Value> {
     let exe = env::current_exe()
         .ok()
@@ -362,19 +484,23 @@ pub fn install_clients(
             .collect()
     };
 
-    let args = vec![
+    let mut args = vec![
         "--mcp".to_owned(),
         "--port".to_owned(),
         port.to_string(),
         "--toolset".to_owned(),
         toolset.as_str().to_owned(),
     ];
+    if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--token".to_owned());
+        args.push(tok.to_owned());
+    }
 
     let mut results = Vec::new();
     for spec in targets {
         let write_res: io::Result<()> = (|| {
             match spec.format {
-                ConfigFormat::McpServersJson => {
+                ConfigFormat::McpServersJson | ConfigFormat::McpServersTypedJson => {
                     let mut root = load_json_obj(&spec.config_path);
                     if !root.is_object() {
                         root = json!({});
@@ -386,12 +512,60 @@ pub fn install_clients(
                     if !servers.is_object() {
                         *servers = Value::Object(Map::new());
                     }
+                    let mut entry = json!({
+                        "command": exe,
+                        "args": args,
+                    });
+                    if matches!(spec.format, ConfigFormat::McpServersTypedJson) {
+                        entry["type"] = json!("stdio");
+                    }
+                    servers
+                        .as_object_mut()
+                        .unwrap()
+                        .insert("fingerbox".into(), entry);
+                    let pretty = serde_json::to_string_pretty(&root).map_err(io::Error::other)?;
+                    write_text_atomic(&spec.config_path, &(pretty + "\n"))?;
+                }
+                ConfigFormat::AmpJson => {
+                    let mut root = load_json_obj(&spec.config_path);
+                    if !root.is_object() {
+                        root = json!({});
+                    }
+                    let obj = root.as_object_mut().unwrap();
+                    let servers = obj
+                        .entry("amp.mcpServers")
+                        .or_insert_with(|| Value::Object(Map::new()));
+                    if !servers.is_object() {
+                        *servers = Value::Object(Map::new());
+                    }
                     servers.as_object_mut().unwrap().insert(
                         "fingerbox".into(),
-                        json!({
-                            "command": exe,
-                            "args": args,
-                        }),
+                        json!({ "command": exe, "args": args }),
+                    );
+                    let pretty = serde_json::to_string_pretty(&root).map_err(io::Error::other)?;
+                    write_text_atomic(&spec.config_path, &(pretty + "\n"))?;
+                }
+                ConfigFormat::NestedMcpServersJson => {
+                    let mut root = load_json_obj(&spec.config_path);
+                    if !root.is_object() {
+                        root = json!({});
+                    }
+                    let obj = root.as_object_mut().unwrap();
+                    let mcp = obj.entry("mcp").or_insert_with(|| Value::Object(Map::new()));
+                    if !mcp.is_object() {
+                        *mcp = Value::Object(Map::new());
+                    }
+                    let servers = mcp
+                        .as_object_mut()
+                        .unwrap()
+                        .entry("servers")
+                        .or_insert_with(|| Value::Object(Map::new()));
+                    if !servers.is_object() {
+                        *servers = Value::Object(Map::new());
+                    }
+                    servers.as_object_mut().unwrap().insert(
+                        "fingerbox".into(),
+                        json!({ "command": exe, "args": args }),
                     );
                     let pretty = serde_json::to_string_pretty(&root).map_err(io::Error::other)?;
                     write_text_atomic(&spec.config_path, &(pretty + "\n"))?;
@@ -421,7 +595,7 @@ pub fn install_clients(
                 }
                 ConfigFormat::CodexToml => {
                     let existing = fs::read_to_string(&spec.config_path).unwrap_or_default();
-                    let next = upsert_codex_toml(&existing, &exe, port, toolset);
+                    let next = upsert_codex_toml(&existing, &exe, port, toolset, token);
                     write_text_atomic(&spec.config_path, &next)?;
                 }
             }
@@ -466,9 +640,28 @@ pub fn uninstall_client(client_id: &str) -> io::Result<Value> {
     };
     if spec.config_path.is_file() {
         match spec.format {
-            ConfigFormat::McpServersJson => {
+            ConfigFormat::McpServersJson | ConfigFormat::McpServersTypedJson => {
                 let mut root = load_json_obj(&spec.config_path);
                 if let Some(servers) = root.get_mut("mcpServers").and_then(Value::as_object_mut) {
+                    servers.remove("fingerbox");
+                    let pretty = serde_json::to_string_pretty(&root).map_err(io::Error::other)?;
+                    write_text_atomic(&spec.config_path, &(pretty + "\n"))?;
+                }
+            }
+            ConfigFormat::AmpJson => {
+                let mut root = load_json_obj(&spec.config_path);
+                if let Some(servers) = root.get_mut("amp.mcpServers").and_then(Value::as_object_mut) {
+                    servers.remove("fingerbox");
+                    let pretty = serde_json::to_string_pretty(&root).map_err(io::Error::other)?;
+                    write_text_atomic(&spec.config_path, &(pretty + "\n"))?;
+                }
+            }
+            ConfigFormat::NestedMcpServersJson => {
+                let mut root = load_json_obj(&spec.config_path);
+                if let Some(servers) = root
+                    .pointer_mut("/mcp/servers")
+                    .and_then(Value::as_object_mut)
+                {
                     servers.remove("fingerbox");
                     let pretty = serde_json::to_string_pretty(&root).map_err(io::Error::other)?;
                     write_text_atomic(&spec.config_path, &(pretty + "\n"))?;
@@ -564,6 +757,69 @@ pub fn run_cli_subcommand(args: &[String], port: u16) -> io::Result<()> {
             let res = call_mcp("snapshot_page", json!({ "id": id }))?;
             println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
         }
+        "tabs" => {
+            let id = args.get(1).ok_or_else(|| io::Error::other("用法: --cli tabs <windowId>"))?;
+            let res = call_mcp("list_tabs", json!({ "id": id }))?;
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "navigate" => {
+            let (Some(id), Some(url)) = (args.get(1), args.get(2)) else {
+                return Err(io::Error::other("用法: --cli navigate <windowId> <url>"));
+            };
+            let res = call_mcp("open_or_reuse_tab", json!({ "id": id, "url": url }))?;
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "click" => {
+            let (Some(id), Some(sel)) = (args.get(1), args.get(2)) else {
+                return Err(io::Error::other("用法: --cli click <windowId> <@N|selector>"));
+            };
+            let res = call_mcp("click_page", json!({ "id": id, "selector": sel }))?;
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "fill" => {
+            let (Some(id), Some(sel), Some(text)) = (args.get(1), args.get(2), args.get(3)) else {
+                return Err(io::Error::other("用法: --cli fill <windowId> <@N|selector> <text>"));
+            };
+            let res = call_mcp("fill_page", json!({ "id": id, "selector": sel, "text": text }))?;
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "upload" => {
+            let (Some(id), Some(sel), Some(file)) = (args.get(1), args.get(2), args.get(3)) else {
+                return Err(io::Error::other("用法: --cli upload <windowId> <@N|selector> <absPath>"));
+            };
+            let res = call_mcp("upload_file", json!({ "id": id, "selector": sel, "files": [file] }))?;
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "download" => {
+            let (Some(id), Some(sel)) = (args.get(1), args.get(2)) else {
+                return Err(io::Error::other("用法: --cli download <windowId> <@N|selector>"));
+            };
+            let res = call_mcp("download_click", json!({ "id": id, "selector": sel }))?;
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "autofill" => {
+            let id = args.get(1).ok_or_else(|| io::Error::other("用法: --cli autofill <windowId>"))?;
+            let res = call_mcp("autofill_login", json!({ "id": id }))?;
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "totp" => {
+            let id = args.get(1).ok_or_else(|| io::Error::other("用法: --cli totp <windowId>"))?;
+            let res = call_mcp("get_totp_code", json!({ "id": id }))?;
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "compare" => {
+            let ids: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+            if ids.is_empty() {
+                return Err(io::Error::other("用法: --cli compare <windowId1> <windowId2> ..."));
+            }
+            let res = call_mcp("compare_windows_snapshots", json!({ "ids": ids }))?;
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
+        "memory" => {
+            let id = args.get(1).ok_or_else(|| io::Error::other("用法: --cli memory <windowId>"))?;
+            let res = call_mcp("read_window_memory", json!({ "id": id }))?;
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        }
         "run" => {
             let id = args
                 .get(1)
@@ -606,4 +862,37 @@ pub fn run_cli_subcommand(args: &[String], port: u16) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jsonc_stripping_and_codex_toml_upsert_remove_preserve_other_entries() {
+        let jsonc = "{\n  // comment\n  \"mcpServers\": {\n    \"other\": { \"command\": \"foo\", },\n  },\n}\n";
+        let parsed: Value = serde_json::from_str(&strip_jsonc(jsonc)).unwrap();
+        assert_eq!(parsed["mcpServers"]["other"]["command"], "foo");
+
+        let toml_before = "[mcp_servers.other]\ncommand = \"other\"\n";
+        let updated = upsert_codex_toml(toml_before, "/usr/bin/fingerbox-host", 54345, Toolset::Safe, Some("fbx_test123"));
+        assert!(updated.contains("[mcp_servers.other]"));
+        assert!(updated.contains("[mcp_servers.fingerbox]"));
+        assert!(updated.contains("\"--toolset\", \"safe\""));
+        assert!(updated.contains("\"--token\", \"fbx_test123\""));
+
+        let removed = remove_codex_toml(&updated);
+        assert!(removed.contains("[mcp_servers.other]"));
+        assert!(!removed.contains("[mcp_servers.fingerbox]"));
+    }
+
+    #[test]
+    fn all_18_external_clients_are_registered_uniquely() {
+        let clients = all_clients();
+        assert_eq!(clients.len(), 18);
+        let mut ids: Vec<&str> = clients.iter().map(|c| c.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 18);
+    }
 }

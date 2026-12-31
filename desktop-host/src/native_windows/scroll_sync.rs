@@ -1,4 +1,4 @@
-use crate::tab_control::{self, Action, Peer};
+use crate::cdp_client;
 use std::{
     io,
     sync::{
@@ -6,12 +6,11 @@ use std::{
         Arc, Mutex,
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-const POLL_INTERVAL: Duration = Duration::from_millis(240);
-const REPLY_TIMEOUT: Duration = Duration::from_millis(750);
-const FOLLOWER_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+const POLL_INTERVAL: Duration = Duration::from_millis(180);
+const SYNC_WORLD: &str = "fingerbox_sync";
 
 pub(super) struct ScrollSync(Arc<State>);
 
@@ -24,22 +23,24 @@ struct State {
 
 struct Target {
     sequence: i64,
-    peer: Arc<Peer>,
+    http_endpoint: String,
 }
 
 impl ScrollSync {
-    pub(super) fn start(peers: Vec<(i64, Arc<Peer>)>) -> io::Result<Self> {
-        let binding = tab_control::new_nonce()?;
-        let targets: Vec<_> = peers
+    pub(super) fn start(targets_in: Vec<(i64, String)>) -> io::Result<Self> {
+        let targets: Vec<_> = targets_in
             .into_iter()
-            .map(|(sequence, peer)| Target { sequence, peer })
+            .map(|(sequence, http_endpoint)| Target {
+                sequence,
+                http_endpoint,
+            })
             .collect();
         let state = Arc::new(State::default());
         let worker = Arc::clone(&state);
         thread::Builder::new()
-            .name("scroll-sync".into())
+            .name("cdp-scroll-sync".into())
             .spawn(move || {
-                if let Err(error) = worker.run(&targets, &binding) {
+                if let Err(error) = worker.run(&targets) {
                     *worker.warning.lock().unwrap() = Some(error.to_string());
                 }
                 worker.stopped.store(true, Ordering::Release);
@@ -71,53 +72,28 @@ impl State {
         self.stopped.load(Ordering::Acquire)
     }
 
-    fn wait_until_ready(&self) -> bool {
-        while !self.stopped() && self.paused.load(Ordering::Acquire) {
-            thread::sleep(POLL_INTERVAL);
-        }
-        !self.stopped()
-    }
-
-    fn run(&self, targets: &[Target], binding: &str) -> io::Result<()> {
+    fn run(&self, targets: &[Target]) -> io::Result<()> {
         let (master, followers) = targets
             .split_first()
             .ok_or_else(|| io::Error::other("未找到滚动同步的主控窗口"))?;
-        let bind = Action::BindScrollSync(binding.to_owned());
-        for target in targets {
-            if !self.wait_until_ready() {
-                return Ok(());
-            }
-            target.perform(&bind)?;
-        }
-        let mut last_position = None;
-        let mut checked_at = Instant::now();
+        let mut last_ratio: Option<f64> = None;
         while !self.stopped() {
             if self.paused.load(Ordering::Acquire) {
-                last_position = None;
+                last_ratio = None;
                 thread::sleep(POLL_INTERVAL);
                 continue;
             }
-            let position = master.position(binding)?;
-            let changed = last_position
-                .replace(position)
-                .is_some_and(|last| last != position);
-            let check = checked_at.elapsed() >= FOLLOWER_CHECK_INTERVAL;
-            if changed || check {
-                let action = Action::ApplyScrollSync {
-                    binding: binding.to_owned(),
-                    position,
-                };
-                for target in followers {
-                    if self.stopped() || self.paused.load(Ordering::Acquire) {
-                        break;
-                    }
-                    if changed {
-                        target.perform(&action)?;
-                    } else {
-                        target.position(binding)?;
+            if let Ok(ratio) = master.read_scroll_ratio() {
+                let changed = last_ratio.is_none_or(|prev| (prev - ratio).abs() > 0.002);
+                last_ratio = Some(ratio);
+                if changed {
+                    for target in followers {
+                        if self.stopped() || self.paused.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let _ = target.apply_scroll_ratio(ratio);
                     }
                 }
-                checked_at = Instant::now();
             }
             thread::sleep(POLL_INTERVAL);
         }
@@ -126,26 +102,20 @@ impl State {
 }
 
 impl Target {
-    fn perform(&self, action: &Action) -> io::Result<()> {
-        self.peer
-            .perform(action, REPLY_TIMEOUT)
-            .and_then(|counts| {
-                if counts == (1, 0) {
-                    Ok(())
-                } else {
-                    Err(io::Error::other("浏览器未确认滚动同步"))
-                }
-            })
-            .map_err(|error| self.error(error))
+    fn read_scroll_ratio(&self) -> io::Result<f64> {
+        let val = cdp_client::eval_isolated_on_page(
+            &self.http_endpoint,
+            SYNC_WORLD,
+            "(() => { const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight); return window.scrollY / max; })()",
+        )
+        .map_err(|e| io::Error::other(format!("窗口 #{} 读取滚动位置失败：{e}", self.sequence)))?;
+        Ok(val.as_f64().unwrap_or(0.0).clamp(0.0, 1.0))
     }
 
-    fn position(&self, binding: &str) -> io::Result<u32> {
-        self.peer
-            .scroll_position(binding, REPLY_TIMEOUT)
-            .map_err(|error| self.error(error))
-    }
-
-    fn error(&self, error: io::Error) -> io::Error {
-        io::Error::other(format!("窗口 #{} 的滚动同步已停止。{error}", self.sequence))
+    fn apply_scroll_ratio(&self, ratio: f64) -> io::Result<()> {
+        let script = format!(
+            "(() => {{ const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight); window.scrollTo(0, Math.round(max * {ratio:.6})); return true; }})()"
+        );
+        cdp_client::eval_isolated_on_page(&self.http_endpoint, SYNC_WORLD, &script).map(|_| ())
     }
 }

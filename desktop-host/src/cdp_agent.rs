@@ -9,7 +9,10 @@
 //! - Practical primitives: `wait_for_page`, `open_or_reuse_tab`, `upload_file`, `handle_dialog`,
 //!   `select_option`, `hover_page`, `drag_page`, `navigate_history`, `capture_network_json`, `evaluate_page`.
 
-use crate::cdp_client::{self, CdpSession};
+use crate::{
+    cdp_client::{self, CdpSession},
+    humanize,
+};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -344,6 +347,7 @@ pub fn resolve_input_mode(url: &str, requested: Option<&str>) -> InputModeDecisi
 
 // ==================== Persistent @N Ref Store ====================
 
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct CachedElementRef {
     pub short_ref: String, // "@1"
@@ -1673,6 +1677,8 @@ pub fn click_target(
     };
 
     let dialogs = dispatch_click_on_ws_guarded(
+        window_id,
+        &tid,
         &page_ws,
         x,
         y,
@@ -1717,12 +1723,22 @@ pub fn click_target(
     Ok(result)
 }
 
-fn dispatch_click_on_ws(page_ws: &str, x: i64, y: i64, human: bool) -> io::Result<()> {
-    let _ = dispatch_click_on_ws_guarded(page_ws, x, y, human, None, "")?;
+fn dispatch_click_on_ws(
+    window_id: &str,
+    target_id: &str,
+    page_ws: &str,
+    x: i64,
+    y: i64,
+    human: bool,
+) -> io::Result<()> {
+    let _ = dispatch_click_on_ws_guarded(window_id, target_id, page_ws, x, y, human, None, "")?;
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dispatch_click_on_ws_guarded(
+    window_id: &str,
+    target_id: &str,
     page_ws: &str,
     x: i64,
     y: i64,
@@ -1733,7 +1749,17 @@ fn dispatch_click_on_ws_guarded(
     let timeout = Duration::from_secs(6);
     let mut session = CdpSession::connect(page_ws, timeout)?;
     let _ = session.send("Page.enable", json!({}), Duration::from_secs(2));
-    move_cursor_on_session(&mut session, x, y, human, 0, "none", timeout)?;
+    move_cursor_on_session(
+        &mut session,
+        window_id,
+        target_id,
+        x,
+        y,
+        human,
+        0,
+        "none",
+        timeout,
+    )?;
     let (_, mut dialogs) = session.send_with_dialog_guard(
         "Input.dispatchMouseEvent",
         json!({ "type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": 1 }),
@@ -1742,7 +1768,7 @@ fn dispatch_click_on_ws_guarded(
         timeout,
     )?;
     if human {
-        thread::sleep(Duration::from_millis(26 + pseudo_jitter(7, 36)));
+        thread::sleep(Duration::from_millis(humanize::sample_click_hold_ms()));
     }
     let (_, more_dialogs) = session.send_with_dialog_guard(
         "Input.dispatchMouseEvent",
@@ -1755,8 +1781,11 @@ fn dispatch_click_on_ws_guarded(
     Ok(dialogs)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn move_cursor_on_session(
     session: &mut CdpSession,
+    window_id: &str,
+    target_id: &str,
     x: i64,
     y: i64,
     human: bool,
@@ -1770,33 +1799,32 @@ fn move_cursor_on_session(
             json!({ "type": "mouseMoved", "x": x, "y": y, "button": button, "buttons": buttons }),
             timeout,
         )?;
+        humanize::update_cursor(window_id, target_id, x as f64, y as f64, 1280.0, 800.0);
         return Ok(());
     }
-    let start_x = (x - 95 - pseudo_jitter(1, 75) as i64).max(4);
-    let start_y = (y - 45 - pseudo_jitter(2, 60) as i64).max(4);
-    let ctrl_x = (start_x + x) / 2 + (pseudo_jitter(3, 44) as i64 - 22);
-    let ctrl_y = (start_y + y) / 2 + (pseudo_jitter(4, 36) as i64 - 18);
-    let steps = 8;
-    for step in 1..=steps {
-        let t = step as f64 / steps as f64;
-        // Minimum-jerk / Fitts ease-out curve
-        let ease = 1.0 - (1.0 - t).powi(3);
-        let inv = 1.0 - ease;
-        let px = (inv * inv * start_x as f64
-            + 2.0 * inv * ease * ctrl_x as f64
-            + ease * ease * x as f64)
-            .round() as i64;
-        let py = (inv * inv * start_y as f64
-            + 2.0 * inv * ease * ctrl_y as f64
-            + ease * ease * y as f64)
-            .round() as i64;
+    let start = humanize::get_or_seed_cursor(window_id, target_id, 1280.0, 800.0);
+    let samples = humanize::generate_mouse_trajectory(
+        start,
+        (x as f64, y as f64),
+        36.0,
+        buttons == 0,
+    );
+    let _ = session.send(
+        "Input.dispatchMouseEvent",
+        json!({ "type": "mouseMoved", "x": start.0.round() as i64, "y": start.1.round() as i64, "button": button, "buttons": buttons }),
+        timeout,
+    )?;
+    for sample in samples {
+        if sample.dt_ms > 0 {
+            thread::sleep(Duration::from_millis(sample.dt_ms));
+        }
         let _ = session.send(
             "Input.dispatchMouseEvent",
-            json!({ "type": "mouseMoved", "x": px, "y": py, "button": button, "buttons": buttons }),
+            json!({ "type": "mouseMoved", "x": sample.x.round() as i64, "y": sample.y.round() as i64, "button": button, "buttons": buttons }),
             timeout,
         )?;
-        thread::sleep(Duration::from_millis(10 + pseudo_jitter(step as u64, 16)));
     }
+    humanize::update_cursor(window_id, target_id, x as f64, y as f64, 1280.0, 800.0);
     Ok(())
 }
 
@@ -1823,7 +1851,7 @@ pub fn hover_target(
     };
     let timeout = Duration::from_secs(5);
     let mut session = CdpSession::connect(&page_ws, timeout)?;
-    move_cursor_on_session(&mut session, x, y, decision.humanized, 0, "none", timeout)?;
+    move_cursor_on_session(&mut session, window_id, &tid, x, y, decision.humanized, 0, "none", timeout)?;
     Ok(json!({ "hovered": true, "targetId": tid, "x": x, "y": y, "mode": decision.resolved_mode }))
 }
 
@@ -1856,7 +1884,7 @@ pub fn drag_target(
 
     let timeout = Duration::from_secs(6);
     let mut session = CdpSession::connect(&page_ws, timeout)?;
-    move_cursor_on_session(&mut session, fx, fy, decision.humanized, 0, "none", timeout)?;
+    move_cursor_on_session(&mut session, window_id, &tid, fx, fy, decision.humanized, 0, "none", timeout)?;
     let _ = session.send(
         "Input.dispatchMouseEvent",
         json!({ "type": "mousePressed", "x": fx, "y": fy, "button": "left", "buttons": 1, "clickCount": 1 }),
@@ -1901,7 +1929,7 @@ pub fn fill_target(
     if resolved_sel.starts_with("frame-ref:") {
         // Cross-origin iframe input: click via projected viewport coords, select-all/backspace if clear, then type!
         let (cx, cy) = locate_frame_ref(browser_ws, &tid, &resolved_sel)?;
-        dispatch_click_on_ws(&page_ws, cx, cy, decision.humanized)?;
+        dispatch_click_on_ws(window_id, &tid, &page_ws, cx, cy, decision.humanized)?;
         if clear {
             let mut session = CdpSession::connect(&page_ws, Duration::from_secs(4))?;
             let modifiers = if cfg!(target_os = "macos") { 4 } else { 2 }; // Meta on macOS, Ctrl elsewhere
@@ -1941,32 +1969,79 @@ pub fn fill_target(
         eval_isolated_on_target(http_endpoint, Some(&tid), &locate_js, Duration::from_secs(6))?;
     let (cx, cy) = validate_located(&loc_val, selector_or_ref)?;
 
-    // Focus & optional clear inside isolated world (works across Shadow DOM & same-origin iframe).
-    let resolver = build_resolve_target_iife(&resolved_sel);
-    let focus_js = format!(
-        r#"(() => {{
-          const r = {resolver};
-          if (!r || !r.el) return false;
-          const el = r.el;
-          try {{ el.focus(); }} catch (_) {{}}
-          if ({clear}) {{
-            if ('value' in el && typeof el.value === 'string') {{
-              const proto = el.tagName === 'TEXTAREA'
-                ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')
-                : Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
-              if (proto && proto.set) proto.set.call(el, '');
-              else el.value = '';
-              el.dispatchEvent(new Event('input', {{ bubbles: true, composed: true }}));
-            }} else if (el.isContentEditable) {{
-              el.textContent = '';
-              el.dispatchEvent(new Event('input', {{ bubbles: true, composed: true }}));
-            }}
-          }}
-          return true;
-        }})()"#
-    );
-    let _ = eval_isolated_on_target(http_endpoint, Some(&tid), &focus_js, Duration::from_secs(5))?;
-    dispatch_click_on_ws(&page_ws, cx, cy, decision.humanized)?;
+    // Click natively first to focus with 100% `isTrusted: true` events (never dispatch synthetic JS `input` events).
+    dispatch_click_on_ws(window_id, &tid, &page_ws, cx, cy, decision.humanized)?;
+
+    if clear {
+        let resolver = build_resolve_target_iife(&resolved_sel);
+        let check_non_empty_js = format!(
+            r#"(() => {{
+              const r = {resolver};
+              if (!r || !r.el) return false;
+              const el = r.el;
+              try {{ el.focus(); }} catch (_) {{}}
+              if ('value' in el && typeof el.value === 'string') return el.value.length > 0;
+              if (el.isContentEditable) return (el.textContent || '').length > 0;
+              return false;
+            }})()"#
+        );
+        let has_existing = eval_isolated_on_target(
+            http_endpoint,
+            Some(&tid),
+            &check_non_empty_js,
+            Duration::from_secs(4),
+        )
+        .ok()
+        .and_then(|(_, _, v)| v.as_bool())
+        .unwrap_or(false);
+        if has_existing {
+            let mut session = CdpSession::connect(&page_ws, Duration::from_secs(4))?;
+            let modifiers = if cfg!(target_os = "macos") { 4 } else { 2 }; // Meta on macOS, Ctrl elsewhere
+            let _ = session.send(
+                "Input.dispatchKeyEvent",
+                json!({
+                    "type": "rawKeyDown",
+                    "key": "a",
+                    "code": "KeyA",
+                    "windowsVirtualKeyCode": 65,
+                    "modifiers": modifiers,
+                    "commands": ["selectAll"]
+                }),
+                Duration::from_secs(3),
+            );
+            let _ = session.send(
+                "Input.dispatchKeyEvent",
+                json!({
+                    "type": "keyUp",
+                    "key": "a",
+                    "code": "KeyA",
+                    "windowsVirtualKeyCode": 65,
+                    "modifiers": modifiers
+                }),
+                Duration::from_secs(3),
+            );
+            let _ = session.send(
+                "Input.dispatchKeyEvent",
+                json!({
+                    "type": "rawKeyDown",
+                    "key": "Backspace",
+                    "code": "Backspace",
+                    "windowsVirtualKeyCode": 8
+                }),
+                Duration::from_secs(3),
+            );
+            let _ = session.send(
+                "Input.dispatchKeyEvent",
+                json!({
+                    "type": "keyUp",
+                    "key": "Backspace",
+                    "code": "Backspace",
+                    "windowsVirtualKeyCode": 8
+                }),
+                Duration::from_secs(3),
+            );
+        }
+    }
 
     if !text.is_empty() {
         type_text_on_ws(&page_ws, text, decision.humanized)?;
@@ -1997,7 +2072,12 @@ fn type_text_on_ws(page_ws: &str, text: &str, human: bool) -> io::Result<()> {
     // For long articles (> 240 chars), type a biometric lead-in then chunk bursts with physical Enter for newlines
     // so long posts finish in ~3s with zero clipboard paste events.
     let lead_in = if chars.len() > 240 { 24 } else { chars.len() };
+    let mut prev_ch: Option<char> = None;
     for (idx, &ch) in chars[..lead_in].iter().enumerate() {
+        let cadence = humanize::sample_key_cadence(prev_ch, ch, idx);
+        if idx > 0 {
+            thread::sleep(Duration::from_millis(cadence.flight_ms));
+        }
         if ch == '\n' {
             send_enter_on_session(&mut session, timeout)?;
         } else {
@@ -2008,6 +2088,7 @@ fn type_text_on_ws(page_ws: &str, text: &str, human: bool) -> io::Result<()> {
                     json!({ "type": "keyDown", "text": s, "unmodifiedText": s }),
                     timeout,
                 )?;
+                thread::sleep(Duration::from_millis(cadence.dwell_ms));
                 let _ = session.send(
                     "Input.dispatchKeyEvent",
                     json!({ "type": "keyUp", "text": s }),
@@ -2017,7 +2098,7 @@ fn type_text_on_ws(page_ws: &str, text: &str, human: bool) -> io::Result<()> {
                 let _ = session.send("Input.insertText", json!({ "text": s }), timeout)?;
             }
         }
-        thread::sleep(Duration::from_millis(28 + pseudo_jitter(idx as u64 + 13, 48)));
+        prev_ch = Some(ch);
     }
     if lead_in < chars.len() {
         let rest: String = chars[lead_in..].iter().collect();
@@ -2606,5 +2687,196 @@ pub fn download_click(
             )));
         }
         thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Scroll with adaptive inertial momentum wheel steps (humanized on social/high-risk pages).
+pub fn scroll_target(
+    window_id: &str,
+    http_endpoint: &str,
+    target_id: Option<&str>,
+    delta_x: i64,
+    delta_y: i64,
+    requested_mode: Option<&str>,
+) -> io::Result<Value> {
+    let (tid, page_ws, page_url) = cdp_client::resolve_page_target(http_endpoint, target_id)?;
+    let decision = resolve_input_mode(&page_url, requested_mode);
+    let (cx, cy) = humanize::get_or_seed_cursor(window_id, &tid, 1280.0, 800.0);
+    let timeout = Duration::from_secs(5);
+    let mut session = CdpSession::connect(&page_ws, timeout)?;
+
+    if !decision.humanized {
+        let _ = session.send(
+            "Input.dispatchMouseEvent",
+            json!({
+                "type": "mouseWheel",
+                "x": cx.round() as i64,
+                "y": cy.round() as i64,
+                "deltaX": delta_x,
+                "deltaY": delta_y,
+            }),
+            timeout,
+        )?;
+        return Ok(json!({
+            "scrolled": true,
+            "targetId": tid,
+            "deltaX": delta_x,
+            "deltaY": delta_y,
+            "steps": 1,
+            "mode": decision.resolved_mode,
+        }));
+    }
+
+    let steps = humanize::generate_scroll_steps(delta_x, delta_y);
+    let step_count = steps.len();
+    for step in steps {
+        if step.dt_ms > 0 {
+            thread::sleep(Duration::from_millis(step.dt_ms));
+        }
+        let _ = session.send(
+            "Input.dispatchMouseEvent",
+            json!({
+                "type": "mouseWheel",
+                "x": cx.round() as i64,
+                "y": cy.round() as i64,
+                "deltaX": step.delta_x,
+                "deltaY": step.delta_y,
+            }),
+            timeout,
+        )?;
+    }
+    Ok(json!({
+        "scrolled": true,
+        "targetId": tid,
+        "deltaX": delta_x,
+        "deltaY": delta_y,
+        "steps": step_count,
+        "mode": decision.resolved_mode,
+        "modeReason": decision.reason,
+    }))
+}
+
+/// Capture either a viewport screenshot or a full-document long screenshot (`full_page = true`).
+pub fn capture_screenshot_ex(
+    http_endpoint: &str,
+    target_id: Option<&str>,
+    quality: u8,
+    full_page: bool,
+) -> io::Result<(String, Value)> {
+    let (tid, page_ws, _url) = cdp_client::resolve_page_target(http_endpoint, target_id)?;
+    let timeout = Duration::from_secs(12);
+    let mut session = CdpSession::connect(&page_ws, timeout)?;
+    let q = quality.clamp(20, 95);
+    let mut params = json!({
+        "format": "jpeg",
+        "quality": q,
+    });
+    let mut width = 0i64;
+    let mut height = 0i64;
+    if full_page {
+        if let Ok(metrics) = session.send("Page.getLayoutMetrics", json!({}), Duration::from_secs(4)) {
+            let cw = metrics
+                .pointer("/cssContentSize/width")
+                .or_else(|| metrics.pointer("/contentSize/width"))
+                .and_then(Value::as_f64)
+                .unwrap_or(1280.0)
+                .clamp(320.0, 2560.0);
+            let ch = metrics
+                .pointer("/cssContentSize/height")
+                .or_else(|| metrics.pointer("/contentSize/height"))
+                .and_then(Value::as_f64)
+                .unwrap_or(900.0)
+                .clamp(240.0, 12_000.0);
+            width = cw.round() as i64;
+            height = ch.round() as i64;
+            params["captureBeyondViewport"] = json!(true);
+            params["clip"] = json!({
+                "x": 0,
+                "y": 0,
+                "width": cw,
+                "height": ch,
+                "scale": 1,
+            });
+        }
+    }
+    let res = session.send("Page.captureScreenshot", params, timeout)?;
+    let data = res
+        .get("data")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| io::Error::other("页面截图失败"))?
+        .to_owned();
+    Ok((
+        data,
+        json!({
+            "targetId": tid,
+            "fullPage": full_page,
+            "width": width,
+            "height": height,
+        }),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adaptive_input_mode_classifies_risk_domains_and_paths() {
+        assert!(resolve_input_mode("https://x.com/compose/post", Some("auto")).humanized);
+        assert!(resolve_input_mode("https://creator.xiaohongshu.com/publish", None).humanized);
+        assert!(resolve_input_mode("https://sellercentral.amazon.co.uk/orders", Some("auto")).humanized);
+        assert!(resolve_input_mode("https://example.org/auth/login", Some("auto")).humanized);
+        assert!(!resolve_input_mode("https://docs.stripe.com/api", Some("auto")).humanized);
+        assert!(!resolve_input_mode("http://127.0.0.1:3000/dashboard", Some("auto")).humanized);
+        assert!(!resolve_input_mode("https://x.com/home", Some("fast")).humanized);
+        assert!(resolve_input_mode("http://127.0.0.1:3000", Some("human")).humanized);
+    }
+
+    #[test]
+    fn ref_cache_and_locators_resolve_and_report_stale() {
+        let elements = vec![
+            json!({
+                "ref": "@1",
+                "snapRef": "snap-ref:abcd1234:1:1:deadbeef",
+                "selector": "button#publish-btn",
+                "label": "发布笔记",
+                "tag": "button",
+                "role": "button",
+            }),
+            json!({
+                "ref": "@2",
+                "snapRef": "frame-ref:t1:f1:l1:99",
+                "selector": "frame-ref:t1:f1:l1:99",
+                "label": "Card number",
+                "tag": "input",
+                "role": "textbox",
+            }),
+        ];
+        remember_snapshot("win_test_refs", "tab_1", &elements);
+        assert_eq!(
+            resolve_selector_input("win_test_refs", Some("tab_1"), "@1").unwrap(),
+            "snap-ref:abcd1234:1:1:deadbeef"
+        );
+        assert_eq!(
+            resolve_selector_input("win_test_refs", Some("tab_1"), "@2").unwrap(),
+            "frame-ref:t1:f1:l1:99"
+        );
+        assert!(lookup_ref_hint("win_test_refs", Some("tab_1"), "@1").contains("发布笔记"));
+        assert_eq!(
+            resolve_selector_input("win_test_refs", Some("tab_1"), "loc=text:登录").unwrap(),
+            "text=登录"
+        );
+        let stale_err = resolve_selector_input("win_test_refs", Some("tab_1"), "@99").unwrap_err();
+        assert!(stale_err.to_string().contains("STALE_ELEMENT_REF"));
+    }
+
+    #[test]
+    fn cross_origin_frame_quad_projection_maps_correctly() {
+        // Outer iframe quad at (100, 200) size 400x300
+        let outer = [100.0, 200.0, 500.0, 200.0, 500.0, 500.0, 100.0, 500.0];
+        let (px, py) = project_frame_point(&outer, 400.0, 300.0, 200.0, 150.0);
+        assert!((px - 300.0).abs() < 0.01);
+        assert!((py - 350.0).abs() < 0.01);
     }
 }

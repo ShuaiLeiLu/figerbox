@@ -368,7 +368,7 @@ pub fn build_github_issue_payload(record: &FeedbackRecord, public_base_url: &str
             }
         } else {
             body.push_str(&format!(
-                "### 截图附件\n\n> 该反馈附带 {} 张截图（未配置 `publicBaseUrl`，请在智纹浏览器客户端内查看）。\n\n",
+                "### 截图附件\n\n> 该反馈附带 {} 张截图（未配置 `publicBaseUrl`，请在 FingerBox 客户端内查看）。\n\n",
                 record.attachments.len()
             ));
         }

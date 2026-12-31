@@ -395,3 +395,41 @@ pub fn enabled_catalog_prompt(data_dir: &Path) -> String {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_skill_scan_enable_explicit_and_load_roundtrip() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let skill_repo = tempfile::tempdir().unwrap();
+        let skill_folder = skill_repo.path().join("skills").join("weekly-report");
+        fs::create_dir_all(&skill_folder).unwrap();
+        fs::write(
+            skill_folder.join("SKILL.md"),
+            "---\nname: weekly-report\ndescription: Collect weekly metrics across profiles\n---\n\n# Steps\n1. Open dashboard\n2. Snapshot metrics\n",
+        )
+        .unwrap();
+
+        let scanned = scan_source_dir(&skill_repo.path().to_string_lossy()).unwrap();
+        assert_eq!(scanned["skills"].as_array().unwrap().len(), 1);
+        assert_eq!(scanned["skills"][0]["name"], "weekly-report");
+
+        let saved = upsert_source(
+            data_dir.path(),
+            &skill_repo.path().to_string_lossy(),
+            &["weekly-report".to_owned()],
+        )
+        .unwrap();
+        assert_eq!(saved["sources"].as_array().unwrap().len(), 1);
+
+        assert_eq!(
+            extract_explicit_skill_name("$weekly-report 帮我跑本周数据").as_deref(),
+            Some("weekly-report")
+        );
+        let loaded = load_enabled_skill(data_dir.path(), "weekly-report").unwrap();
+        assert!(loaded["content"].as_str().unwrap().contains("Snapshot metrics"));
+        assert!(enabled_catalog_prompt(data_dir.path()).contains("weekly-report"));
+    }
+}

@@ -2,9 +2,10 @@ use crate::{
     proxy::{check_proxy_and_geo, ProxyConfig},
     Host, Request,
 };
+use fingerbox_host::native_launch::{NativeProxy, ProxyCredentials, Scheme};
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
-use std::{io, time::Duration};
+use std::{io, num::NonZeroU16, path::Path, time::Duration};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,11 +38,12 @@ fn port_number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u16, D::Err
     .ok_or_else(|| serde::de::Error::custom("代理端口无效"))
 }
 
-pub(super) fn check(input: Value) -> io::Result<Value> {
-    Ok(json!(lookup(input, &|| false)?))
+pub(super) fn check(data_dir: &Path, input: Value) -> io::Result<Value> {
+    Ok(json!(lookup_with_data_dir(data_dir, input, &|| false)?))
 }
 
-pub(super) fn lookup(
+pub(super) fn lookup_with_data_dir(
+    data_dir: &Path,
     input: Value,
     cancelled: &dyn Fn() -> bool,
 ) -> io::Result<crate::proxy::geo::IpGeoResult> {
@@ -64,12 +66,59 @@ pub(super) fn lookup(
     {
         return Err(io::Error::other("代理地址或端口无效"));
     }
-    let config = ProxyConfig {
-        proxy_type: kind,
-        host: host.into(),
-        port: input.port,
-        username: input.proxy_user_name,
-        password: input.proxy_password,
+
+    // If a global Pre-Proxy chain (e.g. local Clash) is enabled and applies to this target proxy,
+    // spin up a short-lived local Relay so IP/Geo verification traverses the exact same chain.
+    let pre_cfg = crate::pre_proxy::load_config(data_dir);
+    let _temp_relay = if matches!(kind.as_str(), "http" | "https" | "socks5")
+        && pre_cfg.is_active_for_target(host)
+    {
+        let scheme = match kind.as_str() {
+            "https" => Scheme::Https,
+            "socks5" => Scheme::Socks5,
+            _ => Scheme::Http,
+        };
+        let port_nz = NonZeroU16::new(input.port)
+            .ok_or_else(|| io::Error::other("代理端口无效"))?;
+        let native = NativeProxy {
+            scheme,
+            host: fingerbox_host::native_launch::Host::try_from(host.to_owned())
+                .map_err(io::Error::other)?,
+            port: port_nz,
+        };
+        let creds = if !input.proxy_user_name.is_empty() || !input.proxy_password.is_empty() {
+            Some(ProxyCredentials {
+                username: input.proxy_user_name.clone(),
+                password: input.proxy_password.clone(),
+            })
+        } else {
+            None
+        };
+        Some(crate::proxy_relay::Relay::start_with_pre_proxy(
+            &native,
+            creds,
+            Some(pre_cfg),
+        )?)
+    } else {
+        None
+    };
+
+    let config = if let Some(relay) = &_temp_relay {
+        ProxyConfig {
+            proxy_type: "http".into(),
+            host: "127.0.0.1".into(),
+            port: relay.port(),
+            username: String::new(),
+            password: String::new(),
+        }
+    } else {
+        ProxyConfig {
+            proxy_type: kind,
+            host: host.into(),
+            port: input.port,
+            username: input.proxy_user_name,
+            password: input.proxy_password,
+        }
     };
     lookup_with_timeout(check_proxy_and_geo(&config), cancelled)
 }
@@ -113,7 +162,7 @@ pub(super) fn run(host: &Host, req: &Request) -> io::Result<Value> {
         return Err(io::Error::other("请先登录桌面客户端"));
     }
     if req.method == "checkAgent" {
-        return check(req.params.clone());
+        return check(&host.data_dir, req.params.clone());
     }
     let id = req.params["id"]
         .as_str()
@@ -123,7 +172,7 @@ pub(super) fn run(host: &Host, req: &Request) -> io::Result<Value> {
     if input["id"].as_str() != Some(id) {
         return Err(io::Error::other("服务端返回了其他代理"));
     }
-    let result = check(input);
+    let result = check(&host.data_dir, input);
     let saved = host.service_request(
         &req.session,
         "/proxy/check-result",

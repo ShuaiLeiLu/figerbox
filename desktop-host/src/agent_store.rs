@@ -96,7 +96,7 @@ fn write_json_atomic(path: &Path, val: &impl Serialize, secret: bool) -> io::Res
 pub struct ProviderEntry {
     pub id: String,
     pub label: String,
-    /// `"openai"` (OpenAI Chat Completions compatible) or `"anthropic"` (Anthropic Messages native)
+    /// `"openai"` (Chat Completions), `"responses"` (OpenAI Responses API), or `"anthropic"` (Claude Messages)
     pub protocol: String,
     pub base_url: String,
     pub model: String,
@@ -120,6 +120,8 @@ pub struct AgentConfig {
     pub max_tool_rounds: usize,
     #[serde(default = "default_true")]
     pub auto_distill_sop: bool,
+    #[serde(default)]
+    pub require_mcp_token: bool,
 }
 
 fn default_input_mode() -> String {
@@ -151,6 +153,14 @@ impl Default for AgentConfig {
                     protocol: "openai".into(),
                     base_url: "https://api.openai.com/v1".into(),
                     model: "gpt-4o-mini".into(),
+                    api_key: String::new(),
+                },
+                ProviderEntry {
+                    id: "openai_responses".into(),
+                    label: "OpenAI Responses API".into(),
+                    protocol: "responses".into(),
+                    base_url: "https://api.openai.com/v1".into(),
+                    model: "gpt-5".into(),
                     api_key: String::new(),
                 },
                 ProviderEntry {
@@ -191,6 +201,7 @@ impl Default for AgentConfig {
             draft_only: false,
             max_tool_rounds: 16,
             auto_distill_sop: true,
+            require_mcp_token: false,
         }
     }
 }
@@ -372,6 +383,7 @@ pub fn public_config_json(cfg: &AgentConfig) -> Value {
         "draftOnly": cfg.draft_only,
         "maxToolRounds": cfg.max_tool_rounds,
         "autoDistillSop": cfg.auto_distill_sop,
+        "requireMcpToken": cfg.require_mcp_token,
     })
 }
 
@@ -397,6 +409,9 @@ pub fn save_config_patch(data_dir: &Path, patch: &Value) -> io::Result<AgentConf
     if let Some(sop) = patch["autoDistillSop"].as_bool() {
         cfg.auto_distill_sop = sop;
     }
+    if let Some(req_tok) = patch["requireMcpToken"].as_bool() {
+        cfg.require_mcp_token = req_tok;
+    }
     if let Some(arr) = patch["providers"].as_array() {
         for item in arr {
             let Some(id) = item["id"].as_str().filter(|s| !s.trim().is_empty()) else {
@@ -407,7 +422,7 @@ pub fn save_config_patch(data_dir: &Path, patch: &Value) -> io::Result<AgentConf
                     existing.label = label.trim().to_owned();
                 }
                 if let Some(proto) = item["protocol"].as_str() {
-                    if matches!(proto, "openai" | "anthropic") {
+                    if matches!(proto, "openai" | "responses" | "anthropic") {
                         existing.protocol = proto.to_owned();
                     }
                 }
@@ -430,10 +445,10 @@ pub fn save_config_patch(data_dir: &Path, patch: &Value) -> io::Result<AgentConf
                 cfg.providers.push(ProviderEntry {
                     id: id.trim().to_owned(),
                     label: item["label"].as_str().unwrap_or(id).trim().to_owned(),
-                    protocol: if item["protocol"].as_str() == Some("anthropic") {
-                        "anthropic".into()
-                    } else {
-                        "openai".into()
+                    protocol: match item["protocol"].as_str() {
+                        Some("anthropic") => "anthropic".into(),
+                        Some("responses") => "responses".into(),
+                        _ => "openai".into(),
                     },
                     base_url: item["baseUrl"].as_str().unwrap_or("").trim().to_owned(),
                     model: item["model"].as_str().unwrap_or("").trim().to_owned(),
@@ -451,7 +466,7 @@ pub fn save_config_patch(data_dir: &Path, patch: &Value) -> io::Result<AgentConf
             active.model = model.trim().to_owned();
         }
         if let Some(proto) = patch["protocol"].as_str() {
-            if matches!(proto, "openai" | "anthropic") {
+            if matches!(proto, "openai" | "responses" | "anthropic") {
                 active.protocol = proto.to_owned();
             }
         }
@@ -541,6 +556,7 @@ pub fn quick_import_provider(data_dir: &Path, raw_text: &str) -> io::Result<Valu
         .ok()
         .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
         .unwrap_or_default();
+    let is_responses = text.to_ascii_lowercase().contains("/responses");
     let is_anthropic = api_key.starts_with("sk-ant-")
         || host.contains("anthropic.com")
         || host.contains("claude")
@@ -548,6 +564,8 @@ pub fn quick_import_provider(data_dir: &Path, raw_text: &str) -> io::Result<Valu
 
     let provider_id = if host.contains("deepseek.com") {
         "deepseek"
+    } else if is_responses {
+        "openai_responses"
     } else if host.contains("openai.com") || (base_url.is_empty() && api_key.starts_with("sk-proj-")) {
         "openai"
     } else if host.contains("anthropic.com") || (base_url.is_empty() && api_key.starts_with("sk-ant-")) {
@@ -560,9 +578,17 @@ pub fn quick_import_provider(data_dir: &Path, raw_text: &str) -> io::Result<Valu
         "custom_openai"
     };
 
+    let detected_proto = if is_anthropic {
+        "anthropic"
+    } else if is_responses {
+        "responses"
+    } else {
+        "openai"
+    };
+
     let mut patch = json!({
         "activeProvider": provider_id,
-        "protocol": if is_anthropic { "anthropic" } else { "openai" },
+        "protocol": detected_proto,
     });
     if !base_url.is_empty() {
         patch["baseUrl"] = json!(base_url);
@@ -576,12 +602,269 @@ pub fn quick_import_provider(data_dir: &Path, raw_text: &str) -> io::Result<Valu
     let cfg = save_config_patch(data_dir, &patch)?;
     Ok(json!({
         "importedProvider": provider_id,
-        "protocol": if is_anthropic { "anthropic" } else { "openai" },
+        "protocol": detected_proto,
         "maskedKey": mask_secret(&api_key),
         "baseUrl": base_url,
         "config": public_config_json(&cfg),
         "usage": usage_summary(data_dir),
     }))
+}
+
+/// Concurrently test latency (ms) and reachability across all configured or local providers.
+pub fn speedtest_providers(data_dir: &Path) -> Value {
+    let cfg = load_config(data_dir);
+    let mut handles = Vec::new();
+    for prov in cfg.providers {
+        if prov.base_url.trim().is_empty() {
+            continue;
+        }
+        let is_local = reqwest::Url::parse(&prov.base_url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+            .is_some_and(|h| matches!(h.as_str(), "127.0.0.1" | "localhost" | "::1"));
+        if !is_local && prov.api_key.trim().is_empty() {
+            continue;
+        }
+        handles.push(std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let base = prov.base_url.trim().trim_end_matches('/');
+            let url = if base.ends_with("/v1") {
+                format!("{base}/models")
+            } else {
+                format!("{base}/v1/models")
+            };
+            let client = match reqwest::blocking::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(8))
+                .build()
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    return json!({
+                        "id": prov.id,
+                        "label": prov.label,
+                        "protocol": prov.protocol,
+                        "ok": false,
+                        "latencyMs": 0,
+                        "error": e.to_string(),
+                    });
+                }
+            };
+            let mut req = client.get(&url);
+            if prov.protocol.eq_ignore_ascii_case("anthropic") {
+                req = req
+                    .header("x-api-key", prov.api_key.trim())
+                    .header("anthropic-version", "2023-06-01");
+            } else if !prov.api_key.trim().is_empty() {
+                req = req.bearer_auth(prov.api_key.trim());
+            }
+            match req.send() {
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    let ms = started.elapsed().as_millis() as u64;
+                    json!({
+                        "id": prov.id,
+                        "label": prov.label,
+                        "protocol": prov.protocol,
+                        "model": prov.model,
+                        "ok": status < 500 && status != 401 && status != 403,
+                        "status": status,
+                        "latencyMs": ms,
+                    })
+                }
+                Err(e) => json!({
+                    "id": prov.id,
+                    "label": prov.label,
+                    "protocol": prov.protocol,
+                    "model": prov.model,
+                    "ok": false,
+                    "latencyMs": started.elapsed().as_millis() as u64,
+                    "error": e.without_url().to_string(),
+                }),
+            }
+        }));
+    }
+    let mut results = Vec::new();
+    for h in handles {
+        if let Ok(v) = h.join() {
+            results.push(v);
+        }
+    }
+    results.sort_by_key(|v| {
+        (
+            !v["ok"].as_bool().unwrap_or(false),
+            v["latencyMs"].as_u64().unwrap_or(u64::MAX),
+        )
+    });
+    json!({ "results": results })
+}
+
+// ==================== Scoped Revocable External MCP Tokens (`fbx_...`) ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedMcpTokenRecord {
+    pub id: String,
+    pub name: String,
+    pub prefix: String,
+    pub token_hash: String,
+    /// `"safe"` | `"core"` | `"full"`
+    pub toolset: String,
+    #[serde(default)]
+    pub draft_only: bool,
+    pub created_at: u64,
+    #[serde(default)]
+    pub revoked: bool,
+}
+
+fn tokens_path(data_dir: &Path) -> PathBuf {
+    agent_dir(data_dir).join("mcp_tokens.json")
+}
+
+fn hash_token(raw: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(b"fingerbox-mcp-token-v1:");
+    h.update(raw.trim().as_bytes());
+    let digest: [u8; 32] = h.finalize().into();
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn load_tokens(data_dir: &Path) -> Vec<ScopedMcpTokenRecord> {
+    let _g = store_lock().lock().unwrap();
+    fs::read(tokens_path(data_dir))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Vec<ScopedMcpTokenRecord>>(&b).ok())
+        .unwrap_or_default()
+}
+
+pub fn list_mcp_tokens(data_dir: &Path) -> Value {
+    let cfg = load_config(data_dir);
+    let tokens: Vec<Value> = load_tokens(data_dir)
+        .into_iter()
+        .map(|t| {
+            json!({
+                "id": t.id,
+                "name": t.name,
+                "prefix": t.prefix,
+                "toolset": t.toolset,
+                "draftOnly": t.draft_only,
+                "createdAt": t.created_at,
+                "revoked": t.revoked,
+            })
+        })
+        .collect();
+    json!({
+        "requireMcpToken": cfg.require_mcp_token,
+        "tokens": tokens,
+    })
+}
+
+pub fn create_mcp_token(
+    data_dir: &Path,
+    name: &str,
+    toolset: &str,
+    draft_only: bool,
+) -> io::Result<Value> {
+    let mut rand_bytes = [0u8; 24];
+    getrandom::fill(&mut rand_bytes).map_err(io::Error::other)?;
+    let hex: String = rand_bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let plaintext = format!("fbx_{hex}");
+    let prefix: String = plaintext.chars().take(12).collect();
+    let ts = match toolset.trim().to_ascii_lowercase().as_str() {
+        "safe" => "safe",
+        "core" => "core",
+        _ => "full",
+    };
+    let now = now_unix_secs();
+    let rec = ScopedMcpTokenRecord {
+        id: format!("tok_{now}_{}", &hex[..6]),
+        name: if name.trim().is_empty() {
+            format!("External Agent ({ts})")
+        } else {
+            name.trim().chars().take(60).collect()
+        },
+        prefix: prefix.clone(),
+        token_hash: hash_token(&plaintext),
+        toolset: ts.to_owned(),
+        draft_only,
+        created_at: now,
+        revoked: false,
+    };
+
+    let mut items = load_tokens(data_dir);
+    items.insert(0, rec.clone());
+    if items.len() > 64 {
+        items.truncate(64);
+    }
+    {
+        let _g = store_lock().lock().unwrap();
+        write_json_atomic(&tokens_path(data_dir), &items, true)?;
+    }
+
+    Ok(json!({
+        "token": plaintext,
+        "record": {
+            "id": rec.id,
+            "name": rec.name,
+            "prefix": rec.prefix,
+            "toolset": rec.toolset,
+            "draftOnly": rec.draft_only,
+            "createdAt": rec.created_at,
+            "revoked": rec.revoked,
+        },
+        "tokens": list_mcp_tokens(data_dir)["tokens"],
+    }))
+}
+
+pub fn revoke_mcp_token(data_dir: &Path, token_id: &str) -> io::Result<Value> {
+    let mut items = load_tokens(data_dir);
+    let mut found = false;
+    for item in &mut items {
+        if item.id == token_id {
+            item.revoked = true;
+            found = true;
+        }
+    }
+    if found {
+        let _g = store_lock().lock().unwrap();
+        write_json_atomic(&tokens_path(data_dir), &items, true)?;
+    }
+    Ok(json!({
+        "revoked": found,
+        "tokens": list_mcp_tokens(data_dir)["tokens"],
+    }))
+}
+
+/// Verify an optional Bearer token for `/mcp`.
+/// Returns `Ok(Some((toolset, draft_only)))` when a valid scoped `fbx_` token matches,
+/// `Ok(None)` when no token is provided and `requireMcpToken` is false,
+/// or `Err(reason)` if token is required or invalid/revoked.
+pub fn verify_mcp_bearer_token(
+    data_dir: &Path,
+    bearer: Option<&str>,
+) -> Result<Option<(String, bool)>, String> {
+    let cfg = load_config(data_dir);
+    let raw = bearer.map(str::trim).filter(|s| !s.is_empty());
+    match raw {
+        None => {
+            if cfg.require_mcp_token {
+                Err("已开启外部 MCP 令牌强制校验，请提供有效的 Authorization: Bearer fbx_... 令牌".into())
+            } else {
+                Ok(None)
+            }
+        }
+        Some(tok) => {
+            let hashed = hash_token(tok);
+            let items = load_tokens(data_dir);
+            if let Some(found) = items.iter().find(|t| t.token_hash == hashed) {
+                if found.revoked {
+                    return Err(format!("MCP 令牌 {} 已被吊销", found.prefix));
+                }
+                return Ok(Some((found.toolset.clone(), found.draft_only)));
+            }
+            Err("无效的外部 MCP 令牌（未找到匹配的 fbx_ 令牌）".into())
+        }
+    }
 }
 
 /// Fetch live available models from the active (or specified) provider's `/models` endpoint.
@@ -957,4 +1240,112 @@ pub fn usage_summary(data_dir: &Path) -> Value {
         "total30d": total_30d,
         "calls30d": calls_30d,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_key_is_encrypted_at_rest_and_roundtrips() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = save_config_patch(
+            dir.path(),
+            &json!({
+                "activeProvider": "deepseek",
+                "apiKey": "sk-super-secret-test-key-987654321",
+                "draftOnly": true,
+                "inputMode": "auto",
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            active_provider(&saved).unwrap().api_key,
+            "sk-super-secret-test-key-987654321"
+        );
+        // Raw file on disk must never contain plaintext API key
+        let raw = fs::read_to_string(dir.path().join("ai-agent").join("config.json")).unwrap();
+        assert!(!raw.contains("sk-super-secret-test-key-987654321"));
+        // Reloading decrypts transparently
+        let reloaded = load_config(dir.path());
+        assert_eq!(
+            active_provider(&reloaded).unwrap().api_key,
+            "sk-super-secret-test-key-987654321"
+        );
+        assert!(reloaded.draft_only);
+        // Public config masks key
+        let pub_json = public_config_json(&reloaded);
+        assert!(!pub_json.to_string().contains("sk-super-secret-test-key-987654321"));
+    }
+
+    #[test]
+    fn smart_paste_import_detects_anthropic_and_openai_providers() {
+        let dir = tempfile::tempdir().unwrap();
+        let res = quick_import_provider(
+            dir.path(),
+            "Base URL: https://api.anthropic.com/v1/messages\nAPI Key: sk-ant-api03-abcdefghijklmnop123456\nmodel: claude-sonnet-4-20250514",
+        )
+        .unwrap();
+        assert_eq!(res["importedProvider"], "anthropic");
+        assert_eq!(res["protocol"], "anthropic");
+        let cfg = load_config(dir.path());
+        let active = active_provider(&cfg).unwrap();
+        assert_eq!(active.model, "claude-sonnet-4-20250514");
+        assert_eq!(active.api_key, "sk-ant-api03-abcdefghijklmnop123456");
+
+        let res2 = quick_import_provider(
+            dir.path(),
+            "https://api.deepseek.com/v1/chat/completions sk-deepseek1234567890abcdef",
+        )
+        .unwrap();
+        assert_eq!(res2["importedProvider"], "deepseek");
+        assert_eq!(res2["protocol"], "openai");
+    }
+
+    #[test]
+    fn window_memory_threads_and_usage_persist_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let mem = save_window_memory_patch(
+            dir.path(),
+            "win_01",
+            Some("美区数码博主"),
+            Some("常用入口：https://x.com/compose/post\n标准步骤：1. 填文案 -> 2. 存草稿"),
+            Some("常用标签"),
+            Some("#ai #tech"),
+            None,
+            Some("https://x.com/home"),
+            Some("抓取页面快照"),
+        )
+        .unwrap();
+        assert_eq!(mem.persona, "美区数码博主");
+        assert_eq!(mem.facts.get("常用标签").map(String::as_str), Some("#ai #tech"));
+        assert_eq!(list_window_memories(dir.path()).len(), 1);
+
+        record_token_usage(dir.path(), 1200, 350);
+        let usage = usage_summary(dir.path());
+        assert_eq!(usage["today"]["totalTokens"], json!(1550));
+        assert_eq!(usage["today"]["calls"], json!(1));
+    }
+
+    #[test]
+    fn scoped_mcp_tokens_enforce_restrictions_and_revocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let created = create_mcp_token(dir.path(), "Claude Safe", "safe", true).unwrap();
+        let raw_tok = created["token"].as_str().unwrap().to_owned();
+        let tok_id = created["record"]["id"].as_str().unwrap().to_owned();
+        assert!(raw_tok.starts_with("fbx_"));
+
+        let verified = verify_mcp_bearer_token(dir.path(), Some(&raw_tok))
+            .unwrap()
+            .unwrap();
+        assert_eq!(verified, ("safe".to_owned(), true));
+
+        // Require token mode rejects missing token
+        let _ = save_config_patch(dir.path(), &json!({ "requireMcpToken": true })).unwrap();
+        assert!(verify_mcp_bearer_token(dir.path(), None).is_err());
+
+        // Revocation blocks previously valid token
+        let _ = revoke_mcp_token(dir.path(), &tok_id).unwrap();
+        assert!(verify_mcp_bearer_token(dir.path(), Some(&raw_tok)).is_err());
+    }
 }

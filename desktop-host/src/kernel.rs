@@ -67,14 +67,14 @@ pub fn legacy_kernel_roots() -> Vec<PathBuf> {
     let installs = match std::env::var_os("FINGERBOX_LEGACY_INSTALL_DIR") {
         Some(dir) => vec![PathBuf::from(dir)],
         #[cfg(target_os = "linux")]
-        None => vec![PathBuf::from("/opt/智纹浏览器")],
+        None => vec![PathBuf::from("/opt/FingerBox")],
         #[cfg(target_os = "macos")]
         None => {
             let mut apps = Vec::new();
             if let Some(home) = std::env::var_os("HOME") {
-                apps.push(PathBuf::from(home).join("Applications/智纹浏览器.app"));
+                apps.push(PathBuf::from(home).join("Applications/FingerBox.app"));
             }
-            apps.push(PathBuf::from("/Applications/智纹浏览器.app"));
+            apps.push(PathBuf::from("/Applications/FingerBox.app"));
             apps
         }
         #[cfg(windows)]

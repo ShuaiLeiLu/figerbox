@@ -1,16 +1,16 @@
 use super::{tab_urls, Host, Request, Windows};
 use crate::{
-    tab_control::{self, Action, Peer},
+    cdp_client, tab_control,
     tab_transport::{valid_manual_text, MAX_MANUAL_URLS},
 };
 use serde_json::{json, Value};
 use std::{
     io,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
 const PREVIEW_LIFETIME: Duration = Duration::from_secs(90);
+const SYNC_WORLD: &str = "fingerbox_sync";
 
 #[derive(PartialEq, Eq)]
 struct WindowInstance {
@@ -22,7 +22,15 @@ struct WindowInstance {
 struct Target {
     instance: WindowInstance,
     seq: i64,
-    peer: Option<Arc<Peer>>,
+    http_endpoint: String,
+    ws_endpoint: String,
+}
+
+enum CdpAction {
+    CloseOthers,
+    CloseBlank,
+    OpenUrls(Vec<String>),
+    InsertText { text: String, clear_before: bool },
 }
 
 pub(super) struct MasterPreview {
@@ -50,7 +58,8 @@ impl Target {
                         pid: window.pid,
                     },
                     seq: window.seq,
-                    peer: window.manual_tabs.clone(),
+                    http_endpoint: window.http_endpoint.clone(),
+                    ws_endpoint: window.ws_endpoint.clone(),
                 })
             })
             .collect()
@@ -71,7 +80,7 @@ pub(super) fn invoke(host: &Host, request: &Request) -> io::Result<Value> {
             let targets = selected(host, request)?;
             perform(targets.into_iter().zip(std::iter::repeat(&action)))
         }
-        _ => Err(io::Error::other("不支持的手动标签页操作")),
+        _ => Err(io::Error::other("不支持的标签页操作")),
     }
 }
 
@@ -81,20 +90,20 @@ fn selected(host: &Host, request: &Request) -> io::Result<Vec<Target>> {
     Target::collect(&windows, ids)
 }
 
-fn manual_action(params: &Value) -> io::Result<Action> {
+fn manual_action(params: &Value) -> io::Result<CdpAction> {
     match params["action"].as_str() {
-        Some("close_others") => Ok(Action::CloseOthers),
-        Some("close_blank") => Ok(Action::CloseBlank),
+        Some("close_others") => Ok(CdpAction::CloseOthers),
+        Some("close_blank") => Ok(CdpAction::CloseBlank),
         Some("open_urls") if params["openFirstInCurrent"].as_bool() == Some(true) => {
             let urls = tab_urls(params)?;
             if urls.len() > MAX_MANUAL_URLS || urls.iter().any(|url| url.as_str().len() > 4096) {
                 return Err(io::Error::other("当前标签页操作每次最多接收 32 个网址"));
             }
-            Ok(Action::OpenUrls(
+            Ok(CdpAction::OpenUrls(
                 urls.into_iter().map(|url| url.to_string()).collect(),
             ))
         }
-        _ => Err(io::Error::other("不支持的手动标签页操作")),
+        _ => Err(io::Error::other("不支持的标签页操作")),
     }
 }
 
@@ -125,9 +134,18 @@ fn preview(host: &Host, request: &Request) -> io::Result<Value> {
     let master = targets
         .iter()
         .find(|target| target.instance.id == master_id)
-        .and_then(|target| target.peer.as_ref())
-        .ok_or_else(tab_control::not_connected)?;
-    let address = master.active_address(Duration::from_secs(3))?;
+        .ok_or_else(|| io::Error::other("未找到主控窗口"))?;
+    if master.http_endpoint.is_empty() {
+        return Err(io::Error::other("主控窗口未连接 CDP 调试端口"));
+    }
+    let page = cdp_client::first_page(&master.http_endpoint)?
+        .ok_or_else(|| io::Error::other("主控窗口当前没有活动页面"))?;
+    let address = page
+        .get("url")
+        .and_then(Value::as_str)
+        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        .ok_or_else(|| io::Error::other("主控窗口当前页不是有效的网页地址"))?
+        .to_owned();
     let ticket = tab_control::new_nonce()?;
     let count = targets.len() - 1;
     host.windows.lock().unwrap().master_tab_preview = Some(MasterPreview {
@@ -139,7 +157,7 @@ fn preview(host: &Host, request: &Request) -> io::Result<Value> {
         require_group,
         expires: Instant::now() + PREVIEW_LIFETIME,
     });
-    Ok(json!({"address":address,"ticket":ticket,"targets":count}))
+    Ok(json!({"address": address, "ticket": ticket, "targets": count}))
 }
 
 fn apply(host: &Host, request: &Request) -> io::Result<Value> {
@@ -172,18 +190,18 @@ fn apply(host: &Host, request: &Request) -> io::Result<Value> {
             .collect();
         (preview.address, targets)
     };
-    let action = Action::OpenUrls(vec![address]);
+    let action = CdpAction::OpenUrls(vec![address]);
     perform(targets.into_iter().zip(std::iter::repeat(&action)))
 }
 
-fn text_actions(params: &Value) -> io::Result<Vec<Action>> {
+fn text_actions(params: &Value) -> io::Result<Vec<CdpAction>> {
     let clear_before = params["clearBefore"].as_bool() == Some(true);
     let invalid = || io::Error::other("请输入有效的普通文本，每条最多 16 KiB");
     let action = |text: &str| {
         if !valid_manual_text(text, clear_before) {
             return Err(invalid());
         }
-        Ok(Action::InsertText {
+        Ok(CdpAction::InsertText {
             text: text.to_owned(),
             clear_before,
         })
@@ -215,25 +233,101 @@ fn text_actions(params: &Value) -> io::Result<Vec<Action>> {
     }
 }
 
-fn perform<'a>(targets: impl IntoIterator<Item = (Target, &'a Action)>) -> io::Result<Value> {
-    let deadline = Instant::now() + Duration::from_secs(12);
+fn execute_cdp(target: &Target, action: &CdpAction) -> io::Result<(u32, u32)> {
+    if target.http_endpoint.is_empty() {
+        return Err(io::Error::other("窗口未连接 CDP 调试端口"));
+    }
+    match action {
+        CdpAction::OpenUrls(urls) => {
+            let mut done = 0u32;
+            let mut pending = 0u32;
+            for (idx, u) in urls.iter().enumerate() {
+                let res = if idx == 0 {
+                    cdp_client::navigate_page(&target.http_endpoint, u).map(|_| ())
+                } else if !target.ws_endpoint.is_empty() {
+                    cdp_client::cdp_send(
+                        &target.ws_endpoint,
+                        "Target.createTarget",
+                        json!({ "url": u }),
+                        Duration::from_secs(5),
+                    )
+                    .map(|_| ())
+                } else {
+                    Err(io::Error::other("缺少 CDP WebSocket 地址"))
+                };
+                if res.is_ok() {
+                    done += 1;
+                } else {
+                    pending += 1;
+                }
+            }
+            Ok((done, pending))
+        }
+        CdpAction::CloseOthers | CdpAction::CloseBlank => {
+            let pages = cdp_client::list_pages(&target.http_endpoint)?;
+            let mut done = 0u32;
+            if pages.len() > 1 && !target.ws_endpoint.is_empty() {
+                for (idx, page) in pages.iter().enumerate() {
+                    let url = page.get("url").and_then(Value::as_str).unwrap_or("");
+                    let close = match action {
+                        CdpAction::CloseOthers => idx > 0,
+                        CdpAction::CloseBlank => {
+                            url == "about:blank"
+                                || url == "chrome://newtab/"
+                                || url == "chrome://new-tab-page/"
+                        }
+                        _ => false,
+                    };
+                    if close {
+                        if let Some(tid) = page.get("id").and_then(Value::as_str) {
+                            if cdp_client::cdp_send(
+                                &target.ws_endpoint,
+                                "Target.closeTarget",
+                                json!({ "targetId": tid }),
+                                Duration::from_secs(4),
+                            )
+                            .is_ok()
+                            {
+                                done += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            Ok((done, 0))
+        }
+        CdpAction::InsertText { text, clear_before } => {
+            let val_json = serde_json::to_string(text).map_err(io::Error::other)?;
+            let prefix = if *clear_before { "\"\"" } else { "(el.value || '')" };
+            let script = format!(
+                r#"(() => {{
+                  const el = (document.activeElement && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA' || document.activeElement.isContentEditable))
+                    ? document.activeElement
+                    : document.querySelector('input:not([type=hidden]),textarea');
+                  if (!el) return false;
+                  el.focus();
+                  const nextVal = {prefix} + {val_json};
+                  if ('value' in el) el.value = nextVal;
+                  else el.textContent = nextVal;
+                  el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                  el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                  return true;
+                }})()"#
+            );
+            cdp_client::eval_isolated_on_page(&target.http_endpoint, SYNC_WORLD, &script)?;
+            Ok((1, 0))
+        }
+    }
+}
+
+fn perform<'a>(targets: impl IntoIterator<Item = (Target, &'a CdpAction)>) -> io::Result<Value> {
     let mut confirmed = 0;
     let mut failed = 0;
     let mut completed = 0u32;
     let mut unconfirmed = 0u32;
     let mut first_failure = None;
     for (target, action) in targets {
-        let timeout = deadline.saturating_duration_since(Instant::now());
-        let result = target
-            .peer
-            .ok_or_else(tab_control::not_connected)
-            .and_then(|peer| {
-                if timeout.is_zero() {
-                    return Err(io::Error::other("本次同步操作等待超时"));
-                }
-                peer.perform(action, timeout.min(Duration::from_secs(3)))
-            });
-        match result {
+        match execute_cdp(&target, action) {
             Ok((done, pending)) => {
                 confirmed += 1;
                 completed = completed.saturating_add(done);
@@ -245,8 +339,11 @@ fn perform<'a>(targets: impl IntoIterator<Item = (Target, &'a Action)>) -> io::R
             }
         }
     }
-    Ok(
-        json!({"confirmed":confirmed,"failed":failed,"completed":completed,
-        "unconfirmed":unconfirmed,"firstFailure":first_failure}),
-    )
+    Ok(json!({
+        "confirmed": confirmed,
+        "failed": failed,
+        "completed": completed,
+        "unconfirmed": unconfirmed,
+        "firstFailure": first_failure
+    }))
 }

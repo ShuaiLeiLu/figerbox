@@ -191,7 +191,7 @@ pub fn build_workbench_html(data: &WorkbenchData) -> io::Result<String> {
     } else {
         String::new()
     };
-    let title_text = format!("智纹浏览器账号安全台 - #{} {}", seq_str, data.name).trim().to_owned();
+    let title_text = format!("FingerBox 账号安全台 - #{} {}", seq_str, data.name).trim().to_owned();
     let proxy_badge_text = if data.has_proxy {
         let pt = if data.proxy_type.trim().is_empty() {
             "HTTP".to_owned()
@@ -1009,7 +1009,7 @@ mod tests {
         };
         let path = write_workbench_page(dir.path(), &data)?;
         let content = fs::read_to_string(&path)?;
-        assert!(content.contains("智纹浏览器账号安全台 - #1 test@gmail.com"));
+        assert!(content.contains("FingerBox 账号安全台 - #1 test@gmail.com"));
         assert!(content.contains("1.2.3.4"));
         assert!(content.contains("本地 Cookie: 5 条"));
         assert!(content.contains("共享收藏夹"));

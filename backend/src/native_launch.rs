@@ -96,6 +96,13 @@ pub enum Scheme {
 #[serde(try_from = "String")]
 pub struct Host(String);
 
+impl Host {
+    #[allow(dead_code)]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 impl TryFrom<String> for Host {
     type Error = &'static str;
 

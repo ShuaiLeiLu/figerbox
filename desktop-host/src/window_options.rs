@@ -278,6 +278,16 @@ impl WindowOptions {
         }
         command.args(&self.fingerprint_args);
         command.args(&self.flags);
+        // Memory & disk cache guardrails for dense multi-window sessions (skipped if user overrode)
+        let has_cache_flag = self.flags.iter().any(|f| {
+            let s = AsRef::<std::ffi::OsStr>::as_ref(f).to_string_lossy();
+            s.starts_with("--disk-cache-size=")
+        });
+        if !has_cache_flag {
+            command.arg("--disk-cache-size=67108864"); // 64 MiB per-profile disk cache cap
+        }
+        command.arg("--disable-background-networking");
+        command.arg("--disable-component-update");
         if !self.extension_paths.is_empty() {
             let mut argument = OsString::from("--load-extension=");
             for (index, path) in self.extension_paths.iter().enumerate() {

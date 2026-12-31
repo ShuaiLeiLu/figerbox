@@ -531,11 +531,9 @@ fn arrange_synchronized(windows: &mut Windows, request: &Request, ids: Vec<Strin
     layout::arrange(windows, &layout, |_, _| true)
 }
 
-fn can_load_manual_tabs(path: &std::path::Path) -> bool {
-    path.is_absolute()
-        && path.to_str().is_some_and(|path| !path.contains(','))
-        && path.join("manifest.json").is_file()
-        && path.join("worker.js").is_file()
+fn can_load_manual_tabs(_path: &std::path::Path) -> bool {
+    // Pure-Rust CDP now handles all tab control, text sync, scroll sync, and RPA directly.
+    false
 }
 
 #[derive(Clone)]
@@ -543,6 +541,7 @@ pub(crate) struct OpenedEndpoint {
     pub seq: i64,
     pub ws: String,
     pub http: String,
+    pub proxy_url: Option<String>,
 }
 
 pub(crate) fn opened_cdp_endpoints(host: &Host, session: &str) -> HashMap<String, OpenedEndpoint> {
@@ -550,14 +549,48 @@ pub(crate) fn opened_cdp_endpoints(host: &Host, session: &str) -> HashMap<String
     let mut out = HashMap::new();
     for (id, w) in &mut windows.entries {
         if w.session == session && w.registered && w.process.running().unwrap_or(false) {
+            let proxy_url = w
+                .proxy_relay
+                .as_ref()
+                .map(|r| r.url())
+                .or_else(|| w.ssh_tunnel.as_ref().map(|t| t.url()))
+                .or_else(|| w.proxy.as_ref().map(|p| p.to_string()));
             out.insert(
                 id.clone(),
                 OpenedEndpoint {
                     seq: w.seq,
                     ws: w.ws_endpoint.clone(),
                     http: w.http_endpoint.clone(),
+                    proxy_url,
                 },
             );
+        }
+    }
+    out
+}
+
+/// Snapshot all currently opened windows across active sessions (used by the Memory Governor).
+pub(crate) fn all_opened_windows(host: &Host) -> Vec<(String, String, OpenedEndpoint)> {
+    let mut windows = host.windows.lock().unwrap();
+    let mut out = Vec::new();
+    for (id, w) in &mut windows.entries {
+        if w.registered && w.process.running().unwrap_or(false) {
+            let proxy_url = w
+                .proxy_relay
+                .as_ref()
+                .map(|r| r.url())
+                .or_else(|| w.ssh_tunnel.as_ref().map(|t| t.url()))
+                .or_else(|| w.proxy.as_ref().map(|p| p.to_string()));
+            out.push((
+                id.clone(),
+                w.session.clone(),
+                OpenedEndpoint {
+                    seq: w.seq,
+                    ws: w.ws_endpoint.clone(),
+                    http: w.http_endpoint.clone(),
+                    proxy_url,
+                },
+            ));
         }
     }
     out
@@ -615,6 +648,9 @@ fn invoke_with_kernel(
             if let Some(id) = request.params["id"].as_str()
                 .filter(|id| fingerbox_host::profile_selection::valid_id(id))
             {
+                if request.method != "nativeCloseWindow" {
+                    crate::memory_governor::touch_activity(id);
+                }
                 restore_session_windows(host, &request.session, Some(id))?;
             }
         }
@@ -955,7 +991,7 @@ fn invoke_with_kernel(
             } else {
                 let (username, password) = plan.proxy_credentials.as_ref()
                     .map_or(("", ""), |c| (c.username.as_str(), c.password.as_str()));
-                crate::proxy_check::lookup(json!({"proxyType":proxy.scheme,"host":proxy.host,"port":proxy.port,
+                crate::proxy_check::lookup_with_data_dir(&host.data_dir, json!({"proxyType":proxy.scheme,"host":proxy.host,"port":proxy.port,
                     "proxyUserName":username,"proxyPassword":password}), &cancelled)
             };
             if cancelled() {
@@ -1052,14 +1088,27 @@ fn invoke_with_kernel(
     if cancelled() {
         return Err(io::Error::new(io::ErrorKind::Interrupted, "已取消启动"));
     }
-    let proxy_relay = match plan.proxy_credentials.take() {
-        Some(credentials) if !windows.entries.contains_key(id) => {
-            let proxy = plan.window_options.proxy.as_ref().ok_or_else(|| io::Error::other("缺少认证代理地址"))?;
-            let relay = crate::proxy_relay::Relay::start(proxy, credentials)?;
+    let pre_cfg = crate::pre_proxy::load_config(&host.data_dir);
+    let proxy_relay = if !windows.entries.contains_key(id) {
+        let credentials = plan.proxy_credentials.take();
+        let need_pre = plan.window_options.proxy.as_ref().is_some_and(|p| {
+            p.scheme != Scheme::Ssh && pre_cfg.is_active_for_target(p.host.as_str())
+        });
+        if credentials.is_some() || need_pre {
+            let proxy = plan.window_options.proxy.as_ref().ok_or_else(|| io::Error::other("缺少代理地址"))?;
+            let relay = crate::proxy_relay::Relay::start_with_pre_proxy(
+                proxy,
+                credentials,
+                if need_pre { Some(pre_cfg) } else { None },
+            )?;
             plan.window_options.proxy_relay_url = Some(relay.url());
             Some(relay)
+        } else {
+            None
         }
-        _ => None,
+    } else {
+        plan.proxy_credentials.take();
+        None
     };
     let manual_tabs = if !windows.entries.contains_key(id) && can_load_manual_tabs(&host.manual_tab_assets) {
         match host.manual_tabs.new_peer() {

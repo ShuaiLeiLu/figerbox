@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "backend",
+    "desktop-host",
+    "crates/desktop-app",
+    "crates/xtask",
+]
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

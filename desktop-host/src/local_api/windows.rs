@@ -260,7 +260,7 @@ fn handle_request(
     }
     if path == "/checkagent" {
         drop(active_session(api, &session, generation)?);
-        let data = crate::proxy_check::check(body)
+        let data = crate::proxy_check::check(&host.data_dir, body)
             .map_err(|err| (StatusCode::BAD_REQUEST, err.to_string()))?;
         drop(active_session(api, &session, generation)?);
         return Ok(data);

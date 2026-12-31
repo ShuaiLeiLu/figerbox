@@ -22,16 +22,15 @@ use std::{
     pin::Pin,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, OnceLock,
     },
     task::{Context, Poll},
-    thread,
     time::Duration,
 };
 use tokio::{
     io::{self as async_io, AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream},
-    sync::{OwnedSemaphorePermit, Semaphore},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore},
     time::timeout,
 };
 use tower_service::Service;
@@ -39,9 +38,27 @@ use tower_service::Service;
 type Body = UnsyncBoxBody<Bytes, hyper::Error>;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Single process-wide lightweight Tokio runtime shared by all proxy relays and SSH tunnels.
+/// Eliminates spawning a dedicated OS thread + event loop per opened browser window.
+fn shared_relay_runtime() -> io::Result<&'static tokio::runtime::Runtime> {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    if let Some(rt) = RT.get() {
+        return Ok(rt);
+    }
+    let built = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("fb-proxy-io")
+        .thread_stack_size(512 * 1024)
+        .enable_all()
+        .build()?;
+    let _ = RT.set(built);
+    Ok(RT.get().expect("shared relay runtime initialized"))
+}
+
 pub(super) struct SshTunnel {
     port: u16,
     stopped: Arc<AtomicBool>,
+    shutdown: Arc<Notify>,
 }
 
 impl SshTunnel {
@@ -66,54 +83,53 @@ impl SshTunnel {
             username: credentials.map_or_else(String::new, |value| value.username.clone()),
             password: String::new(),
         };
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
+        let rt = shared_relay_runtime()?;
         let stopped = Arc::new(AtomicBool::new(false));
+        let shutdown = Arc::new(Notify::new());
         let worker = Arc::clone(&stopped);
+        let worker_notify = Arc::clone(&shutdown);
         let (ready, result) = std::sync::mpsc::sync_channel(1);
-        thread::Builder::new()
-            .name("window-ssh".into())
-            .spawn(move || {
-                runtime.block_on(async {
-                    let interval = Duration::from_millis(100);
-                    let mut open = Box::pin(timeout(
-                        CONNECT_TIMEOUT,
-                        crate::proxy::spawn_ssh_socks5_tunnel(&config),
-                    ));
-                    let (port, mut process) = loop {
-                        if worker.load(Ordering::Acquire) {
-                            return;
-                        }
-                        let Ok(state) = timeout(interval, open.as_mut()).await else {
-                            continue;
-                        };
-                        match state {
-                            Ok(Ok(tunnel)) => break tunnel,
-                            Ok(Err(err)) => {
-                                let _ = ready.send(Err(io::Error::other(err)));
-                                return;
-                            }
-                            Err(_) => {
-                                let _ = ready.send(Err(io::Error::other("等待 SSH 隧道超时")));
-                                return;
-                            }
-                        }
-                    };
-                    if ready.send(Ok(port)).is_ok() {
-                        while !worker.load(Ordering::Acquire) {
-                            if timeout(interval, process.wait()).await.is_ok() {
-                                return;
-                            }
-                        }
+        rt.spawn(async move {
+            let interval = Duration::from_millis(100);
+            let mut open = Box::pin(timeout(
+                CONNECT_TIMEOUT,
+                crate::proxy::spawn_ssh_socks5_tunnel(&config),
+            ));
+            let (port, mut process) = loop {
+                if worker.load(Ordering::Acquire) {
+                    worker.store(true, Ordering::Release);
+                    return;
+                }
+                let Ok(state) = timeout(interval, open.as_mut()).await else {
+                    continue;
+                };
+                match state {
+                    Ok(Ok(tunnel)) => break tunnel,
+                    Ok(Err(err)) => {
+                        let _ = ready.send(Err(io::Error::other(err)));
+                        worker.store(true, Ordering::Release);
+                        return;
                     }
-                    let _ = process.kill().await;
-                });
-                worker.store(true, Ordering::Release);
-            })?;
+                    Err(_) => {
+                        let _ = ready.send(Err(io::Error::other("等待 SSH 隧道超时")));
+                        worker.store(true, Ordering::Release);
+                        return;
+                    }
+                }
+            };
+            if ready.send(Ok(port)).is_ok() {
+                tokio::select! {
+                    _ = worker_notify.notified() => {}
+                    _ = process.wait() => {}
+                }
+            }
+            let _ = process.kill().await;
+            worker.store(true, Ordering::Release);
+        });
         loop {
             if cancelled() {
                 stopped.store(true, Ordering::Release);
+                shutdown.notify_waiters();
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
                     "已取消 SSH 启动",
@@ -124,6 +140,7 @@ impl SshTunnel {
                     return Ok(Self {
                         port: port?,
                         stopped,
+                        shutdown,
                     })
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (),
@@ -132,7 +149,7 @@ impl SshTunnel {
         }
     }
 
-    pub(super) fn url(&self) -> String {
+    pub(crate) fn url(&self) -> String {
         format!("socks5://127.0.0.1:{}", self.port)
     }
 
@@ -148,43 +165,74 @@ impl SshTunnel {
 impl Drop for SshTunnel {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Release);
+        self.shutdown.notify_waiters();
     }
 }
 
-/// One loopback listener per launched browser. The upstream address is fixed
-/// when it starts and upstream credentials stay inside the native host.
-pub(super) struct Relay {
+/// One loopback listener per launched browser, multiplexed onto the shared Tokio runtime.
+pub(crate) struct Relay {
     port: u16,
-    stopped: Arc<AtomicBool>,
+    shutdown: Arc<Notify>,
+    task: tokio::task::JoinHandle<()>,
 }
 
 impl Relay {
-    pub(super) fn start(proxy: &NativeProxy, credentials: ProxyCredentials) -> io::Result<Self> {
-        credentials
-            .validate(&proxy.scheme)
-            .map_err(io::Error::other)?;
+    #[allow(dead_code)]
+    pub(crate) fn start(proxy: &NativeProxy, credentials: ProxyCredentials) -> io::Result<Self> {
+        Self::start_with_pre_proxy(proxy, Some(credentials), None)
+    }
+
+    pub(super) fn start_with_pre_proxy(
+        proxy: &NativeProxy,
+        credentials: Option<ProxyCredentials>,
+        pre_proxy: Option<crate::pre_proxy::PreProxyConfig>,
+    ) -> io::Result<Self> {
+        if let Some(ref creds) = credentials {
+            creds.validate(&proxy.scheme).map_err(io::Error::other)?;
+        }
         let tls = if proxy.scheme == Scheme::Https {
-            Some(tokio_native_tls::TlsConnector::from(
-                native_tls::TlsConnector::new().map_err(io::Error::other)?,
-            ))
+            let mut root_store = rustls::RootCertStore::empty();
+            root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            #[allow(deprecated)] // Intentional: pure-Rust ring avoids CMake/C++ aws-lc build deps
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let cfg = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(io::Error::other)?
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
+            Some(tokio_rustls::TlsConnector::from(Arc::new(cfg)))
         } else {
             None
         };
         let address: Uri = proxy.to_string().parse().map_err(io::Error::other)?;
+        let active_pre = pre_proxy.filter(|p| {
+            address
+                .host()
+                .is_some_and(|h| p.is_active_for_target(h))
+        });
         let upstream = match proxy.scheme {
-            Scheme::Socks5 => Upstream::Socks(
-                SocksV5::new(address, Connector { tls: None })
-                    .with_auth(credentials.username, credentials.password),
-            ),
+            Scheme::Socks5 => {
+                let base = SocksV5::new(address, Connector { tls: None, pre_proxy: active_pre });
+                let socks = match credentials {
+                    Some(c) => base.with_auth(c.username, c.password),
+                    None => base,
+                };
+                Upstream::Socks(socks)
+            }
             Scheme::Http | Scheme::Https => {
-                let encoded =
-                    STANDARD.encode(format!("{}:{}", credentials.username, credentials.password));
-                let mut auth =
-                    HeaderValue::from_str(&format!("Basic {encoded}")).map_err(io::Error::other)?;
-                auth.set_sensitive(true);
+                let auth = match credentials {
+                    Some(c) => {
+                        let encoded = STANDARD.encode(format!("{}:{}", c.username, c.password));
+                        let mut h = HeaderValue::from_str(&format!("Basic {encoded}"))
+                            .map_err(io::Error::other)?;
+                        h.set_sensitive(true);
+                        Some(h)
+                    }
+                    None => None,
+                };
                 Upstream::Http {
                     address,
-                    connector: Connector { tls },
+                    connector: Connector { tls, pre_proxy: active_pre },
                     auth,
                 }
             }
@@ -193,31 +241,36 @@ impl Relay {
         let listener = StdListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
+        let rt = shared_relay_runtime()?;
         let listener = {
-            let _entered = runtime.enter();
+            let _entered = rt.enter();
             TcpListener::from_std(listener)?
         };
-        let stopped = Arc::new(AtomicBool::new(false));
-        let worker = Arc::clone(&stopped);
-        thread::Builder::new()
-            .name("window-proxy".into())
-            .spawn(move || {
-                runtime.block_on(serve(listener, Arc::new(upstream), worker));
-            })?;
-        Ok(Self { port, stopped })
+        let shutdown = Arc::new(Notify::new());
+        let shutdown_worker = Arc::clone(&shutdown);
+        let task = rt.spawn(async move {
+            serve(listener, Arc::new(upstream), shutdown_worker).await;
+        });
+        Ok(Self {
+            port,
+            shutdown,
+            task,
+        })
     }
 
-    pub(super) fn url(&self) -> String {
+    pub(crate) fn url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
+    }
+
+    pub(super) fn port(&self) -> u16 {
+        self.port
     }
 }
 
 impl Drop for Relay {
     fn drop(&mut self) {
-        self.stopped.store(true, Ordering::Release);
+        self.shutdown.notify_waiters();
+        self.task.abort();
     }
 }
 
@@ -227,7 +280,8 @@ type Stream = TokioIo<Box<dyn Duplex>>;
 
 #[derive(Clone)]
 struct Connector {
-    tls: Option<tokio_native_tls::TlsConnector>,
+    tls: Option<tokio_rustls::TlsConnector>,
+    pre_proxy: Option<crate::pre_proxy::PreProxyConfig>,
 }
 
 impl Service<Uri> for Connector {
@@ -241,6 +295,7 @@ impl Service<Uri> for Connector {
 
     fn call(&mut self, address: Uri) -> Self::Future {
         let tls = self.tls.clone();
+        let pre_proxy = self.pre_proxy.clone();
         Box::pin(async move {
             let host = address
                 .host()
@@ -249,9 +304,16 @@ impl Service<Uri> for Connector {
             let port = address
                 .port_u16()
                 .ok_or_else(|| io::Error::other("缺少代理端口"))?;
-            let stream = TcpStream::connect((host, port)).await?;
+            let stream = match pre_proxy {
+                Some(ref pre) if pre.is_active_for_target(host) => {
+                    crate::pre_proxy::dial_via_pre_proxy(pre, host, port).await?
+                }
+                _ => TcpStream::connect((host, port)).await?,
+            };
             let stream: Box<dyn Duplex> = if let Some(tls) = tls {
-                Box::new(tls.connect(host, stream).await.map_err(io::Error::other)?)
+                let server_name = rustls::pki_types::ServerName::try_from(host.to_owned())
+                    .map_err(io::Error::other)?;
+                Box::new(tls.connect(server_name, stream).await.map_err(io::Error::other)?)
             } else {
                 Box::new(stream)
             };
@@ -265,7 +327,7 @@ enum Upstream {
     Http {
         address: Uri,
         connector: Connector,
-        auth: HeaderValue,
+        auth: Option<HeaderValue>,
     },
 }
 
@@ -282,11 +344,13 @@ impl Upstream {
                     address,
                     connector,
                     auth,
-                } if tunnel => Tunnel::new(address.clone(), connector.clone())
-                    .with_auth(auth.clone())
-                    .call(destination)
-                    .await
-                    .map_err(io::Error::other),
+                } if tunnel => {
+                    let mut t = Tunnel::new(address.clone(), connector.clone());
+                    if let Some(a) = auth {
+                        t = t.with_auth(a.clone());
+                    }
+                    t.call(destination).await.map_err(io::Error::other)
+                }
                 Self::Http {
                     address, connector, ..
                 } => connector.clone().call(address.clone()).await,
@@ -297,14 +361,17 @@ impl Upstream {
     }
 }
 
-async fn serve(listener: TcpListener, upstream: Arc<Upstream>, stopped: Arc<AtomicBool>) {
+async fn serve(listener: TcpListener, upstream: Arc<Upstream>, shutdown: Arc<Notify>) {
     let capacity = Arc::new(Semaphore::new(128));
-    while !stopped.load(Ordering::Acquire) {
-        let socket = match timeout(Duration::from_millis(100), listener.accept()).await {
-            Ok(Ok((socket, _))) => socket,
-            Ok(Err(_)) => break,
-            Err(_) => continue,
+    loop {
+        let socket = tokio::select! {
+            _ = shutdown.notified() => break,
+            accepted = listener.accept() => match accepted {
+                Ok((socket, _)) => socket,
+                Err(_) => break,
+            },
         };
+        let _ = socket.set_nodelay(true);
         let Ok(permit) = capacity.clone().try_acquire_owned() else {
             continue;
         };
@@ -325,7 +392,6 @@ async fn serve(listener: TcpListener, upstream: Arc<Upstream>, stopped: Arc<Atom
                 .await;
         });
     }
-    // Dropping the single-thread runtime also closes all active streams.
 }
 
 async fn forward(
@@ -406,7 +472,7 @@ async fn forward(
         return reply(StatusCode::BAD_REQUEST);
     };
     request.headers_mut().insert(header::HOST, host);
-    if let Upstream::Http { auth, .. } = upstream.as_ref() {
+    if let Upstream::Http { auth: Some(auth), .. } = upstream.as_ref() {
         request
             .headers_mut()
             .insert(header::PROXY_AUTHORIZATION, auth.clone());
@@ -510,6 +576,7 @@ fn reply(status: StatusCode) -> Response<Body> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::thread;
     use std::io::{BufRead, BufReader, Read, Write};
 
     #[test]

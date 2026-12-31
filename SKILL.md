@@ -11,7 +11,7 @@ FingerBox ships a zero-dependency native Rust MCP server and Side Agent orchestr
 
 Start and sign in to the FingerBox desktop app first (default local loopback port: `54345`).
 
-### Automatic One-Click Installer (Claude Code / Codex / Cursor / Antigravity / Windsurf / Gemini CLI / OpenCode / Claude Desktop)
+### Automatic One-Click Installer (18+ Coding Agents: Claude Code / Codex / Cursor / Antigravity / Windsurf / Gemini CLI / OpenCode / Cline / Roo / Kilo / Kiro / Copilot CLI / Factory Droid / Kimi / Amp / OpenClaw / Grok Build / Claude Desktop)
 ```bash
 # Auto-detect installed coding agents and write least-privilege MCP config + SKILL.md
 /path/to/fingerbox-host --install-mcp --toolset safe --port 54345
@@ -62,27 +62,39 @@ Batch multiple browser actions in a single invocation without multi-turn round-t
 fingerbox-host --cli status
 fingerbox-host --cli windows
 fingerbox-host --cli open <windowId>
+fingerbox-host --cli tabs <windowId>
+fingerbox-host --cli navigate <windowId> https://example.com
 fingerbox-host --cli snapshot <windowId>
+fingerbox-host --cli click <windowId> @1
+fingerbox-host --cli fill <windowId> @2 "hello"
+fingerbox-host --cli upload <windowId> @3 /abs/path/photo.png
+fingerbox-host --cli download <windowId> @4
+fingerbox-host --cli autofill <windowId>
+fingerbox-host --cli totp <windowId>
+fingerbox-host --cli compare <win1> <win2>
+fingerbox-host --cli memory <windowId>
 
-# Execute a multi-step flow in one shot (add --draft-only to physically block publish/submit/pay clicks)
+# Execute a multi-step programmable flow with conditionals, loops, variables & window switching
 fingerbox-host --cli run <windowId> --draft-only <<'EOF'
 [
-  {"type": "open_or_reuse", "url": "https://x.com/compose/post"},
-  {"type": "wait_for", "selector": "loc=role:textbox", "ms": 8000},
+  {"type": "open_or_reuse", "url": "https://example.com"},
+  {"type": "extract", "var": "pageTitle", "expression": "document.title"},
+  {"type": "if_text", "text": "Sign in", "then": [{"type": "autofill"}]},
   {"type": "snapshot"}
 ]
 EOF
 ```
 
-## 3. Available MCP Tools (39) & Toolset Tiers (`safe` / `core` / `full`)
+## 3. Available MCP Tools (50) & Toolset Tiers (`safe` / `core` / `full`)
 
 | Domain | Tools |
 | :--- | :--- |
 | **Windows & Fingerprints (8)** | `list_windows`, `get_window`, `create_window`, `open_window`, `close_window`, `list_opened_windows`, `arrange_windows`, `bring_window_to_front` |
-| **Proxy, Cookies & 2FA (4)** | `check_proxy`, `get_cookies` *(core/full)*, `clear_cache` *(full)*, `get_totp_code` |
-| **Stealth Page Control (21)** | `list_tabs`, `new_tab`, `open_or_reuse_tab`, `activate_tab`, `close_tab`, `navigate_page`, `navigate_history`, `wait_for_page`, `snapshot_page`, `click_page`, `fill_page`, `hover_page`, `drag_page`, `select_option`, `upload_file`, `handle_dialog`, `press_key`, `scroll_page`, `screenshot_page`, `capture_network_json` *(core/full)*, `evaluate_page` *(core/full)*, `autofill_login` |
-| **Human Handoff & Memory (4)** | `request_human_takeover`, `read_window_memory`, `save_window_memory`, `list_window_memories` |
-| **Batch Automation (2)** | `run_rpa_steps`, `batch_dispatch_windows` |
+| **Proxy, Cookies & 2FA (5)** | `check_proxy`, `parse_proxy_text`, `get_cookies` *(core/full)*, `clear_cache` *(full)*, `get_totp_code` |
+| **Stealth Page Control & Translation (25)** | `list_tabs`, `new_tab`, `open_or_reuse_tab`, `activate_tab`, `close_tab`, `navigate_page`, `navigate_history`, `wait_for_page`, `snapshot_page` *(Shadow DOM + same-origin & cross-origin OOPIF iframe piercing)*, `click_page` *(dialog guard + popup tab tracking)*, `fill_page`, `hover_page`, `drag_page`, `select_option`, `upload_file`, `handle_dialog`, `download_click`, `press_key`, `scroll_page`, `screenshot_page`, `capture_network_json` *(core/full)*, `evaluate_page` *(core/full)*, `autofill_login`, `translate_page` *(zero-extension proxy-isolated bilingual/replace)*, `restore_page_translation` |
+| **Memory Governor (3)** | `memory_pool_status`, `hibernate_window`, `wake_window` |
+| **Human Handoff, Skills & Memory (6)** | `request_human_takeover`, `ask_account_choice`, `load_skill`, `read_window_memory`, `save_window_memory`, `list_window_memories` |
+| **Batch & Multi-Window (3)** | `run_rpa_steps`, `batch_dispatch_windows`, `compare_windows_snapshots` |
 
 ## 4. Recommended Agent Workflow & Safety Rules
 

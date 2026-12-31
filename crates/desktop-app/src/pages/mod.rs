@@ -1,0 +1,14 @@
+pub mod bookmarks;
+pub mod browsers;
+pub mod dashboard;
+pub mod employees;
+pub mod extensions;
+pub mod groups;
+pub mod login;
+pub mod logs;
+pub mod modals;
+pub mod proxies;
+pub mod recycle;
+pub mod rpa;
+pub mod settings;
+pub mod synchronizer;

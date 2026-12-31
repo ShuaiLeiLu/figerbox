@@ -255,6 +255,7 @@ pub fn dispatch_click_ex(http_endpoint: &str, x: i64, y: i64, human: bool) -> io
 }
 
 /// Type text into the currently focused element via native CDP Input (`isTrusted: true`).
+#[allow(dead_code)]
 pub fn dispatch_type_text(http_endpoint: &str, text: &str, human: bool) -> io::Result<()> {
     let Some(page_ws) = first_page_ws(http_endpoint)? else {
         return Err(io::Error::other("未找到可调试的浏览器标签页"));
@@ -363,6 +364,7 @@ pub fn capture_screenshot(http_endpoint: &str, format: &str, quality: u8) -> io:
 
 /// Capture an LLM-friendly structured snapshot of the active page strictly inside an isolated world
 /// (zero DOM attribute mutations, zero MAIN-world globals, passwords masked).
+#[allow(dead_code)]
 pub fn snapshot_page(http_endpoint: &str, max_elements: usize) -> io::Result<Value> {
     let limit = max_elements.clamp(10, 200);
     let script = format!(

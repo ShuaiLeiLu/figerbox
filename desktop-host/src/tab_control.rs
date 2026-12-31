@@ -38,6 +38,7 @@ struct Connection {
     last_id: u32,
 }
 
+#[allow(dead_code)]
 pub(super) enum Action {
     CloseOthers,
     CloseBlank,
@@ -167,6 +168,7 @@ impl Peer {
         Ok((reply.completed, reply.failed))
     }
 
+    #[allow(dead_code)]
     pub(super) fn active_address(&self, timeout: Duration) -> io::Result<String> {
         self.request(&Action::ReadActiveAddress, timeout)?
             .address
@@ -174,6 +176,7 @@ impl Peer {
             .ok_or_else(|| io::Error::other("无法读取主控窗口的普通网页地址"))
     }
 
+    #[allow(dead_code)]
     pub(super) fn scroll_position(&self, binding: &str, timeout: Duration) -> io::Result<u32> {
         self.request(&Action::ReadScrollSync(binding.to_owned()), timeout)?
             .position
@@ -198,21 +201,21 @@ impl Peer {
             ReplyStatus::Limit => Err(io::Error::other("待处理的标签页过多，请分批处理")),
             ReplyStatus::PermissionRequired => Err(io::Error::other(match action {
                 Action::CloseBlank => {
-                    "请在浏览器工具栏点「智纹浏览器手动标签管理」并允许识别空白标签页"
+                    "请在浏览器工具栏点「FingerBox 手动标签管理」并允许识别空白标签页"
                 }
                 Action::ReadActiveAddress
                 | Action::InsertText { .. }
                 | Action::BindScrollSync(_)
                 | Action::ReadScrollSync(_)
                 | Action::ApplyScrollSync { .. } => {
-                    "请在要操作的标签页点击工具栏的「智纹浏览器手动标签管理」"
+                    "请在要操作的标签页点击工具栏的「FingerBox 手动标签管理」"
                 }
                 Action::CheckRpaTab(_)
                 | Action::NavigateRpaTab(_)
                 | Action::ScrollRpaTab(_)
                 | Action::ClickRpaElement(_)
                 | Action::FillRpaField { .. } => {
-                    "请在任务使用的当前标签页点击「智纹浏览器手动标签管理」授权"
+                    "请在任务使用的当前标签页点击「FingerBox 手动标签管理」授权"
                 }
                 _ => "目标浏览器尚未授权此项操作",
             })),
@@ -341,7 +344,7 @@ impl Connection {
 }
 
 pub(super) fn not_connected() -> io::Error {
-    io::Error::other("请在目标浏览器工具栏点「智纹浏览器手动标签管理」以连接扩展")
+    io::Error::other("请在目标浏览器工具栏点「FingerBox 手动标签管理」以连接扩展")
 }
 
 fn random<const N: usize>() -> io::Result<[u8; N]> {

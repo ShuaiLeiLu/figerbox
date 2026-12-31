@@ -1,0 +1,115 @@
+name: Real-Browser Kernel & Stealth Verification
+
+on:
+  pull_request:
+    paths:
+      - 'desktop-host/src/fingerprint_launch.rs'
+      - 'desktop-host/src/window_options.rs'
+      - 'desktop-host/src/cdp_*.rs'
+      - 'desktop-host/src/humanize.rs'
+      - 'desktop-host/src/mcp_server.rs'
+      - 'desktop-host/src/proxy_relay.rs'
+      - 'desktop-host/src/verify/**'
+      - 'backend/src/fingerprint/**'
+      - 'config/kernel-catalog.json'
+      - '.github/workflows/kernel-verify.yml'
+  workflow_dispatch:
+    inputs:
+      kernel_major:
+        description: 'Catalog major version to verify (e.g. 148, 150)'
+        required: false
+        default: '148'
+      online:
+        description: 'Also run Suite 6 against public anti-bot detectors'
+        type: boolean
+        default: false
+      strict:
+        description: 'Fail workflow on WARN in addition to FAIL'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  unit-and-security-gate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run fingerbox-host & xtask tests
+        run: |
+          cargo test -p fingerbox-host -p xtask
+          cargo check -p bitbrowser-backend
+
+  real-browser-verify:
+    needs: unit-and-security-gate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install headless Chromium runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq xvfb libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 \
+            libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
+            libxrandr2 libgbm1 libasound2t64 libpango-1.0-0 libcairo2
+      - name: Download and SHA-256 verify pinned fingerprint-chromium kernel
+        id: kernel
+        env:
+          TARGET_MAJOR: ${{ inputs.kernel_major || '148' }}
+        run: |
+          set -euo pipefail
+          URL=$(jq -r --arg m "$TARGET_MAJOR" '.[] | select(.major == $m) | .unixArchives["linux-x86_64"].url' config/kernel-catalog.json)
+          SHA=$(jq -r --arg m "$TARGET_MAJOR" '.[] | select(.major == $m) | .sha256.linux' config/kernel-catalog.json)
+          if [[ -z "$URL" || "$URL" == "null" ]]; then
+            echo "Catalog entry for linux-x86_64 major=$TARGET_MAJOR not found" >&2
+            exit 1
+          fi
+          mkdir -p /tmp/fb-kernel
+          curl -fSL "$URL" -o /tmp/fb-kernel/kernel.tar.xz
+          echo "${SHA}  /tmp/fb-kernel/kernel.tar.xz" | sha256sum -c -
+          tar -xf /tmp/fb-kernel/kernel.tar.xz -C /tmp/fb-kernel
+          CHROME_BIN=$(find /tmp/fb-kernel -type f \( -name chrome -o -name chromium -o -name chromium-browser \) -perm -111 | head -n 1)
+          if [[ -z "$CHROME_BIN" ]]; then
+            echo "Unable to locate extracted chrome binary" >&2
+            exit 1
+          fi
+          echo "bin=$CHROME_BIN" >> "$GITHUB_OUTPUT"
+      - name: Run Pure-Rust real-browser verification suite (P0 + P1 + optional P2)
+        env:
+          RUN_ONLINE: ${{ inputs.online || false }}
+          RUN_STRICT: ${{ inputs.strict || false }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [[ "$RUN_ONLINE" == "true" ]]; then
+            EXTRA_ARGS+=(--online)
+          fi
+          if [[ "$RUN_STRICT" == "true" ]]; then
+            EXTRA_ARGS+=(--strict)
+          fi
+          set +e
+          xvfb-run -a cargo run -p xtask -- verify-kernel \
+            --kernel "${{ steps.kernel.outputs.bin }}" \
+            --headless \
+            --no-sandbox \
+            --out-dir verify-artifacts \
+            "${EXTRA_ARGS[@]}"
+          STATUS=$?
+          set -e
+          if [[ -f verify-artifacts/verify-report.md ]]; then
+            cat verify-artifacts/verify-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$STATUS"
+      - name: Upload verification report & screenshots
+        if: always()
+        uses: actions/upload-artifact@v8
+        with:
+          name: fingerbox-verify-report-${{ inputs.kernel_major || '148' }}
+          path: verify-artifacts
+          if-no-files-found: ignore

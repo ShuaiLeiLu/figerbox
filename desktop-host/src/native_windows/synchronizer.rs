@@ -169,19 +169,22 @@ impl Group {
     }
 
     fn start_scrolling(&self, entries: &HashMap<String, Window>) -> io::Result<ScrollSync> {
-        let peers = std::iter::once(&self.master_id)
+        let targets = std::iter::once(&self.master_id)
             .chain(self.follower_ids.iter())
             .map(|id| {
                 let window = entries
                     .get(id)
                     .ok_or_else(|| io::Error::other("同步窗口已关闭"))?;
-                let peer = window.manual_tabs.clone().ok_or_else(|| {
-                    io::Error::other(format!("窗口 #{} 需要重开后启用工具栏扩展", window.seq))
-                })?;
-                Ok((window.seq, peer))
+                if window.http_endpoint.is_empty() {
+                    return Err(io::Error::other(format!(
+                        "窗口 #{} 未连接 CDP 调试端口，无法启用滚动同步",
+                        window.seq
+                    )));
+                }
+                Ok((window.seq, window.http_endpoint.clone()))
             })
             .collect::<io::Result<_>>()?;
-        ScrollSync::start(peers)
+        ScrollSync::start(targets)
     }
 }
 

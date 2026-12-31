@@ -45,22 +45,14 @@ if [[ $mode == deploy-artifact ]]; then
     echo 'Invalid GitHub artifact download metadata.' >&2
     exit 2
   fi
-  tar -xf - -C "$staging" compose.yml migrate-legacy.py
+  tar -xf - -C "$staging" compose.yml
   echo 'Downloading the GitHub Docker artifact on the production server.'
   printf 'url = "%s"\n' "$artifact_url" | curl --config - --fail --silent --show-error \
     --connect-timeout 10 --max-time 240 --retry 2 --output "$staging/docker-artifact.zip"
-  python3 - "$staging/docker-artifact.zip" "$staging/$docker_archive" "$docker_archive" <<'PYTHON'
-import shutil
-import sys
-import zipfile
-
-source, destination, entry = sys.argv[1:]
-with zipfile.ZipFile(source) as archive, archive.open(entry) as image, open(destination, 'wb') as output:
-    shutil.copyfileobj(image, output)
-PYTHON
+  unzip -p "$staging/docker-artifact.zip" "$docker_archive" > "$staging/$docker_archive"
   (cd "$staging"; printf '%s  %s\n' "$artifact_sha256" "$docker_archive" | sha256sum --check --status)
 else
-  tar -xf - -C "$staging" compose.yml migrate-legacy.py "$docker_archive"
+  tar -xf - -C "$staging" compose.yml "$docker_archive"
 fi
 docker load --input "$staging/$docker_archive"
 docker image inspect "fingerbox-production-backend:$RELEASE_SHA" >/dev/null
@@ -68,7 +60,7 @@ docker image inspect "fingerbox-production-backend:$RELEASE_SHA" >/dev/null
 candidate=$releases/$RELEASE_SHA
 previous=$(readlink "$root/current" || true)
 mkdir -p "$candidate"
-for file in compose.yml migrate-legacy.py; do
+for file in compose.yml; do
   if [[ -f "$candidate/$file" ]]; then
     cmp "$staging/$file" "$candidate/$file"
   else
@@ -107,36 +99,8 @@ up_backend() {
 
 compose "$candidate" config --quiet
 if [[ -n $previous ]] && ! grep -Eq '^[[:space:]]*BIT_DATABASE_URL(_FILE)?:' "$previous/compose.yml"; then
-  gateway_priority=$(docker inspect --format '{{(index .NetworkSettings.Networks "fingerbox-production_production").GwPriority}}' caddy)
-  [[ $gateway_priority =~ ^-?[0-9]+$ ]]
-  legacy_data=$(docker volume inspect --format '{{.Mountpoint}}' fingerbox-production_backend-data)
-  install -d -m 700 "$root/legacy-backups"
-  backup=$(mktemp -d "$root/legacy-backups/cutover.XXXXXX")
-  # Pause the FingerBox route while the other site stays on the shared Caddy.
-  docker network disconnect "$gateway_network" caddy
-  gateway_paused=true
-  if ! (
-    (unset RELEASE_SHA PRODUCTION_HOST PRODUCTION_PORT PRODUCTION_PATH; compose "$previous" stop backend) &&
-      up_backend &&
-      (
-        PYTHONUTF8=1 python3 "$candidate/migrate-legacy.py" "$legacy_data/db.sqlite" "$backup/db.sqlite" |
-          docker exec -i postgres sh -c 'exec psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d fingerbox'
-      ) > "$backup/migration.log" 2>&1
-  ); then
-    echo 'Database cutover failed. Diagnostics are in the private backup directory on the server.' >&2
-    restore_previous_backend
-    exit 1
-  fi
-  # After the import, any restart or retry must serve the PostgreSQL database.
-  publish_current
-  previous=$candidate
-  for filename in db.sqlite db.sqlite-wal db.sqlite-shm; do
-    if [[ -f "$legacy_data/$filename" ]]; then
-      mv -- "$legacy_data/$filename" "$backup/legacy-$filename"
-    fi
-  done
-  resume_gateway
-  echo 'Legacy database backed up and PostgreSQL data verified.'
+  echo 'Legacy SQLite cutover is retired; run `cargo run -p xtask -- migrate-legacy` if migrating an older SQLite database.' >&2
+  exit 1
 fi
 
 if up_backend; then

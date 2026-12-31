@@ -6,8 +6,8 @@
 //! PII redaction, per-window memory tools, and multi-window batch dispatch.
 
 use crate::{
-    agent_store, cdp_agent, cdp_client, local_cookies, native_windows, proxy_check, Host,
-    Request as HostRequest,
+    agent_skills, agent_store, cdp_agent, cdp_client, local_cookies, native_windows, proxy_check,
+    Host, Request as HostRequest,
 };
 use serde_json::{json, Value};
 use std::{
@@ -316,7 +316,7 @@ fn all_tool_definitions() -> Vec<Value> {
         // ---------- Windows & Fingerprints (8) ----------
         json!({
             "name": "list_windows",
-            "description": "分页查询智纹浏览器窗口列表（支持关键词、分组筛选，自动脱敏密码与 2FA 密钥）。",
+            "description": "分页查询 FingerBox 窗口列表（支持关键词、分组筛选，自动脱敏密码与 2FA 密钥）。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -560,7 +560,7 @@ fn all_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "click_page",
-            "description": "点击页面元素或坐标（支持 @1 引用、loc=text:、CSS 与 Shadow/iframe >>>；默认 auto 模式在社媒/支付/登录页自动启用拟人曲线与遮挡检测）。",
+            "description": "点击页面元素或坐标（支持 @1 引用、loc=text:、CSS、Shadow/iframe >>> 与跨源 iframe；支持 dialog='accept'|'dismiss' 原子处理弹窗，自动返回新开标签 popups）。",
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
@@ -570,6 +570,8 @@ fn all_tool_definitions() -> Vec<Value> {
                     "x": { "type": "integer" },
                     "y": { "type": "integer" },
                     "mode": { "type": "string", "enum": ["auto", "human", "fast"], "default": "auto" },
+                    "dialog": { "type": "string", "enum": ["accept", "dismiss"], "description": "可选：点击可能弹出 alert/confirm/prompt 时声明处理方式，防止阻塞" },
+                    "promptText": { "type": "string", "description": "可选：dialog=accept 且为 prompt 弹窗时的填入文本" },
                     "purpose": { "type": "string", "description": "如为发布/提交/支付类点击可标明 publish_or_submit" },
                     "targetId": { "type": "string" }
                 }
@@ -666,6 +668,59 @@ fn all_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "download_click",
+            "description": "点击下载触发元素（@N / loc= / CSS / 坐标）并等待文件完整下载落盘到隔离下载目录，返回本地路径与文件大小。",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "selector": { "type": "string" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "mode": { "type": "string", "enum": ["auto", "human", "fast"], "default": "auto" },
+                    "timeoutSeconds": { "type": "integer", "default": 45 },
+                    "targetId": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "compare_windows_snapshots",
+            "description": "并行抓取多个运行中指纹窗口（最多 8 个）的页面快照用于横向对比 URL、标题、弹窗与核心正文。",
+            "inputSchema": {
+                "type": "object",
+                "required": ["ids"],
+                "properties": {
+                    "ids": { "type": "array", "items": { "type": "string" } },
+                    "maxElements": { "type": "integer", "default": 30 }
+                }
+            }
+        }),
+        json!({
+            "name": "ask_account_choice",
+            "description": "当匹配到多个候选窗口无法唯一确定，或希望操作员直观勾选本次要操作的窗口时，向用户弹出可勾选的窗口选择卡片。",
+            "inputSchema": {
+                "type": "object",
+                "required": ["question", "candidateWindowIds"],
+                "properties": {
+                    "question": { "type": "string" },
+                    "candidateWindowIds": { "type": "array", "items": { "type": "string" } },
+                    "allowMultiple": { "type": "boolean", "default": true }
+                }
+            }
+        }),
+        json!({
+            "name": "load_skill",
+            "description": "按名称加载用户已挂载并启用的本地 SKILL.md 技能说明正文。",
+            "inputSchema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": { "type": "string", "description": "技能名称（来自系统提示中的本地技能目录）" }
+                }
+            }
+        }),
+        json!({
             "name": "press_key",
             "description": "向当前焦点发送原生按键事件（Enter / Tab / Escape / Backspace / ArrowDown 等）。",
             "inputSchema": {
@@ -680,26 +735,30 @@ fn all_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "scroll_page",
-            "description": "通过原生 CDP mouseWheel 事件滚动页面（deltaY > 0 向下，< 0 向上）。",
+            "description": "通过原生 CDP mouseWheel 滚动页面（deltaY > 0 向下，< 0 向上；auto/human 模式在社媒高风控页自动启用惯性动量分步滚动）。",
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
                 "properties": {
                     "id": { "type": "string" },
                     "deltaY": { "type": "integer", "default": 520 },
-                    "deltaX": { "type": "integer", "default": 0 }
+                    "deltaX": { "type": "integer", "default": 0 },
+                    "mode": { "type": "string", "enum": ["auto", "human", "fast"], "default": "auto" },
+                    "targetId": { "type": "string" }
                 }
             }
         }),
         json!({
             "name": "screenshot_page",
-            "description": "截取指定运行窗口的当前视口图像（JPEG Base64）。",
+            "description": "截取指定运行窗口的页面图像（JPEG Base64，支持 fullPage=true 截取整页长图，内置视觉闭环可直接看图决策）。",
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
                 "properties": {
                     "id": { "type": "string" },
-                    "quality": { "type": "integer", "default": 72 }
+                    "quality": { "type": "integer", "default": 72 },
+                    "fullPage": { "type": "boolean", "default": false },
+                    "targetId": { "type": "string" }
                 }
             }
         }),
@@ -792,7 +851,7 @@ fn all_tool_definitions() -> Vec<Value> {
         // ---------- Batch Automation (2) ----------
         json!({
             "name": "run_rpa_steps",
-            "description": "在单个运行窗口上一次性串联执行多步页面操作（省 Token 与轮次），支持 open_or_reuse / open_url / wait / wait_for / snapshot / click / fill / select / upload / press / scroll / hover / autofill / screenshot，兼容 @N 引用与 draftOnly 草稿锁。",
+            "description": "在单次调用内执行多步可编程页面脚本（省 Token 与轮次），支持 open_or_reuse / open_url / wait / wait_for / snapshot / click / fill / select / upload / press / scroll / hover / autofill / screenshot，以及条件分支（if_exists / if_text）、循环（repeat）、跨窗口切换（switch_window）与变量提取（set_var / extract + {{var}}）。",
             "inputSchema": {
                 "type": "object",
                 "required": ["id", "steps"],
@@ -805,7 +864,7 @@ fn all_tool_definitions() -> Vec<Value> {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "type": { "type": "string", "enum": ["open_or_reuse", "open_url", "wait", "wait_for", "snapshot", "click", "fill", "input", "select", "upload", "press", "scroll", "hover", "autofill", "screenshot"] },
+                                "type": { "type": "string", "enum": ["open_or_reuse", "open_url", "wait", "wait_for", "snapshot", "click", "fill", "input", "select", "upload", "press", "scroll", "hover", "autofill", "screenshot", "set_var", "extract", "if_exists", "if_text", "repeat", "switch_window"] },
                                 "url": { "type": "string" },
                                 "selector": { "type": "string" },
                                 "text": { "type": "string" },
@@ -817,7 +876,14 @@ fn all_tool_definitions() -> Vec<Value> {
                                 "pixels": { "type": "integer" },
                                 "submit": { "type": "boolean" },
                                 "clear": { "type": "boolean" },
-                                "purpose": { "type": "string" }
+                                "purpose": { "type": "string" },
+                                "var": { "type": "string" },
+                                "expression": { "type": "string" },
+                                "windowId": { "type": "string" },
+                                "times": { "type": "integer" },
+                                "then": { "type": "array", "items": { "type": "object" } },
+                                "else": { "type": "array", "items": { "type": "object" } },
+                                "steps": { "type": "array", "items": { "type": "object" } }
                             }
                         }
                     }
@@ -855,10 +921,109 @@ fn all_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "parse_proxy_text",
+            "description": "智能解析 Clash/Mihomo YAML、厂商 curl -U/-x 命令、端口段 (host:42001-42020) 或批量代理文本为结构化代理列表",
+            "inputSchema": {
+                "type": "object",
+                "required": ["text"],
+                "properties": {
+                    "text": { "type": "string", "description": "原始粘贴文本（支持 Clash YAML、curl 命令、端口段、URI 或 host:port:user:pass）" },
+                    "defaultScheme": { "type": "string", "enum": ["socks5", "http", "https"], "description": "无协议前缀时的默认协议，默认 socks5" }
+                }
+            }
+        }),
+        json!({
+            "name": "translate_page",
+            "description": "免扩展原生整页双语/替换翻译（自动通过该窗口绑定代理发出翻译请求，不改 navigator.language / Accept-Language，带本地持久缓存）",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string", "description": "已打开的窗口 ID" },
+                    "targetId": { "type": "string", "description": "可选标签页 targetId" },
+                    "targetLang": { "type": "string", "description": "目标语言，如 zh-CN / en / ja / ko（留空用全局默认）" },
+                    "displayMode": { "type": "string", "enum": ["bilingual", "replace"], "description": "双语对照 bilingual 或 原位替换 replace" },
+                    "engine": { "type": "string", "enum": ["auto", "google", "mymemory", "llm"], "description": "翻译引擎，默认 auto" }
+                }
+            }
+        }),
+        json!({
+            "name": "restore_page_translation",
+            "description": "一键还原 translate_page 对页面注入的双语对照译文或替换文本",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string", "description": "已打开的窗口 ID" },
+                    "targetId": { "type": "string", "description": "可选标签页 targetId" }
+                }
+            }
+        }),
+        json!({
+            "name": "memory_pool_status",
+            "description": "查看内存池自动休眠（Memory Governor）配置、运行中窗口闲置时长、已休眠窗口及估算节省内存",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
+            "name": "hibernate_window",
+            "description": "手动休眠指定窗口：自动快照当前打开的 HTTP(S) 标签页并刷新保存 Cookie 后关闭浏览器进程以释放内存",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string", "description": "要休眠的窗口 ID" }
+                }
+            }
+        }),
+        json!({
+            "name": "wake_window",
+            "description": "一键唤醒已休眠窗口并自动恢复休眠前打开的所有 HTTP(S) 标签页",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string", "description": "要唤醒的窗口 ID" }
+                }
+            }
+        }),
     ]
 }
 
 // ==================== Credential Sanitization & URL Guards ====================
+
+fn strip_nested_secrets(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.retain(|k, _| {
+                !matches!(
+                    k.as_str(),
+                    "password"
+                        | "faSecretKey"
+                        | "proxyPassword"
+                        | "cookie"
+                        | "cookies"
+                        | "secretKey"
+                        | "apiKey"
+                        | "accessToken"
+                        | "refreshToken"
+                )
+            });
+            for v in map.values_mut() {
+                strip_nested_secrets(v);
+            }
+        }
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                strip_nested_secrets(item);
+            }
+        }
+        _ => {}
+    }
+}
 
 pub fn sanitize_profile_for_ai(mut value: Value) -> Value {
     if let Some(obj) = value.as_object_mut() {
@@ -870,12 +1035,11 @@ pub fn sanitize_profile_for_ai(mut value: Value) -> Value {
             .get("faSecretKey")
             .and_then(Value::as_str)
             .is_some_and(|s| !s.is_empty());
-        obj.remove("password");
-        obj.remove("faSecretKey");
-        obj.remove("proxyPassword");
-        obj.remove("cookie");
-        obj.insert("hasPassword".into(), json!(has_pwd));
-        obj.insert("has2fa".into(), json!(has_2fa));
+        strip_nested_secrets(&mut value);
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("hasPassword".into(), json!(has_pwd));
+            obj.insert("has2fa".into(), json!(has_2fa));
+        }
     }
     value
 }
@@ -969,6 +1133,10 @@ pub fn execute_tool_with_options(
                 "isError": true
             });
         }
+    }
+
+    if let Some(wid) = args["id"].as_str().or_else(|| args["windowId"].as_str()) {
+        crate::memory_governor::touch_activity(wid);
     }
 
     match execute_tool_inner(host, session, cache_dir, name, args, effective_draft_only) {
@@ -1163,7 +1331,7 @@ fn execute_tool_inner(
             Ok(ToolOutput::Json(res))
         }
         "check_proxy" => {
-            let res = proxy_check::check(args.clone())?;
+            let res = proxy_check::check(&host.data_dir, args.clone())?;
             Ok(ToolOutput::Json(res))
         }
         "get_cookies" => {
@@ -1383,7 +1551,7 @@ fn execute_tool_inner(
                 args["selector"].as_str(),
                 coords,
                 args["mode"].as_str(),
-                args["dialogMode"].as_str(),
+                args["dialog"].as_str().or_else(|| args["dialogMode"].as_str()),
                 args["promptText"].as_str(),
             )?;
             Ok(ToolOutput::Json(res))
@@ -1472,6 +1640,88 @@ fn execute_tool_inner(
             let res = cdp_agent::handle_dialog(&ep.http, target_id, accept, prompt_text)?;
             Ok(ToolOutput::Json(res))
         }
+        "download_click" => {
+            let id = required_str(args, "id")?;
+            let ep = find_opened_endpoint(host, session, id)?;
+            let coords = match (args["x"].as_i64(), args["y"].as_i64()) {
+                (Some(x), Some(y)) => Some((x, y)),
+                _ => None,
+            };
+            let dl_dir = host.data_dir.join("ai-agent").join("downloads");
+            let res = cdp_agent::download_click(
+                id,
+                &ep.ws,
+                &ep.http,
+                target_id,
+                args["selector"].as_str(),
+                coords,
+                &dl_dir,
+                args["mode"].as_str(),
+                args["timeoutSeconds"].as_u64().unwrap_or(45),
+            )?;
+            Ok(ToolOutput::Json(res))
+        }
+        "compare_windows_snapshots" => {
+            let ids: Vec<String> = args["ids"]
+                .as_array()
+                .ok_or_else(|| io::Error::other("缺少 ids 数组"))?
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .take(8)
+                .map(str::to_owned)
+                .collect();
+            let max_el = args["maxElements"].as_u64().unwrap_or(30) as usize;
+            let endpoints = native_windows::opened_cdp_endpoints(host, session);
+            let mut handles = Vec::new();
+            for wid in ids {
+                let ep_opt = endpoints.get(&wid).cloned();
+                handles.push(thread::spawn(move || {
+                    let Some(ep) = ep_opt.filter(|e| !e.http.is_empty()) else {
+                        return json!({ "id": wid, "ok": false, "error": "窗口未打开或未就绪" });
+                    };
+                    match cdp_agent::snapshot_page_ex(&wid, &ep.ws, &ep.http, None, max_el, "all", true, 0) {
+                        Ok(snap) => json!({
+                            "id": wid,
+                            "seq": ep.seq,
+                            "ok": true,
+                            "url": snap["url"],
+                            "title": snap["title"],
+                            "activeModal": snap["activeModal"],
+                            "elementCount": snap["elementCount"],
+                            "textExcerpt": snap["textExcerpt"].as_str().unwrap_or("").chars().take(600).collect::<String>(),
+                        }),
+                        Err(e) => json!({ "id": wid, "seq": ep.seq, "ok": false, "error": e.to_string() }),
+                    }
+                }));
+            }
+            let mut items = Vec::new();
+            for h in handles {
+                if let Ok(v) = h.join() {
+                    items.push(v);
+                }
+            }
+            Ok(ToolOutput::Json(json!({ "count": items.len(), "windows": items })))
+        }
+        "ask_account_choice" => {
+            let question = required_str(args, "question")?;
+            let candidates: Vec<String> = args["candidateWindowIds"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                .unwrap_or_default();
+            Ok(ToolOutput::Json(json!({
+                "status": "awaiting_user_choice",
+                "question": question,
+                "candidateWindowIds": candidates,
+                "allowMultiple": args["allowMultiple"].as_bool().unwrap_or(true),
+            })))
+        }
+        "load_skill" => {
+            let skill_name = required_str(args, "name")?;
+            let res = agent_skills::load_enabled_skill(&host.data_dir, skill_name)?;
+            Ok(ToolOutput::Json(res))
+        }
         "press_key" => {
             let id = required_str(args, "id")?;
             let key = required_str(args, "key")?;
@@ -1484,18 +1734,26 @@ fn execute_tool_inner(
             let ep = find_opened_endpoint(host, session, id)?;
             let dx = args["deltaX"].as_i64().unwrap_or(0);
             let dy = args["deltaY"].as_i64().unwrap_or(520);
-            cdp_client::dispatch_wheel(&ep.http, 640, 360, dx, dy)?;
-            Ok(ToolOutput::Json(json!({ "scrolled": true, "deltaX": dx, "deltaY": dy })))
+            let res = cdp_agent::scroll_target(id, &ep.http, target_id, dx, dy, args["mode"].as_str())?;
+            Ok(ToolOutput::Json(res))
         }
         "screenshot_page" => {
             let id = required_str(args, "id")?;
             let ep = find_opened_endpoint(host, session, id)?;
             let quality = args["quality"].as_u64().unwrap_or(72).clamp(20, 95) as u8;
-            let data = cdp_client::capture_screenshot(&ep.http, "jpeg", quality)?;
+            let full_page = args["fullPage"].as_bool().unwrap_or(false);
+            let (data, meta) = cdp_agent::capture_screenshot_ex(&ep.http, target_id, quality, full_page)?;
             Ok(ToolOutput::Image {
                 mime_type: "image/jpeg".into(),
                 data,
-                caption: format!("窗口 {id} 视口截图（JPEG quality={quality}）"),
+                caption: if full_page {
+                    format!(
+                        "窗口 {id} 整页长截图（JPEG quality={quality}, {}x{}）",
+                        meta["width"], meta["height"]
+                    )
+                } else {
+                    format!("窗口 {id} 视口截图（JPEG quality={quality}）")
+                },
             })
         }
         "capture_network_json" => {
@@ -1647,182 +1905,28 @@ fn execute_tool_inner(
             let steps = args["steps"]
                 .as_array()
                 .ok_or_else(|| io::Error::other("缺少 steps 步骤数组"))?;
-            let ep = find_opened_endpoint(host, session, id)?;
             let default_mode = args["mode"].as_str().unwrap_or("auto");
+            let mut active_win = id.to_owned();
+            let mut vars: std::collections::HashMap<String, String> = std::collections::HashMap::new();
             let mut results = Vec::new();
-            for (idx, step) in steps.iter().enumerate() {
-                let kind = step["type"].as_str().unwrap_or("");
-                let step_mode = step["mode"].as_str().unwrap_or(default_mode);
-                match kind {
-                    "open_or_reuse" => {
-                        let url = normalize_safe_url(step["url"].as_str().unwrap_or(""), local_port)?;
-                        let out = cdp_agent::open_or_reuse_tab(&ep.ws, &ep.http, &url)?;
-                        results.push(json!({ "step": idx + 1, "type": kind, "result": out }));
-                    }
-                    "open_url" => {
-                        let url = normalize_safe_url(step["url"].as_str().unwrap_or(""), local_port)?;
-                        cdp_client::navigate_page(&ep.http, &url)?;
-                        results.push(json!({ "step": idx + 1, "type": kind, "url": url }));
-                    }
-                    "wait" => {
-                        let ms = step["ms"].as_u64().unwrap_or(1000).min(15_000);
-                        thread::sleep(Duration::from_millis(ms));
-                        results.push(json!({ "step": idx + 1, "type": kind, "ms": ms }));
-                    }
-                    "wait_for" => {
-                        let out = cdp_agent::wait_for_page(
-                            id,
-                            &ep.http,
-                            target_id,
-                            step["selector"].as_str(),
-                            step["text"].as_str(),
-                            step["state"].as_str().unwrap_or("visible"),
-                            step["ms"].as_u64().unwrap_or(10_000),
-                        )?;
-                        results.push(json!({ "step": idx + 1, "type": kind, "result": out }));
-                    }
-                    "snapshot" => {
-                        let out = cdp_agent::snapshot_page_ex(
-                            id,
-                            &ep.ws,
-                            &ep.http,
-                            target_id,
-                            80,
-                            "all",
-                            true,
-                            0,
-                        )?;
-                        results.push(json!({ "step": idx + 1, "type": kind, "result": out }));
-                    }
-                    "scroll" => {
-                        let px = step["pixels"].as_i64().unwrap_or(520);
-                        cdp_client::dispatch_wheel(&ep.http, 640, 360, 0, px)?;
-                        results.push(json!({ "step": idx + 1, "type": kind, "pixels": px }));
-                    }
-                    "click" => {
-                        let sel = step["selector"].as_str().unwrap_or("");
-                        if draft_only {
-                            let hint = cdp_agent::lookup_ref_hint(id, target_id, sel);
-                            if step["purpose"].as_str() == Some("publish_or_submit")
-                                || is_publish_or_irreversible_hint(&hint)
-                            {
-                                return Err(io::Error::other(format!(
-                                    "DRAFT_ONLY_BLOCKED: 第 {} 步点击被草稿锁拦截（{hint}）",
-                                    idx + 1
-                                )));
-                            }
-                        }
-                        let out = cdp_agent::click_target(
-                            id,
-                            &ep.ws,
-                            &ep.http,
-                            target_id,
-                            Some(sel),
-                            None,
-                            Some(step_mode),
-                            step["dialogMode"].as_str(),
-                            step["promptText"].as_str(),
-                        )?;
-                        results.push(json!({ "step": idx + 1, "type": kind, "result": out }));
-                    }
-                    "hover" => {
-                        let sel = step["selector"].as_str().unwrap_or("");
-                        let out = cdp_agent::hover_target(
-                            id,
-                            &ep.http,
-                            target_id,
-                            Some(sel),
-                            None,
-                            Some(step_mode),
-                        )?;
-                        results.push(json!({ "step": idx + 1, "type": kind, "result": out }));
-                    }
-                    "fill" | "input" => {
-                        let sel = step["selector"].as_str().unwrap_or("");
-                        let txt = step["text"].as_str().unwrap_or("");
-                        let clear = step["clear"].as_bool().unwrap_or(true);
-                        let submit = step["submit"].as_bool().unwrap_or(false);
-                        if draft_only && submit {
-                            return Err(io::Error::other(format!(
-                                "DRAFT_ONLY_BLOCKED: 第 {} 步 submit=true 被草稿锁拦截",
-                                idx + 1
-                            )));
-                        }
-                        let out = cdp_agent::fill_target(
-                            id,
-                            &ep.ws,
-                            &ep.http,
-                            target_id,
-                            sel,
-                            txt,
-                            clear,
-                            submit,
-                            Some(step_mode),
-                        )?;
-                        results.push(json!({ "step": idx + 1, "type": kind, "result": out }));
-                    }
-                    "select" => {
-                        let sel = step["selector"].as_str().unwrap_or("");
-                        let val = step["value"].as_str().unwrap_or("");
-                        let out = cdp_agent::select_option(id, &ep.http, target_id, sel, val)?;
-                        results.push(json!({ "step": idx + 1, "type": kind, "result": out }));
-                    }
-                    "upload" => {
-                        let sel = step["selector"].as_str().unwrap_or("");
-                        let files: Vec<String> = step["files"]
-                            .as_array()
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(Value::as_str)
-                                    .map(str::to_owned)
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        let out = cdp_agent::upload_file(id, &ep.http, target_id, sel, &files)?;
-                        results.push(json!({ "step": idx + 1, "type": kind, "result": out }));
-                    }
-                    "press" => {
-                        let key = step["key"].as_str().unwrap_or("Enter");
-                        if draft_only && is_enter_key(key) {
-                            return Err(io::Error::other(format!(
-                                "DRAFT_ONLY_BLOCKED: 第 {} 步按键 {key} 被草稿锁拦截",
-                                idx + 1
-                            )));
-                        }
-                        cdp_client::dispatch_key(&ep.http, key)?;
-                        results.push(json!({ "step": idx + 1, "type": kind, "pressed": key }));
-                    }
-                    "autofill" => {
-                        let out = execute_tool_inner(
-                            host,
-                            session,
-                            cache_dir,
-                            "autofill_login",
-                            &json!({ "id": id }),
-                            draft_only,
-                        )?;
-                        let val = match out {
-                            ToolOutput::Json(v) => v,
-                            _ => json!({ "filled": true }),
-                        };
-                        results.push(json!({ "step": idx + 1, "type": kind, "result": val }));
-                    }
-                    "screenshot" => {
-                        let data = cdp_client::capture_screenshot(&ep.http, "jpeg", 70)?;
-                        results.push(json!({
-                            "step": idx + 1,
-                            "type": kind,
-                            "bytes": data.len(),
-                            "captured": true
-                        }));
-                    }
-                    other => {
-                        return Err(io::Error::other(format!("不支持的 RPA 步骤类型: {other}")));
-                    }
-                }
-            }
+            execute_rpa_step_list(
+                host,
+                session,
+                cache_dir,
+                local_port,
+                target_id,
+                default_mode,
+                draft_only,
+                steps,
+                &mut active_win,
+                &mut vars,
+                &mut results,
+                0,
+            )?;
             Ok(ToolOutput::Json(json!({
                 "completedSteps": results.len(),
+                "activeWindowId": active_win,
+                "vars": vars,
                 "results": results
             })))
         }
@@ -1947,8 +2051,390 @@ fn execute_tool_inner(
             }
             Ok(ToolOutput::Json(json!({ "count": results.len(), "results": results })))
         }
+        "parse_proxy_text" => {
+            let text = required_str(args, "text")?;
+            let default_scheme = args["defaultScheme"].as_str().unwrap_or("socks5");
+            Ok(ToolOutput::Json(crate::pre_proxy::parse_proxy_text(
+                &text,
+                default_scheme,
+            )))
+        }
+        "translate_page" => {
+            let id = required_str(args, "id")?;
+            let res = crate::page_translator::translate_page(
+                host,
+                session,
+                &id,
+                args["targetId"].as_str(),
+                args["targetLang"].as_str(),
+                args["displayMode"].as_str(),
+                args["engine"].as_str(),
+            )?;
+            Ok(ToolOutput::Json(res))
+        }
+        "restore_page_translation" => {
+            let id = required_str(args, "id")?;
+            let res = crate::page_translator::restore_page_translation(
+                host,
+                session,
+                &id,
+                args["targetId"].as_str(),
+            )?;
+            Ok(ToolOutput::Json(res))
+        }
+        "memory_pool_status" => {
+            Ok(ToolOutput::Json(crate::memory_governor::status(host, session)))
+        }
+        "hibernate_window" => {
+            let id = required_str(args, "id")?;
+            let res = crate::memory_governor::hibernate_window(host, session, &id, "manual")?;
+            Ok(ToolOutput::Json(res))
+        }
+        "wake_window" => {
+            let id = required_str(args, "id")?;
+            let res = crate::memory_governor::wake_window(host, session, cache_dir, &id)?;
+            Ok(ToolOutput::Json(res))
+        }
         _ => Err(io::Error::other(format!("未知 MCP 工具: {name}"))),
     }
+}
+
+fn expand_vars(raw: &str, vars: &std::collections::HashMap<String, String>) -> String {
+    let mut out = raw.to_owned();
+    for (k, v) in vars {
+        let placeholder = format!("{{{{{k}}}}}");
+        if out.contains(&placeholder) {
+            out = out.replace(&placeholder, v);
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_rpa_step_list(
+    host: &std::sync::Arc<Host>,
+    session: &str,
+    cache_dir: &str,
+    local_port: u16,
+    target_id: Option<&str>,
+    default_mode: &str,
+    draft_only: bool,
+    steps: &[Value],
+    active_win: &mut String,
+    vars: &mut std::collections::HashMap<String, String>,
+    results: &mut Vec<Value>,
+    depth: usize,
+) -> io::Result<()> {
+    if depth > 4 {
+        return Err(io::Error::other("脚本控制流嵌套超过最大深度（4层）"));
+    }
+    for step in steps {
+        if results.len() >= 120 {
+            return Err(io::Error::other("单次批量执行步骤数超过上限（120步）"));
+        }
+        let kind = step["type"].as_str().unwrap_or("");
+        let step_mode = step["mode"].as_str().unwrap_or(default_mode);
+        let step_no = results.len() + 1;
+
+        match kind {
+            "switch_window" => {
+                let next_id = expand_vars(step["windowId"].as_str().unwrap_or(""), vars);
+                if next_id.trim().is_empty() {
+                    return Err(io::Error::other("switch_window 缺少 windowId"));
+                }
+                let _ = find_opened_endpoint(host, session, &next_id)?;
+                *active_win = next_id.clone();
+                results.push(json!({ "step": step_no, "type": kind, "windowId": next_id }));
+                continue;
+            }
+            "set_var" => {
+                let k = step["var"].as_str().unwrap_or("").trim();
+                let v = expand_vars(step["value"].as_str().unwrap_or(""), vars);
+                if !k.is_empty() {
+                    vars.insert(k.to_owned(), v.clone());
+                }
+                results.push(json!({ "step": step_no, "type": kind, "var": k, "value": v }));
+                continue;
+            }
+            "repeat" => {
+                let times = step["times"].as_u64().unwrap_or(1).clamp(1, 20);
+                let body = step["steps"].as_array().cloned().unwrap_or_default();
+                for iter in 0..times {
+                    vars.insert("index".into(), iter.to_string());
+                    execute_rpa_step_list(
+                        host,
+                        session,
+                        cache_dir,
+                        local_port,
+                        target_id,
+                        default_mode,
+                        draft_only,
+                        &body,
+                        active_win,
+                        vars,
+                        results,
+                        depth + 1,
+                    )?;
+                }
+                continue;
+            }
+            _ => {}
+        }
+
+        let ep = find_opened_endpoint(host, session, active_win)?;
+        match kind {
+            "if_exists" => {
+                let sel = expand_vars(step["selector"].as_str().unwrap_or(""), vars);
+                let exists = cdp_agent::wait_for_page(
+                    active_win,
+                    &ep.http,
+                    target_id,
+                    Some(&sel),
+                    None,
+                    "visible",
+                    step["ms"].as_u64().unwrap_or(500),
+                )
+                .is_ok();
+                results.push(json!({ "step": step_no, "type": kind, "selector": sel, "matched": exists }));
+                let branch = if exists {
+                    step["then"].as_array()
+                } else {
+                    step["else"].as_array()
+                };
+                if let Some(sub) = branch {
+                    execute_rpa_step_list(
+                        host,
+                        session,
+                        cache_dir,
+                        local_port,
+                        target_id,
+                        default_mode,
+                        draft_only,
+                        sub,
+                        active_win,
+                        vars,
+                        results,
+                        depth + 1,
+                    )?;
+                }
+            }
+            "if_text" => {
+                let txt = expand_vars(step["text"].as_str().unwrap_or(""), vars);
+                let exists = cdp_agent::wait_for_page(
+                    active_win,
+                    &ep.http,
+                    target_id,
+                    None,
+                    Some(&txt),
+                    "visible",
+                    step["ms"].as_u64().unwrap_or(500),
+                )
+                .is_ok();
+                results.push(json!({ "step": step_no, "type": kind, "text": txt, "matched": exists }));
+                let branch = if exists {
+                    step["then"].as_array()
+                } else {
+                    step["else"].as_array()
+                };
+                if let Some(sub) = branch {
+                    execute_rpa_step_list(
+                        host,
+                        session,
+                        cache_dir,
+                        local_port,
+                        target_id,
+                        default_mode,
+                        draft_only,
+                        sub,
+                        active_win,
+                        vars,
+                        results,
+                        depth + 1,
+                    )?;
+                }
+            }
+            "extract" => {
+                let var_name = step["var"].as_str().unwrap_or("extracted").trim();
+                let expr = expand_vars(step["expression"].as_str().unwrap_or("document.title"), vars);
+                let out = cdp_agent::evaluate_page(&ep.http, target_id, &expr, true)?;
+                let val_str = match &out["result"] {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                if !var_name.is_empty() {
+                    vars.insert(var_name.to_owned(), val_str.clone());
+                }
+                results.push(json!({ "step": step_no, "type": kind, "var": var_name, "value": val_str }));
+            }
+            "open_or_reuse" => {
+                let url = normalize_safe_url(&expand_vars(step["url"].as_str().unwrap_or(""), vars), local_port)?;
+                let out = cdp_agent::open_or_reuse_tab(&ep.ws, &ep.http, &url)?;
+                results.push(json!({ "step": step_no, "type": kind, "result": out }));
+            }
+            "open_url" => {
+                let url = normalize_safe_url(&expand_vars(step["url"].as_str().unwrap_or(""), vars), local_port)?;
+                cdp_client::navigate_page(&ep.http, &url)?;
+                results.push(json!({ "step": step_no, "type": kind, "url": url }));
+            }
+            "wait" => {
+                let ms = step["ms"].as_u64().unwrap_or(1000).min(15_000);
+                thread::sleep(Duration::from_millis(ms));
+                results.push(json!({ "step": step_no, "type": kind, "ms": ms }));
+            }
+            "wait_for" => {
+                let sel = step["selector"].as_str().map(|s| expand_vars(s, vars));
+                let txt = step["text"].as_str().map(|s| expand_vars(s, vars));
+                let out = cdp_agent::wait_for_page(
+                    active_win,
+                    &ep.http,
+                    target_id,
+                    sel.as_deref(),
+                    txt.as_deref(),
+                    step["state"].as_str().unwrap_or("visible"),
+                    step["ms"].as_u64().unwrap_or(10_000),
+                )?;
+                results.push(json!({ "step": step_no, "type": kind, "result": out }));
+            }
+            "snapshot" => {
+                let out = cdp_agent::snapshot_page_ex(
+                    active_win,
+                    &ep.ws,
+                    &ep.http,
+                    target_id,
+                    80,
+                    "all",
+                    true,
+                    0,
+                )?;
+                results.push(json!({ "step": step_no, "type": kind, "result": out }));
+            }
+            "scroll" => {
+                let px = step["pixels"].as_i64().unwrap_or(520);
+                let out = cdp_agent::scroll_target(active_win, &ep.http, target_id, 0, px, Some(step_mode))?;
+                results.push(json!({ "step": step_no, "type": kind, "result": out }));
+            }
+            "click" => {
+                let sel = expand_vars(step["selector"].as_str().unwrap_or(""), vars);
+                if draft_only {
+                    let hint = cdp_agent::lookup_ref_hint(active_win, target_id, &sel);
+                    if step["purpose"].as_str() == Some("publish_or_submit")
+                        || is_publish_or_irreversible_hint(&hint)
+                    {
+                        return Err(io::Error::other(format!(
+                            "DRAFT_ONLY_BLOCKED: 第 {step_no} 步点击被草稿锁拦截（{hint}）"
+                        )));
+                    }
+                }
+                let out = cdp_agent::click_target(
+                    active_win,
+                    &ep.ws,
+                    &ep.http,
+                    target_id,
+                    Some(&sel),
+                    None,
+                    Some(step_mode),
+                    step["dialog"].as_str().or_else(|| step["dialogMode"].as_str()),
+                    step["promptText"].as_str(),
+                )?;
+                results.push(json!({ "step": step_no, "type": kind, "result": out }));
+            }
+            "hover" => {
+                let sel = expand_vars(step["selector"].as_str().unwrap_or(""), vars);
+                let out = cdp_agent::hover_target(
+                    active_win,
+                    &ep.http,
+                    target_id,
+                    Some(&sel),
+                    None,
+                    Some(step_mode),
+                )?;
+                results.push(json!({ "step": step_no, "type": kind, "result": out }));
+            }
+            "fill" | "input" => {
+                let sel = expand_vars(step["selector"].as_str().unwrap_or(""), vars);
+                let txt = expand_vars(step["text"].as_str().unwrap_or(""), vars);
+                let clear = step["clear"].as_bool().unwrap_or(true);
+                let submit = step["submit"].as_bool().unwrap_or(false);
+                if draft_only && submit {
+                    return Err(io::Error::other(format!(
+                        "DRAFT_ONLY_BLOCKED: 第 {step_no} 步 submit=true 被草稿锁拦截"
+                    )));
+                }
+                let out = cdp_agent::fill_target(
+                    active_win,
+                    &ep.ws,
+                    &ep.http,
+                    target_id,
+                    &sel,
+                    &txt,
+                    clear,
+                    submit,
+                    Some(step_mode),
+                )?;
+                results.push(json!({ "step": step_no, "type": kind, "result": out }));
+            }
+            "select" => {
+                let sel = expand_vars(step["selector"].as_str().unwrap_or(""), vars);
+                let val = expand_vars(step["value"].as_str().unwrap_or(""), vars);
+                let out = cdp_agent::select_option(active_win, &ep.http, target_id, &sel, &val)?;
+                results.push(json!({ "step": step_no, "type": kind, "result": out }));
+            }
+            "upload" => {
+                let sel = expand_vars(step["selector"].as_str().unwrap_or(""), vars);
+                let files: Vec<String> = step["files"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(|f| expand_vars(f, vars))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let out = cdp_agent::upload_file(active_win, &ep.http, target_id, &sel, &files)?;
+                results.push(json!({ "step": step_no, "type": kind, "result": out }));
+            }
+            "press" => {
+                let key = step["key"].as_str().unwrap_or("Enter");
+                if draft_only && is_enter_key(key) {
+                    return Err(io::Error::other(format!(
+                        "DRAFT_ONLY_BLOCKED: 第 {step_no} 步按键 {key} 被草稿锁拦截"
+                    )));
+                }
+                cdp_client::dispatch_key(&ep.http, key)?;
+                results.push(json!({ "step": step_no, "type": kind, "pressed": key }));
+            }
+            "autofill" => {
+                let out = execute_tool_inner(
+                    host,
+                    session,
+                    cache_dir,
+                    "autofill_login",
+                    &json!({ "id": active_win }),
+                    draft_only,
+                )?;
+                let val = match out {
+                    ToolOutput::Json(v) => v,
+                    _ => json!({ "filled": true }),
+                };
+                results.push(json!({ "step": step_no, "type": kind, "result": val }));
+            }
+            "screenshot" => {
+                let full_page = step["fullPage"].as_bool().unwrap_or(false);
+                let (data, meta) = cdp_agent::capture_screenshot_ex(&ep.http, target_id, 70, full_page)?;
+                results.push(json!({
+                    "step": step_no,
+                    "type": kind,
+                    "bytes": data.len(),
+                    "meta": meta,
+                    "captured": true
+                }));
+            }
+            other => {
+                return Err(io::Error::other(format!("不支持的 RPA 步骤类型: {other}")));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn required_str<'a>(args: &'a Value, key: &str) -> io::Result<&'a str> {
@@ -1961,6 +2447,7 @@ fn required_str<'a>(args: &'a Value, key: &str) -> io::Result<&'a str> {
 
 // ==================== MCP JSON-RPC 2.0 Transport ====================
 
+#[allow(dead_code)]
 pub fn handle_jsonrpc(
     host: &std::sync::Arc<Host>,
     session: &str,
@@ -2048,9 +2535,14 @@ pub fn info(host: &Host) -> Value {
     })
 }
 
-/// Run `fingerbox-host --mcp [--port 54345] [--toolset safe|core|full] [--draft-only]`
+/// Run `fingerbox-host --mcp [--port 54345] [--toolset safe|core|full] [--draft-only] [--token fbx_...]`
 /// as a standard stdio MCP server bridging to `http://127.0.0.1:<port>/mcp`.
-pub fn run_stdio_bridge(port: u16, toolset: Toolset, draft_only: bool) -> io::Result<()> {
+pub fn run_stdio_bridge(
+    port: u16,
+    toolset: Toolset,
+    draft_only: bool,
+    token: Option<String>,
+) -> io::Result<()> {
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(3))
@@ -2061,6 +2553,9 @@ pub fn run_stdio_bridge(port: u16, toolset: Toolset, draft_only: bool) -> io::Re
     if draft_only {
         endpoint.push_str("&draftOnly=1");
     }
+    let eff_token = token
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| env::var("FINGERBOX_MCP_TOKEN").ok().filter(|s| !s.trim().is_empty()));
     let stdin = io::stdin();
     let mut stdout = io::stdout().lock();
 
@@ -2108,23 +2603,29 @@ pub fn run_stdio_bridge(port: u16, toolset: Toolset, draft_only: bool) -> io::Re
                 "id": id,
                 "result": { "tools": tool_definitions_for(toolset) }
             }),
-            _ => match client.post(&endpoint).json(&msg).send() {
-                Ok(resp) => resp.json::<Value>().unwrap_or_else(|e| {
-                    json!({
+            _ => {
+                let mut req = client.post(&endpoint).json(&msg);
+                if let Some(ref tok) = eff_token {
+                    req = req.bearer_auth(tok.trim());
+                }
+                match req.send() {
+                    Ok(resp) => resp.json::<Value>().unwrap_or_else(|e| {
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32603, "message": format!("解析桌面端响应失败: {e}") }
+                        })
+                    }),
+                    Err(_) => json!({
                         "jsonrpc": "2.0",
                         "id": id,
-                        "error": { "code": -32603, "message": format!("解析桌面端响应失败: {e}") }
-                    })
-                }),
-                Err(_) => json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "error": {
-                        "code": -32000,
-                        "message": format!("无法连接 FingerBox 本地服务 (127.0.0.1:{port})，请先启动并登录智纹浏览器桌面端。")
-                    }
-                }),
-            },
+                        "error": {
+                            "code": -32000,
+                            "message": format!("无法连接 FingerBox 本地服务 (127.0.0.1:{port})，请先启动并登录 FingerBox 桌面端。")
+                        }
+                    }),
+                }
+            }
         };
         serde_json::to_writer(&mut stdout, &reply)?;
         stdout.write_all(b"\n")?;

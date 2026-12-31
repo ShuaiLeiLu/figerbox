@@ -8,7 +8,9 @@
 //! - Post-turn non-blocking per-window SOP auto-distiller (reused from Moltskin-Browser MIT)
 
 use crate::{
+    agent_skills,
     agent_store::{self, AgentConfig, AgentThread, ProviderEntry},
+    cdp_client, humanize,
     mcp_server::{self, Toolset},
     native_windows, Host, Request as HostRequest,
 };
@@ -262,6 +264,54 @@ impl AgentRuntime {
         }
         json!({ "stopped": false })
     }
+
+    /// Capture a fast live JPEG viewport preview of an opened browser window for Side Agent interactive Live View.
+    pub fn capture_preview(
+        &self,
+        host: &Host,
+        session: &str,
+        window_id: &str,
+    ) -> io::Result<Value> {
+        let endpoints = native_windows::opened_cdp_endpoints(host, session);
+        let ep = endpoints
+            .get(window_id)
+            .cloned()
+            .ok_or_else(|| io::Error::other("目标窗口未打开"))?;
+        if ep.http.is_empty() {
+            return Err(io::Error::other("窗口调试端口尚未就绪"));
+        }
+        let page = cdp_client::first_page(&ep.http)?.unwrap_or(Value::Null);
+        let b64 = cdp_client::capture_screenshot(&ep.http, "jpeg", 58)?;
+        let vp_val = cdp_client::eval_isolated_on_page(
+            &ep.http,
+            "fingerbox_agent",
+            "({ w: window.innerWidth || 1280, h: window.innerHeight || 800 })",
+        )
+        .ok()
+        .and_then(|v| v.pointer("/result/value").cloned())
+        .unwrap_or_else(|| json!({ "w": 1280, "h": 800 }));
+        let vw = vp_val["w"].as_f64().unwrap_or(1280.0);
+        let vh = vp_val["h"].as_f64().unwrap_or(800.0);
+        let cursor = humanize::last_cursor_for_window(window_id).map(|c| {
+            json!({
+                "x": c.x,
+                "y": c.y,
+                "normX": (c.x / vw.max(1.0)).clamp(0.0, 1.0),
+                "normY": (c.y / vh.max(1.0)).clamp(0.0, 1.0),
+                "updatedMs": c.updated_ms,
+            })
+        });
+        Ok(json!({
+            "windowId": window_id,
+            "seq": ep.seq,
+            "url": page["url"].as_str().unwrap_or(""),
+            "title": page["title"].as_str().unwrap_or(""),
+            "viewportWidth": vw.round() as i64,
+            "viewportHeight": vh.round() as i64,
+            "cursor": cursor,
+            "imageDataUrl": format!("data:image/jpeg;base64,{b64}"),
+        }))
+    }
 }
 
 // ==================== Orchestrator Execution Loop ====================
@@ -275,7 +325,7 @@ fn is_local_url(raw: &str) -> bool {
 
 fn build_system_prompt(host: &Host, window_ids: &[String], cfg: &AgentConfig) -> String {
     let mut lines = vec![
-        "你是 FingerBox 智纹浏览器内置 AI 控窗助手（Side Agent），通过原生 Rust MCP 工具安全管理隔离指纹窗口并控制网页。".to_owned(),
+        "你是 FingerBox 内置 AI 控窗助手（Side Agent），通过原生 Rust MCP 工具安全管理隔离指纹窗口并控制网页。".to_owned(),
         format!(
             "当前默认输入模式：mode=\"{}\"（auto=社媒/支付/登录页自动启用拟人轨迹与击键，普通页面极速直达）。",
             cfg.input_mode
@@ -337,6 +387,11 @@ fn build_system_prompt(host: &Host, window_ids: &[String], cfg: &AgentConfig) ->
         }
     }
 
+    let skill_catalog = agent_skills::enabled_catalog_prompt(&host.data_dir);
+    if !skill_catalog.is_empty() {
+        lines.push(skill_catalog);
+    }
+
     lines.join("\n")
 }
 
@@ -381,9 +436,23 @@ fn execute_turn_loop(
         "role": "user",
         "content": prompt,
     }));
+
+    // If user starts message with `$skill-name`, preload the enabled local SKILL.md directly into the turn!
+    let effective_user_prompt = if let Some(skill_name) = agent_skills::extract_explicit_skill_name(&prompt) {
+        match agent_skills::load_enabled_skill(&host.data_dir, &skill_name) {
+            Ok(skill_doc) => format!(
+                "[已显式启用本地技能 ${skill_name}]\n{}\n\n[用户指令]\n{prompt}",
+                skill_doc["content"].as_str().unwrap_or("")
+            ),
+            Err(_) => prompt.clone(),
+        }
+    } else {
+        prompt.clone()
+    };
+
     thread_doc.llm_messages.push(json!({
         "role": "user",
-        "content": prompt,
+        "content": effective_user_prompt,
     }));
     thread_doc.updated_at = now;
     let _ = agent_store::save_thread(&host.data_dir, &thread_doc);
@@ -509,8 +578,74 @@ fn execute_turn_loop(
                 "args": parsed_args,
             }));
 
-            // Special interactive gate: Human Takeover (`request_human_takeover`)
-            let tool_result: Value = if tc.name == "request_human_takeover" {
+            // Special interactive gates: Human Takeover (`request_human_takeover`) & Account Choice (`ask_account_choice`)
+            let tool_result: Value = if tc.name == "ask_account_choice" {
+                let question = parsed_args["question"]
+                    .as_str()
+                    .unwrap_or("请勾选本次要操作的指纹浏览器窗口：")
+                    .to_owned();
+                let allow_multiple = parsed_args["allowMultiple"].as_bool().unwrap_or(true);
+                let cand_ids: Vec<String> = parsed_args["candidateWindowIds"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                    .unwrap_or_default();
+                let endpoints = native_windows::opened_cdp_endpoints(&host, &session);
+                let candidates: Vec<Value> = cand_ids
+                    .iter()
+                    .map(|cid| {
+                        let ep = endpoints.get(cid);
+                        let active_url = ep
+                            .filter(|e| !e.http.is_empty())
+                            .and_then(|e| cdp_client::first_page(&e.http).ok().flatten())
+                            .and_then(|p| p["url"].as_str().map(str::to_owned))
+                            .unwrap_or_default();
+                        json!({
+                            "id": cid,
+                            "seq": ep.map(|e| e.seq).unwrap_or(0),
+                            "opened": ep.is_some(),
+                            "activeUrl": active_url,
+                        })
+                    })
+                    .collect();
+
+                let gate_id = format!("choice-{gate_seq}");
+                gate_seq += 1;
+                run.emit(json!({
+                    "type": "choice_required",
+                    "gateId": gate_id,
+                    "question": question,
+                    "allowMultiple": allow_multiple,
+                    "candidates": candidates,
+                }));
+                let dec = run.wait_for_gate(&gate_id);
+                run.emit(json!({ "type": "gate_resolved", "gateId": gate_id }));
+                if dec.approved {
+                    let chosen: Vec<String> = serde_json::from_str::<Vec<String>>(&dec.note)
+                        .unwrap_or_else(|_| {
+                            dec.note
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned)
+                                .collect()
+                        });
+                    json!({
+                        "content": [{ "type": "text", "text": json!({
+                            "selectedWindowIds": chosen,
+                            "note": "用户已勾选目标窗口，请严格针对所选窗口继续执行。"
+                        }).to_string() }],
+                        "isError": false
+                    })
+                } else {
+                    json!({
+                        "content": [{ "type": "text", "text": json!({
+                            "cancelledByUser": true,
+                            "reason": dec.note
+                        }).to_string() }],
+                        "isError": true
+                    })
+                }
+            } else if tc.name == "request_human_takeover" {
                 let wid = parsed_args["id"].as_str().unwrap_or("").to_owned();
                 let reason = parsed_args["reason"]
                     .as_str()
@@ -651,12 +786,31 @@ fn execute_turn_loop(
                 model_content = mcp_server::redact_secrets_for_cloud(&model_content);
             }
 
-            thread_doc.llm_messages.push(json!({
+            // Strip old screenshots from earlier LLM history so only the latest 2 vision images stay in context.
+            if image_data_url.is_some() {
+                let mut seen_imgs = 0usize;
+                for prev in thread_doc.llm_messages.iter_mut().rev() {
+                    if prev.get("_imageDataUrl").is_some() {
+                        seen_imgs += 1;
+                        if seen_imgs >= 2 {
+                            if let Some(obj) = prev.as_object_mut() {
+                                obj.remove("_imageDataUrl");
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut llm_tool_msg = json!({
                 "role": "tool",
                 "tool_call_id": tc.id,
                 "name": tc.name,
                 "content": model_content,
-            }));
+            });
+            if let Some(ref img_url) = image_data_url {
+                llm_tool_msg["_imageDataUrl"] = json!(img_url);
+            }
+            thread_doc.llm_messages.push(llm_tool_msg);
         }
 
         thread_doc.updated_at = agent_store::now_unix_secs();
@@ -842,6 +996,8 @@ fn call_llm_streaming_with_retry(
         }
         let res = if provider.protocol.eq_ignore_ascii_case("anthropic") {
             stream_anthropic(client, provider, system_prompt, history, tools, run, msg_id)
+        } else if provider.protocol.eq_ignore_ascii_case("responses") {
+            stream_openai_responses(client, provider, system_prompt, history, tools, run, msg_id)
         } else {
             stream_openai(client, provider, system_prompt, history, tools, run, msg_id)
         };
@@ -876,6 +1032,265 @@ fn openai_chat_url(base_url: &str) -> String {
     }
 }
 
+fn openai_responses_url(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.ends_with("/responses") {
+        trimmed.to_owned()
+    } else if let Some(prefix) = trimmed.strip_suffix("/chat/completions") {
+        format!("{prefix}/responses")
+    } else if trimmed.ends_with("/v1") {
+        format!("{trimmed}/responses")
+    } else {
+        format!("{trimmed}/v1/responses")
+    }
+}
+
+fn convert_history_to_responses_input(history: &[Value]) -> Vec<Value> {
+    let mut items = Vec::new();
+    for msg in history {
+        match msg["role"].as_str() {
+            Some("user") => {
+                let txt = msg["content"].as_str().unwrap_or("");
+                items.push(json!({
+                    "role": "user",
+                    "content": [{ "type": "input_text", "text": txt }]
+                }));
+            }
+            Some("assistant") => {
+                if let Some(txt) = msg["content"].as_str().filter(|s| !s.trim().is_empty()) {
+                    items.push(json!({
+                        "role": "assistant",
+                        "content": [{ "type": "output_text", "text": txt }]
+                    }));
+                }
+                if let Some(tcs) = msg["tool_calls"].as_array() {
+                    for tc in tcs {
+                        items.push(json!({
+                            "type": "function_call",
+                            "call_id": tc["id"].as_str().unwrap_or("call_1"),
+                            "name": tc["function"]["name"].as_str().unwrap_or(""),
+                            "arguments": tc["function"]["arguments"].as_str().unwrap_or("{}"),
+                        }));
+                    }
+                }
+            }
+            Some("tool") => {
+                items.push(json!({
+                    "type": "function_call_output",
+                    "call_id": msg["tool_call_id"].as_str().unwrap_or("call_1"),
+                    "output": msg["content"].as_str().unwrap_or(""),
+                }));
+                if let Some(img_url) = msg["_imageDataUrl"].as_str().filter(|s| !s.is_empty()) {
+                    items.push(json!({
+                        "role": "user",
+                        "content": [
+                            { "type": "input_text", "text": "[工具返回的浏览器视口截图]" },
+                            { "type": "input_image", "image_url": img_url }
+                        ]
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+    items
+}
+
+fn stream_openai_responses(
+    client: &reqwest::blocking::Client,
+    provider: &ProviderEntry,
+    system_prompt: &str,
+    history: &[Value],
+    tools: &[Value],
+    run: &RunState,
+    msg_id: &str,
+) -> io::Result<StreamTurnResult> {
+    let resp_tools: Vec<Value> = tools
+        .iter()
+        .map(|t| {
+            json!({
+                "type": "function",
+                "name": t["name"],
+                "description": t["description"],
+                "parameters": t["inputSchema"],
+                "strict": false,
+            })
+        })
+        .collect();
+    let input = convert_history_to_responses_input(history);
+    let mut body = json!({
+        "model": provider.model.trim(),
+        "instructions": system_prompt,
+        "input": input,
+        "stream": true,
+        "store": false,
+    });
+    if !resp_tools.is_empty() {
+        body["tools"] = Value::Array(resp_tools);
+    }
+
+    let url = openai_responses_url(&provider.base_url);
+    let mut req = client
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .header("Accept", "text/event-stream")
+        .json(&body);
+    if !provider.api_key.trim().is_empty() {
+        req = req.bearer_auth(provider.api_key.trim());
+    }
+    let resp = req.send().map_err(|e| io::Error::other(e.without_url()))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let err_txt = resp.text().unwrap_or_default();
+        return Err(io::Error::other(format!(
+            "HTTP {}: {}",
+            status.as_u16(),
+            err_txt.chars().take(240).collect::<String>()
+        )));
+    }
+
+    let mut full_text = String::new();
+    let mut tc_by_item_id: HashMap<String, ToolCallItem> = HashMap::new();
+    let mut tc_order: Vec<String> = Vec::new();
+    let mut prompt_tokens: u64 = 0;
+    let mut completion_tokens: u64 = 0;
+
+    let reader = BufReader::new(resp);
+    for line_res in reader.lines() {
+        if run.cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        let line = line_res?;
+        let Some(payload) = line.trim().strip_prefix("data:") else {
+            continue;
+        };
+        let payload = payload.trim();
+        if payload.is_empty() || payload == "[DONE]" {
+            if payload == "[DONE]" {
+                break;
+            }
+            continue;
+        }
+        let Ok(ev) = serde_json::from_str::<Value>(payload) else {
+            continue;
+        };
+        match ev["type"].as_str() {
+            Some("response.output_text.delta") => {
+                if let Some(delta) = ev["delta"].as_str().filter(|s| !s.is_empty()) {
+                    full_text.push_str(delta);
+                    run.emit(json!({ "type": "text_delta", "messageId": msg_id, "delta": delta }));
+                }
+            }
+            Some("response.output_item.added") => {
+                if ev.pointer("/item/type").and_then(Value::as_str) == Some("function_call") {
+                    let item_id = ev
+                        .pointer("/item/id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("fc_1")
+                        .to_owned();
+                    let call_id = ev
+                        .pointer("/item/call_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&item_id)
+                        .to_owned();
+                    let name = ev
+                        .pointer("/item/name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let args = ev
+                        .pointer("/item/arguments")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    if !tc_by_item_id.contains_key(&item_id) {
+                        tc_order.push(item_id.clone());
+                    }
+                    tc_by_item_id.insert(
+                        item_id,
+                        ToolCallItem {
+                            id: call_id,
+                            name,
+                            arguments: args,
+                        },
+                    );
+                }
+            }
+            Some("response.function_call_arguments.delta") => {
+                let item_id = ev["item_id"].as_str().unwrap_or("");
+                if let Some(delta) = ev["delta"].as_str() {
+                    if let Some(tc) = tc_by_item_id.get_mut(item_id) {
+                        tc.arguments.push_str(delta);
+                    }
+                }
+            }
+            Some("response.output_item.done") => {
+                if ev.pointer("/item/type").and_then(Value::as_str) == Some("function_call") {
+                    let item_id = ev
+                        .pointer("/item/id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("fc_1")
+                        .to_owned();
+                    let call_id = ev
+                        .pointer("/item/call_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&item_id)
+                        .to_owned();
+                    let name = ev
+                        .pointer("/item/name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let args = ev
+                        .pointer("/item/arguments")
+                        .and_then(Value::as_str)
+                        .unwrap_or("{}")
+                        .to_owned();
+                    if !tc_by_item_id.contains_key(&item_id) {
+                        tc_order.push(item_id.clone());
+                    }
+                    tc_by_item_id.insert(
+                        item_id,
+                        ToolCallItem {
+                            id: call_id,
+                            name,
+                            arguments: args,
+                        },
+                    );
+                }
+            }
+            Some("response.completed") => {
+                if let Some(p) = ev.pointer("/response/usage/input_tokens").and_then(Value::as_u64) {
+                    prompt_tokens = p;
+                }
+                if let Some(c) = ev.pointer("/response/usage/output_tokens").and_then(Value::as_u64) {
+                    completion_tokens = c;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let tool_calls: Vec<ToolCallItem> = tc_order
+        .into_iter()
+        .filter_map(|id| tc_by_item_id.remove(&id))
+        .filter(|tc| !tc.name.is_empty())
+        .map(|mut tc| {
+            if tc.arguments.trim().is_empty() {
+                tc.arguments = "{}".into();
+            }
+            tc
+        })
+        .collect();
+
+    Ok(StreamTurnResult {
+        text: full_text,
+        tool_calls,
+        prompt_tokens,
+        completion_tokens,
+    })
+}
+
 fn anthropic_messages_url(base_url: &str) -> String {
     let trimmed = base_url.trim().trim_end_matches('/');
     if trimmed.ends_with("/messages") {
@@ -896,9 +1311,43 @@ fn stream_openai(
     run: &RunState,
     msg_id: &str,
 ) -> io::Result<StreamTurnResult> {
-    let mut messages = Vec::with_capacity(history.len() + 1);
+    let mut messages = Vec::with_capacity(history.len() + 2);
     messages.push(json!({ "role": "system", "content": system_prompt }));
-    messages.extend_from_slice(history);
+    let mut pending_vision_urls: Vec<String> = Vec::new();
+    for msg in history {
+        let mut clean = msg.clone();
+        let img_url = clean
+            .as_object_mut()
+            .and_then(|o| o.remove("_imageDataUrl"))
+            .and_then(|v| v.as_str().map(str::to_owned));
+        let is_tool = clean["role"].as_str() == Some("tool");
+        if !is_tool && !pending_vision_urls.is_empty() {
+            let mut parts = vec![json!({
+                "type": "text",
+                "text": "[附带工具返回的浏览器视口截图，请结合页面视觉内容判断下一步操作]"
+            })];
+            for u in pending_vision_urls.drain(..) {
+                parts.push(json!({ "type": "image_url", "image_url": { "url": u } }));
+            }
+            messages.push(json!({ "role": "user", "content": parts }));
+        }
+        messages.push(clean);
+        if is_tool {
+            if let Some(u) = img_url {
+                pending_vision_urls.push(u);
+            }
+        }
+    }
+    if !pending_vision_urls.is_empty() {
+        let mut parts = vec![json!({
+            "type": "text",
+            "text": "[附带工具返回的浏览器视口截图，请结合页面视觉内容判断下一步操作]"
+        })];
+        for u in pending_vision_urls.drain(..) {
+            parts.push(json!({ "type": "image_url", "image_url": { "url": u } }));
+        }
+        messages.push(json!({ "role": "user", "content": parts }));
+    }
 
     let openai_tools: Vec<Value> = tools
         .iter()
@@ -1092,14 +1541,38 @@ fn convert_history_to_anthropic(history: &[Value]) -> Vec<Value> {
                 i += 1;
             }
             Some("tool") => {
-                // Group consecutive tool results into a single Anthropic user message.
+                // Group consecutive tool results into a single Anthropic user message (with native vision image blocks!).
                 let mut blocks = Vec::new();
                 while i < history.len() && history[i]["role"].as_str() == Some("tool") {
                     let tm = &history[i];
+                    let text_content = tm["content"].as_str().unwrap_or("");
+                    let tool_use_id = tm["tool_call_id"].as_str().unwrap_or("toolu_1");
+                    if let Some(data_url) = tm["_imageDataUrl"].as_str() {
+                        if let Some((meta, b64)) = data_url.split_once(";base64,") {
+                            let media_type = meta.strip_prefix("data:").unwrap_or("image/jpeg");
+                            blocks.push(json!({
+                                "type": "tool_result",
+                                "tool_use_id": tool_use_id,
+                                "content": [
+                                    { "type": "text", "text": text_content },
+                                    {
+                                        "type": "image",
+                                        "source": {
+                                            "type": "base64",
+                                            "media_type": media_type,
+                                            "data": b64
+                                        }
+                                    }
+                                ]
+                            }));
+                            i += 1;
+                            continue;
+                        }
+                    }
                     blocks.push(json!({
                         "type": "tool_result",
-                        "tool_use_id": tm["tool_call_id"].as_str().unwrap_or("toolu_1"),
-                        "content": tm["content"].as_str().unwrap_or(""),
+                        "tool_use_id": tool_use_id,
+                        "content": text_content,
                     }));
                     i += 1;
                 }
@@ -1329,5 +1802,187 @@ fn call_llm_simple_text(
             .as_str()
             .unwrap_or("")
             .to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    #[test]
+    fn anthropic_history_conversion_embeds_vision_image_in_tool_result() {
+        let history = vec![
+            json!({ "role": "user", "content": "截个图看看" }),
+            json!({
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "id": "call_shot_1",
+                    "type": "function",
+                    "function": { "name": "screenshot_page", "arguments": "{\"id\":\"w1\"}" }
+                }]
+            }),
+            json!({
+                "role": "tool",
+                "tool_call_id": "call_shot_1",
+                "name": "screenshot_page",
+                "content": "窗口 w1 视口截图",
+                "_imageDataUrl": "data:image/jpeg;base64,AAAA"
+            }),
+        ];
+        let converted = convert_history_to_anthropic(&history);
+        assert_eq!(converted.len(), 3);
+        let tool_block = &converted[2]["content"][0];
+        assert_eq!(tool_block["type"], "tool_result");
+        assert_eq!(tool_block["content"][1]["type"], "image");
+        assert_eq!(tool_block["content"][1]["source"]["media_type"], "image/jpeg");
+        assert_eq!(tool_block["content"][1]["source"]["data"], "AAAA");
+    }
+
+    #[test]
+    fn openai_and_anthropic_sse_streaming_parsers_handle_text_and_tool_calls() {
+        // 1. Mock OpenAI SSE server
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = std::io::Read::read(&mut stream, &mut buf);
+            let sse = concat!(
+                "HTTP/1.1 200 OK\r\n",
+                "Content-Type: text/event-stream\r\n",
+                "Connection: close\r\n\r\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"世界\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"snapshot_page\",\"arguments\":\"{\\\"id\\\":\"}}]}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"w1\\\"}\"}}]}}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let _ = stream.write_all(sse.as_bytes());
+        });
+
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let provider = ProviderEntry {
+            id: "mock".into(),
+            label: "Mock".into(),
+            protocol: "openai".into(),
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            model: "mock-model".into(),
+            api_key: String::new(),
+        };
+        let run = RunState::new();
+        let res = stream_openai(&client, &provider, "sys", &[json!({"role":"user","content":"hi"})], &[], &run, "m1").unwrap();
+        let _ = server.join();
+        assert_eq!(res.text, "你好世界");
+        assert_eq!(res.tool_calls.len(), 1);
+        assert_eq!(res.tool_calls[0].name, "snapshot_page");
+        assert_eq!(res.tool_calls[0].arguments, r#"{"id":"w1"}"#);
+
+        // 2. Mock Anthropic SSE server
+        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port2 = listener2.local_addr().unwrap().port();
+        let server2 = thread::spawn(move || {
+            let (mut stream, _) = listener2.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = std::io::Read::read(&mut stream, &mut buf);
+            let sse = concat!(
+                "HTTP/1.1 200 OK\r\n",
+                "Content-Type: text/event-stream\r\n",
+                "Connection: close\r\n\r\n",
+                "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":42}}}\n\n",
+                "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Claude \"}}\n\n",
+                "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"OK\"}}\n\n",
+                "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"click_page\"}}\n\n",
+                "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"id\\\":\\\"w1\\\",\\\"selector\\\":\\\"@1\\\"}\"}}\n\n",
+                "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":18}}\n\n",
+                "data: {\"type\":\"message_stop\"}\n\n"
+            );
+            let _ = stream.write_all(sse.as_bytes());
+        });
+
+        let provider2 = ProviderEntry {
+            id: "mock_ant".into(),
+            label: "MockAnt".into(),
+            protocol: "anthropic".into(),
+            base_url: format!("http://127.0.0.1:{port2}"),
+            model: "claude-sonnet-4-20250514".into(),
+            api_key: "sk-ant-test".into(),
+        };
+        let run2 = RunState::new();
+        let res2 = stream_anthropic(&client, &provider2, "sys", &[json!({"role":"user","content":"hi"})], &[], &run2, "m2").unwrap();
+        let _ = server2.join();
+        assert_eq!(res2.text, "Claude OK");
+        assert_eq!(res2.prompt_tokens, 42);
+        assert_eq!(res2.completion_tokens, 18);
+        assert_eq!(res2.tool_calls.len(), 1);
+        assert_eq!(res2.tool_calls[0].name, "click_page");
+        assert_eq!(res2.tool_calls[0].arguments, r#"{"id":"w1","selector":"@1"}"#);
+    }
+
+    #[test]
+    fn gate_wait_and_resolve_coordinates_cleanly() {
+        let run = Arc::new(RunState::new());
+        let run_c = run.clone();
+        let resolver = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(40));
+            assert!(run_c.resolve_gate("choice-1", true, r#"["w1","w2"]"#.into()));
+        });
+        let dec = run.wait_for_gate("choice-1");
+        let _ = resolver.join();
+        assert!(dec.approved);
+        assert_eq!(dec.note, r#"["w1","w2"]"#);
+    }
+
+    #[test]
+    fn openai_responses_sse_streaming_parses_text_and_function_calls() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = std::io::Read::read(&mut stream, &mut buf);
+            let sse = concat!(
+                "HTTP/1.1 200 OK\r\n",
+                "Content-Type: text/event-stream\r\n",
+                "Connection: close\r\n\r\n",
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Responses \"}\n\n",
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Ready\"}\n\n",
+                "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_r1\",\"name\":\"screenshot_page\",\"arguments\":\"\"}}\n\n",
+                "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"id\\\":\\\"w1\\\",\\\"fullPage\\\":true}\"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":55,\"output_tokens\":21}}}\n\n"
+            );
+            let _ = stream.write_all(sse.as_bytes());
+        });
+
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let provider = ProviderEntry {
+            id: "mock_resp".into(),
+            label: "MockResp".into(),
+            protocol: "responses".into(),
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            model: "gpt-5".into(),
+            api_key: "sk-test".into(),
+        };
+        let run = RunState::new();
+        let res = stream_openai_responses(
+            &client,
+            &provider,
+            "sys",
+            &[json!({"role":"user","content":"截图"})],
+            &[],
+            &run,
+            "m_resp",
+        )
+        .unwrap();
+        let _ = server.join();
+        assert_eq!(res.text, "Responses Ready");
+        assert_eq!(res.prompt_tokens, 55);
+        assert_eq!(res.completion_tokens, 21);
+        assert_eq!(res.tool_calls.len(), 1);
+        assert_eq!(res.tool_calls[0].id, "call_r1");
+        assert_eq!(res.tool_calls[0].name, "screenshot_page");
+        assert_eq!(res.tool_calls[0].arguments, r#"{"id":"w1","fullPage":true}"#);
     }
 }

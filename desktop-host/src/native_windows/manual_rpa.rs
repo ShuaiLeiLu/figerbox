@@ -839,7 +839,7 @@ fn recover_exited_runs(host: &Host, session: &str, namespace: &str, id: &str) ->
 }
 
 impl Runs {
-    pub(super) fn reserves_window(&self, id: &str) -> bool {
+    pub(crate) fn reserves_window(&self, id: &str) -> bool {
         self.claimed_windows.lock().unwrap().contains(id)
     }
 

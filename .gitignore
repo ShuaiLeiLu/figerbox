@@ -1,10 +1,8 @@
-/node_modules/
-/dist-renderer/
+/target/
 /release/
 /runtime/
 /backend/target/
 /desktop-host/target/
-/.mygo/
 /BrowserCache/
 
 .env
@@ -22,15 +20,6 @@
 *.db-wal
 *.db-shm
 
-/tests/
-/backend/tests/
-__tests__/
-*.test.*
-*.spec.*
-/coverage/
-/.nyc_output/
-/playwright-report/
-/test-results/
 *.tmp
 *.bak
 .DS_Store
