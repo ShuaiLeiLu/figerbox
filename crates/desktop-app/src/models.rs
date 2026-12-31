@@ -53,6 +53,23 @@ impl NavTab {
         }
     }
 
+    pub fn icon_path(self) -> &'static str {
+        match self {
+            Self::Dashboard => "icons/layout-grid.svg",
+            Self::Browsers => "icons/app-window.svg",
+            Self::Synchronizer => "icons/layers.svg",
+            Self::Rpa => "icons/bot.svg",
+            Self::Groups => "icons/folder.svg",
+            Self::Proxies => "icons/globe.svg",
+            Self::Extensions => "icons/puzzle.svg",
+            Self::Bookmarks => "icons/bookmark.svg",
+            Self::Employees => "icons/users.svg",
+            Self::Recycle => "icons/trash.svg",
+            Self::Logs => "icons/scroll-text.svg",
+            Self::Settings => "icons/settings.svg",
+        }
+    }
+
     pub fn required_perm(self) -> Option<&'static str> {
         match self {
             Self::Dashboard | Self::Bookmarks => None,
@@ -673,6 +690,71 @@ pub struct AgentDisplayMessage {
     pub tool_name: Option<String>,
     #[serde(default)]
     pub is_error: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentProviderConfig {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub protocol: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub has_api_key: bool,
+    #[serde(default)]
+    pub api_key_hint: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPublicConfig {
+    #[serde(default)]
+    pub active_provider: String,
+    #[serde(default)]
+    pub providers: Vec<AgentProviderConfig>,
+    #[serde(default)]
+    pub input_mode: String,
+    #[serde(default)]
+    pub require_approval: bool,
+    #[serde(default)]
+    pub draft_only: bool,
+    #[serde(default)]
+    pub max_tool_rounds: usize,
+}
+
+impl AgentPublicConfig {
+    pub fn active(&self) -> Option<&AgentProviderConfig> {
+        self.providers
+            .iter()
+            .find(|p| p.id == self.active_provider)
+            .or_else(|| self.providers.first())
+    }
+
+    pub fn is_ready(&self) -> bool {
+        let Some(p) = self.active() else {
+            return false;
+        };
+        if p.base_url.trim().is_empty() || p.model.trim().is_empty() {
+            return false;
+        }
+        let is_local = p.base_url.contains("127.0.0.1") || p.base_url.contains("localhost");
+        is_local || p.has_api_key
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AgentPendingGate {
+    pub run_id: String,
+    pub gate_id: String,
+    pub tool_name: String,
+    pub reason: String,
+    pub is_publish: bool,
 }
 
 #[allow(dead_code)]

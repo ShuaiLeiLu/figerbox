@@ -8,16 +8,15 @@ use crate::{
     models::*,
     shell::{LocalAuthStore, WindowBehavior, APP_VERSION},
     theme::{
-        self, ambient_canvas, ghost_btn, ghost_danger_btn, glass_btn, soft_accent_btn, status_pill,
-        v_divider,
+        self, ambient_canvas, ghost_btn, ghost_danger_btn, soft_accent_btn, status_pill, v_divider,
     },
     updater::AppUpdater,
 };
 use fingerbox_host::EmbeddedHost;
 use gpui::{
-    div, prelude::FluentBuilder as _, px, rgb, rgba, Animation, AnimationExt, AppContext,
-    Context, Entity, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder as _, px, rgb, rgba, size, svg, Animation, AnimationExt,
+    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, PathPromptOptions,
+    Render, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use gpui_component::input::InputState;
 use serde_json::{json, Value};
@@ -39,12 +38,12 @@ pub struct ToastItem {
 pub struct ProfileModalInputs {
     pub name: Entity<InputState>,
     pub url: Entity<InputState>,
-    pub proxy_type: Entity<InputState>,
+    pub proxy_type: String,
     pub proxy_host: Entity<InputState>,
     pub proxy_port: Entity<InputState>,
     pub proxy_user: Entity<InputState>,
     pub proxy_pass: Entity<InputState>,
-    pub os: Entity<InputState>,
+    pub os: String,
     pub remark: Entity<InputState>,
 }
 
@@ -59,6 +58,16 @@ pub struct BatchCreateInputs {
 pub struct FeedbackInputs {
     pub title: Entity<InputState>,
     pub desc: Entity<InputState>,
+}
+
+/// Lazily allocated inputs for the AI Agent model & provider setup panel.
+pub struct AgentConfigInputs {
+    pub provider_id: String,
+    pub protocol: String,
+    pub quick_import: Entity<InputState>,
+    pub base_url: Entity<InputState>,
+    pub model: Entity<InputState>,
+    pub api_key: Entity<InputState>,
 }
 
 pub struct FingerBoxApp {
@@ -92,6 +101,8 @@ pub struct FingerBoxApp {
 
     pub browsers: Vec<BrowserProfile>,
     pub browsers_total: usize,
+    pub browser_page: usize,
+    pub browser_page_size: usize,
     pub browser_filter_group: String,
     pub selected_browser_ids: HashSet<String>,
     pub opening_browser_ids: HashSet<String>,
@@ -103,7 +114,7 @@ pub struct FingerBoxApp {
     pub group_remark_input: Entity<InputState>,
 
     pub proxies: Vec<ProxyItem>,
-    pub proxy_type_input: Entity<InputState>,
+    pub proxy_protocol: String,
     pub proxy_line_input: Entity<InputState>,
 
     pub sync_status: SyncStatus,
@@ -149,7 +160,17 @@ pub struct FingerBoxApp {
     pub feedback_modal: Option<FeedbackInputs>,
 
     pub ai_drawer_open: bool,
+    pub ai_panel_wide: bool,
+    pub ai_panel_expanded_px: f32,
+    pub agent_config: AgentPublicConfig,
+    pub agent_config_open: bool,
+    pub agent_config_inputs: Option<AgentConfigInputs>,
+    pub agent_fetched_models: Vec<String>,
+    pub agent_fetching_models: bool,
+    pub agent_selected_window_ids: Vec<String>,
     pub agent_running: bool,
+    pub agent_active_run_id: Option<String>,
+    pub agent_pending_gate: Option<AgentPendingGate>,
     pub agent_thread_id: Option<String>,
     pub agent_messages: Vec<AgentDisplayMessage>,
     pub agent_prompt_input: Option<Entity<InputState>>,
@@ -177,6 +198,11 @@ impl FingerBoxApp {
             .invoke("kernelStatus", json!({}), "", "")
             .ok()
             .and_then(|v| serde_json::from_value::<KernelStatus>(v).ok());
+        let initial_agent_cfg = host
+            .invoke("agentGetConfig", json!({}), "", "")
+            .ok()
+            .and_then(|v| serde_json::from_value::<AgentPublicConfig>(v["config"].clone()).ok())
+            .unwrap_or_default();
 
         let app = Self {
             api,
@@ -208,6 +234,8 @@ impl FingerBoxApp {
 
             browsers: Vec::new(),
             browsers_total: 0,
+            browser_page: 0,
+            browser_page_size: 20,
             browser_filter_group: String::new(),
             selected_browser_ids: HashSet::new(),
             opening_browser_ids: HashSet::new(),
@@ -221,11 +249,7 @@ impl FingerBoxApp {
             group_remark_input: cx.new(|cx| InputState::new(window, cx).placeholder("分组备注（可选）")),
 
             proxies: Vec::new(),
-            proxy_type_input: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("socks5")
-                    .default_value("socks5")
-            }),
+            proxy_protocol: "socks5".into(),
             proxy_line_input: cx.new(|cx| {
                 InputState::new(window, cx).placeholder("host:port:user:pass 或 socks5://user:pass@host:port")
             }),
@@ -276,7 +300,17 @@ impl FingerBoxApp {
             feedback_modal: None,
 
             ai_drawer_open: false,
+            ai_panel_wide: false,
+            ai_panel_expanded_px: 0.0,
+            agent_config: initial_agent_cfg,
+            agent_config_open: false,
+            agent_config_inputs: None,
+            agent_fetched_models: Vec::new(),
+            agent_fetching_models: false,
+            agent_selected_window_ids: Vec::new(),
             agent_running: false,
+            agent_active_run_id: None,
+            agent_pending_gate: None,
             agent_thread_id: None,
             agent_messages: Vec::new(),
             agent_prompt_input: None,
@@ -496,6 +530,8 @@ impl FingerBoxApp {
         let host = self.host.clone();
         let token = api.token();
         let group = self.browser_filter_group.clone();
+        let page = self.browser_page;
+        let page_size = self.browser_page_size;
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
@@ -504,7 +540,7 @@ impl FingerBoxApp {
                     std::thread::scope(|s| {
                         let t_ov = s.spawn(|| api.dashboard_overview().ok());
                         let t_grp = s.spawn(|| api.list_groups().ok().map(|p| p.list).unwrap_or_default());
-                        let t_br = s.spawn(|| api.list_browsers(0, 50, &group, "", None).ok());
+                        let t_br = s.spawn(|| api.list_browsers(page, page_size, &group, "", None).ok());
                         let t_px = s.spawn(|| api.list_proxies("").ok().map(|p| p.list).unwrap_or_default());
                         let t_kern = s.spawn(|| host.invoke("kernelStatus", json!({}), &token, "").ok());
                         let local_api_val = host.invoke("getLocalApiStatus", json!({}), &token, "").ok();
@@ -573,11 +609,13 @@ impl FingerBoxApp {
     pub fn load_browsers(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let kw = self.browser_search_input.read(cx).value().trim().to_owned();
         let group = self.browser_filter_group.clone();
+        let page = self.browser_page;
+        let page_size = self.browser_page_size;
         let api = Arc::clone(&self.api);
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { api.list_browsers(0, 50, &group, &kw, None) })
+                .spawn(async move { api.list_browsers(page, page_size, &group, &kw, None) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match res {
@@ -591,6 +629,31 @@ impl FingerBoxApp {
             });
         })
         .detach();
+    }
+
+    pub fn set_browser_page(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let total_pages = self.browsers_total.div_ceil(self.browser_page_size).max(1);
+        let clamped = page.min(total_pages.saturating_sub(1));
+        if clamped != self.browser_page {
+            self.browser_page = clamped;
+            self.selected_browser_ids.clear();
+            self.load_browsers(window, cx);
+        }
+    }
+
+    pub fn set_browser_page_size(
+        &mut self,
+        page_size: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let size = page_size.clamp(10, 100);
+        if size != self.browser_page_size {
+            self.browser_page_size = size;
+            self.browser_page = 0;
+            self.selected_browser_ids.clear();
+            self.load_browsers(window, cx);
+        }
     }
 
     pub fn refresh_opened_windows(&mut self, cx: &mut Context<Self>) {
@@ -1109,20 +1172,12 @@ impl FingerBoxApp {
         self.profile_modal = Some(ProfileModalInputs {
             name: cx.new(|cx| InputState::new(window, cx).placeholder("如：美区店铺-01")),
             url: cx.new(|cx| InputState::new(window, cx).placeholder("https://")),
-            proxy_type: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("noproxy / http / socks5")
-                    .default_value("noproxy")
-            }),
+            proxy_type: "noproxy".into(),
             proxy_host: cx.new(|cx| InputState::new(window, cx).placeholder("127.0.0.1")),
             proxy_port: cx.new(|cx| InputState::new(window, cx).placeholder("7890")),
             proxy_user: cx.new(|cx| InputState::new(window, cx).placeholder("代理账号")),
             proxy_pass: cx.new(|cx| InputState::new(window, cx).placeholder("代理密码").masked(true)),
-            os: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("Windows")
-                    .default_value("Windows")
-            }),
+            os: "Windows".into(),
             remark: cx.new(|cx| InputState::new(window, cx).placeholder("窗口备注")),
         });
         cx.notify();
@@ -1132,23 +1187,29 @@ impl FingerBoxApp {
         let Some(p) = self.browsers.iter().find(|b| b.id == id).cloned() else {
             return;
         };
-        let ptype = if p.proxy_type.is_empty() { "noproxy".into() } else { p.proxy_type };
+        let ptype = match p.proxy_type.trim().to_ascii_lowercase().as_str() {
+            "socks5" => "socks5".into(),
+            "http" => "http".into(),
+            "https" => "https".into(),
+            "ssh" => "ssh".into(),
+            _ => "noproxy".into(),
+        };
         let pport = if p.port == 0 { String::new() } else { p.port.to_string() };
-        let pos = if p.browser_finger_print.os_name.is_empty() {
-            "Windows".into()
-        } else {
-            p.browser_finger_print.os_name
+        let pos = match p.browser_finger_print.os_name.trim() {
+            "macOS" | "Mac" | "Darwin" => "macOS".into(),
+            "Linux" => "Linux".into(),
+            _ => "Windows".into(),
         };
         self.editing_profile_id = Some(p.id);
         self.profile_modal = Some(ProfileModalInputs {
             name: cx.new(|cx| InputState::new(window, cx).default_value(p.name)),
             url: cx.new(|cx| InputState::new(window, cx).default_value(p.url)),
-            proxy_type: cx.new(|cx| InputState::new(window, cx).default_value(ptype)),
+            proxy_type: ptype,
             proxy_host: cx.new(|cx| InputState::new(window, cx).default_value(p.host)),
             proxy_port: cx.new(|cx| InputState::new(window, cx).default_value(pport)),
             proxy_user: cx.new(|cx| InputState::new(window, cx).default_value(p.proxy_user_name)),
             proxy_pass: cx.new(|cx| InputState::new(window, cx).default_value(p.proxy_password).masked(true)),
-            os: cx.new(|cx| InputState::new(window, cx).default_value(pos)),
+            os: pos,
             remark: cx.new(|cx| InputState::new(window, cx).default_value(p.remark)),
         });
         cx.notify();
@@ -1171,17 +1232,78 @@ impl FingerBoxApp {
         cx.notify();
     }
 
+    pub fn ai_panel_width(&self) -> f32 {
+        if self.ai_panel_wide { 540.0 } else { 420.0 }
+    }
+
     pub fn toggle_ai_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ai_drawer_open = !self.ai_drawer_open;
         if self.ai_drawer_open {
+            self.load_agent_config(cx);
             if self.agent_prompt_input.is_none() {
                 self.agent_prompt_input = Some(cx.new(|cx| {
-                    InputState::new(window, cx).placeholder("例如：打开 1 号窗口并访问 amazon.com 截图")
+                    InputState::new(window, cx).placeholder("例如：打开 #66 窗口并检查当前出口 IP")
                 }));
             }
-        } else if !self.agent_running {
-            self.agent_prompt_input = None;
+            if !window.is_maximized() && !window.is_fullscreen() {
+                let cur = window.viewport_size();
+                let cur_w = f32::from(cur.width);
+                let panel_w = self.ai_panel_width();
+                let max_w = window
+                    .display(cx)
+                    .map(|d| (f32::from(d.bounds().size.width) - 48.0).max(cur_w))
+                    .unwrap_or(cur_w + panel_w);
+                let target_w = (cur_w + panel_w).min(max_w);
+                let delta = (target_w - cur_w).max(0.0);
+                self.ai_panel_expanded_px = delta;
+                if delta > 1.0 {
+                    window.resize(size(px(target_w), cur.height));
+                }
+            } else {
+                self.ai_panel_expanded_px = 0.0;
+            }
+        } else {
+            if !self.agent_running {
+                self.agent_prompt_input = None;
+            }
+            let shrink = self.ai_panel_expanded_px;
+            self.ai_panel_expanded_px = 0.0;
+            if shrink > 1.0 && !window.is_maximized() && !window.is_fullscreen() {
+                let cur = window.viewport_size();
+                let target_w = (f32::from(cur.width) - shrink).max(960.0);
+                window.resize(size(px(target_w), cur.height));
+            }
         }
+        cx.notify();
+    }
+
+    pub fn toggle_ai_panel_width(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let old_w = self.ai_panel_width();
+        self.ai_panel_wide = !self.ai_panel_wide;
+        let new_w = self.ai_panel_width();
+        if self.ai_drawer_open && !window.is_maximized() && !window.is_fullscreen() {
+            let cur = window.viewport_size();
+            let cur_w = f32::from(cur.width);
+            let max_w = window
+                .display(cx)
+                .map(|d| (f32::from(d.bounds().size.width) - 48.0).max(cur_w))
+                .unwrap_or(cur_w + (new_w - old_w).max(0.0));
+            let target_w = (cur_w + (new_w - old_w)).clamp(960.0, max_w);
+            let actual_delta = target_w - cur_w;
+            self.ai_panel_expanded_px = (self.ai_panel_expanded_px + actual_delta).max(0.0);
+            if actual_delta.abs() > 1.0 {
+                window.resize(size(px(target_w), cur.height));
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn clear_ai_conversation(&mut self, cx: &mut Context<Self>) {
+        if self.agent_running {
+            return;
+        }
+        self.agent_messages.clear();
+        self.agent_thread_id = None;
         cx.notify();
     }
 
@@ -1189,19 +1311,46 @@ impl FingerBoxApp {
         let Some(inputs) = &self.profile_modal else {
             return;
         };
+        let is_direct = inputs.proxy_type == "noproxy";
+        let host = if is_direct {
+            String::new()
+        } else {
+            inputs.proxy_host.read(cx).value().trim().to_owned()
+        };
+        let port = if is_direct {
+            0
+        } else {
+            inputs
+                .proxy_port
+                .read(cx)
+                .value()
+                .trim()
+                .parse::<u16>()
+                .unwrap_or(0)
+        };
+        let proxy_user = if is_direct {
+            String::new()
+        } else {
+            inputs.proxy_user.read(cx).value().trim().to_owned()
+        };
+        let proxy_pass = if is_direct {
+            String::new()
+        } else {
+            inputs.proxy_pass.read(cx).value().to_string()
+        };
         let mut payload = json!({
             "name": inputs.name.read(cx).value().trim(),
             "url": inputs.url.read(cx).value().trim(),
             "proxyMethod": 2,
-            "proxyType": inputs.proxy_type.read(cx).value().trim(),
-            "host": inputs.proxy_host.read(cx).value().trim(),
-            "port": inputs.proxy_port.read(cx).value().trim().parse::<u16>().unwrap_or(0),
-            "proxyUserName": inputs.proxy_user.read(cx).value().trim(),
-            "proxyPassword": inputs.proxy_pass.read(cx).value().to_string(),
+            "proxyType": inputs.proxy_type,
+            "host": host,
+            "port": port,
+            "proxyUserName": proxy_user,
+            "proxyPassword": proxy_pass,
             "remark": inputs.remark.read(cx).value().trim(),
             "cookie": "",
         });
-        let os_name = inputs.os.read(cx).value().trim().to_owned();
+        let os_name = inputs.os.clone();
         if let Some(id) = &self.editing_profile_id {
             payload["id"] = json!(id);
         }
@@ -1611,7 +1760,7 @@ impl FingerBoxApp {
     }
 
     pub fn add_proxies_from_input(&mut self, cx: &mut Context<Self>) {
-        let ptype = self.proxy_type_input.read(cx).value().trim().to_owned();
+        let ptype = self.proxy_protocol.clone();
         let line = self.proxy_line_input.read(cx).value().trim().to_owned();
         if line.is_empty() {
             self.notify("请输入代理地址", "error", cx);
@@ -2292,7 +2441,363 @@ impl FingerBoxApp {
         .detach();
     }
 
+    pub fn load_agent_config(&mut self, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { host.invoke("agentGetConfig", json!({}), &token, "") })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(v) = res {
+                    if let Ok(cfg) = serde_json::from_value::<AgentPublicConfig>(v["config"].clone()) {
+                        this.agent_config = cfg;
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_agent_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.agent_config_open = true;
+        let provider_id = self
+            .agent_config
+            .active()
+            .map(|p| p.id.clone())
+            .unwrap_or_else(|| "deepseek".into());
+        self.populate_agent_config_inputs(&provider_id, window, cx);
+        cx.notify();
+    }
+
+    pub fn populate_agent_config_inputs(
+        &mut self,
+        provider_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let p = self
+            .agent_config
+            .providers
+            .iter()
+            .find(|x| x.id == provider_id)
+            .cloned()
+            .unwrap_or_default();
+        let key_placeholder = if p.base_url.contains("127.0.0.1") || p.base_url.contains("localhost")
+        {
+            "本地模型无需 API Key".to_owned()
+        } else if p.has_api_key && !p.api_key_hint.is_empty() {
+            format!("已配置 {}（留空保持不变）", p.api_key_hint)
+        } else {
+            "输入 API Key（sk-...）".to_owned()
+        };
+        self.agent_fetched_models.clear();
+        self.agent_config_inputs = Some(AgentConfigInputs {
+            provider_id: if p.id.is_empty() {
+                provider_id.to_owned()
+            } else {
+                p.id
+            },
+            protocol: if p.protocol.is_empty() {
+                "openai".into()
+            } else {
+                p.protocol
+            },
+            quick_import: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("粘贴 API Key / 接口地址 / curl 自动识别")
+            }),
+            base_url: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("https://api.deepseek.com/v1")
+                    .default_value(p.base_url)
+            }),
+            model: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("deepseek-chat / gpt-4o-mini / claude-sonnet-4-20250514")
+                    .default_value(p.model)
+            }),
+            api_key: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(key_placeholder)
+                    .masked(true)
+            }),
+        });
+    }
+
+    pub fn select_agent_provider(
+        &mut self,
+        provider_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.populate_agent_config_inputs(&provider_id, window, cx);
+        cx.notify();
+    }
+
+    pub fn quick_import_agent_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(inputs) = &self.agent_config_inputs else {
+            return;
+        };
+        let raw = inputs.quick_import.read(cx).value().trim().to_owned();
+        if raw.is_empty() {
+            self.notify("请先粘贴 API Key、接口地址或 curl 示例", "error", cx);
+            return;
+        }
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke("agentQuickImportProvider", json!({ "text": raw }), &token, "")
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(v) => {
+                    if let Ok(cfg) = serde_json::from_value::<AgentPublicConfig>(v["config"].clone()) {
+                        this.agent_config = cfg;
+                    }
+                    let label = v["detected"]["providerId"]
+                        .as_str()
+                        .unwrap_or("模型服务商");
+                    this.agent_config_open = false;
+                    this.notify(format!("已智能识别并启用：{label}"), "success", cx);
+                    cx.notify();
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+        let _ = window;
+    }
+
+    pub fn fetch_agent_models(&mut self, cx: &mut Context<Self>) {
+        let Some(inputs) = &self.agent_config_inputs else {
+            return;
+        };
+        let base_url = inputs.base_url.read(cx).value().trim().to_owned();
+        let api_key = inputs.api_key.read(cx).value().trim().to_owned();
+        let protocol = inputs.protocol.clone();
+        self.agent_fetching_models = true;
+        cx.notify();
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut payload = json!({ "baseUrl": base_url, "protocol": protocol });
+                    if !api_key.is_empty() {
+                        payload["apiKey"] = json!(api_key);
+                    }
+                    host.invoke("agentFetchModels", payload, &token, "")
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.agent_fetching_models = false;
+                match res {
+                    Ok(v) => {
+                        let models: Vec<String> = v["models"]
+                            .as_array()
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|m| m.as_str().map(str::to_owned))
+                                    .take(24)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let n = models.len();
+                        this.agent_fetched_models = models;
+                        this.notify(format!("已拉取 {n} 个可用模型"), "success", cx);
+                    }
+                    Err(e) => this.notify(e, "error", cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn pick_fetched_agent_model(
+        &mut self,
+        model: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(inputs) = &mut self.agent_config_inputs {
+            inputs.model = cx.new(|cx| InputState::new(window, cx).default_value(model));
+            cx.notify();
+        }
+    }
+
+    pub fn save_agent_config(&mut self, cx: &mut Context<Self>) {
+        let Some(inputs) = &self.agent_config_inputs else {
+            return;
+        };
+        let provider_id = inputs.provider_id.clone();
+        let protocol = inputs.protocol.clone();
+        let base_url = inputs.base_url.read(cx).value().trim().to_owned();
+        let model = inputs.model.read(cx).value().trim().to_owned();
+        let api_key = inputs.api_key.read(cx).value().trim().to_owned();
+        if base_url.is_empty() || model.is_empty() {
+            self.notify("请填写接口地址（Base URL）和模型名称", "error", cx);
+            return;
+        }
+        let mut patch = json!({
+            "activeProvider": provider_id,
+            "protocol": protocol,
+            "baseUrl": base_url,
+            "model": model,
+        });
+        if !api_key.is_empty() {
+            patch["apiKey"] = json!(api_key);
+        }
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke("agentSaveConfig", patch, &token, "")
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(v) => {
+                    if let Ok(cfg) = serde_json::from_value::<AgentPublicConfig>(v["config"].clone()) {
+                        this.agent_config = cfg;
+                    }
+                    this.agent_config_open = false;
+                    this.notify("AI 模型配置已保存并加密存储", "success", cx);
+                    cx.notify();
+                }
+                Err(e) => this.notify(e, "error", cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_agent_safety_mode(
+        &mut self,
+        require_approval: bool,
+        draft_only: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.agent_config.require_approval = require_approval;
+        self.agent_config.draft_only = draft_only;
+        cx.notify();
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    host.invoke(
+                        "agentSaveConfig",
+                        json!({
+                            "requireApproval": require_approval,
+                            "draftOnly": draft_only,
+                        }),
+                        &token,
+                        "",
+                    )
+                    .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(v) = res {
+                    if let Ok(cfg) = serde_json::from_value::<AgentPublicConfig>(v["config"].clone()) {
+                        this.agent_config = cfg;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_agent_window_target(&mut self, window_id: String, cx: &mut Context<Self>) {
+        if let Some(pos) = self
+            .agent_selected_window_ids
+            .iter()
+            .position(|id| id == &window_id)
+        {
+            self.agent_selected_window_ids.remove(pos);
+        } else {
+            self.agent_selected_window_ids.push(window_id);
+        }
+        cx.notify();
+    }
+
+    pub fn stop_agent_run(&mut self, cx: &mut Context<Self>) {
+        let Some(run_id) = self.agent_active_run_id.clone() else {
+            return;
+        };
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move {
+                    let _ = host.invoke("agentStopRun", json!({ "runId": run_id }), &token, "");
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.agent_pending_gate = None;
+                this.notify("已请求停止 AI 执行", "info", cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn respond_agent_gate(&mut self, approved: bool, cx: &mut Context<Self>) {
+        let Some(gate) = self.agent_pending_gate.take() else {
+            return;
+        };
+        cx.notify();
+        let host = self.host.clone();
+        let token = self.api.token();
+        cx.spawn(async move |this, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move {
+                    let _ = host.invoke(
+                        "agentRespondGate",
+                        json!({
+                            "runId": gate.run_id,
+                            "gateId": gate.gate_id,
+                            "approved": approved,
+                            "note": if approved { "" } else { "用户拒绝了该敏感操作" },
+                        }),
+                        &token,
+                        "",
+                    );
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.notify(
+                    if approved { "已批准执行敏感操作" } else { "已拒绝该操作" },
+                    "info",
+                    cx,
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn send_agent_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.agent_config.is_ready() {
+            self.open_agent_config(window, cx);
+            self.notify("请先配置 AI 模型与 API Key（或切换本地 Ollama）", "info", cx);
+            return;
+        }
         let Some(prompt_ent) = &self.agent_prompt_input else {
             return;
         };
@@ -2301,7 +2806,7 @@ impl FingerBoxApp {
             return;
         }
         self.agent_prompt_input = Some(cx.new(|cx| {
-            InputState::new(window, cx).placeholder("例如：打开 1 号窗口并访问 amazon.com 截图")
+            InputState::new(window, cx).placeholder("例如：打开 #66 窗口并检查当前出口 IP")
         }));
         self.agent_messages.push(AgentDisplayMessage {
             id: format!("u-{}", self.agent_messages.len()),
@@ -2309,86 +2814,206 @@ impl FingerBoxApp {
             content: prompt.clone(),
             ..Default::default()
         });
+        let assistant_msg_id = format!("a-{}", self.agent_messages.len());
+        self.agent_messages.push(AgentDisplayMessage {
+            id: assistant_msg_id.clone(),
+            role: "assistant".into(),
+            content: "正在思考…".into(),
+            ..Default::default()
+        });
         self.agent_running = true;
+        self.agent_pending_gate = None;
         cx.notify();
 
         let host = self.host.clone();
         let token = self.api.token();
         let cache = self.auth_store.chosen_cache_dir.clone();
         let tid = self.agent_thread_id.clone();
+        let window_ids = self.agent_selected_window_ids.clone();
         cx.spawn(async move |this, cx| {
-            let started = cx
+            let start_res = cx
                 .background_executor()
-                .spawn(async move {
-                    let start = host
-                        .invoke(
+                .spawn({
+                    let host = host.clone();
+                    let token = token.clone();
+                    let cache = cache.clone();
+                    async move {
+                        host.invoke(
                             "agentStartTurn",
-                            json!({ "prompt": prompt, "threadId": tid, "chosenCacheDir": &cache }),
+                            json!({
+                                "prompt": prompt,
+                                "threadId": tid,
+                                "windowIds": window_ids,
+                                "chosenCacheDir": &cache,
+                            }),
                             &token,
                             &cache,
                         )
-                        .map_err(|e| e.to_string())?;
-                    let run_id = start["runId"].as_str().unwrap_or("").to_owned();
-                    let thread_id = start["threadId"].as_str().unwrap_or("").to_owned();
-                    let mut cursor = 0usize;
-                    let mut reply = String::new();
-                    for _ in 0..300 {
-                        let poll = host
-                            .invoke("agentPollRun", json!({ "runId": &run_id, "cursor": cursor }), &token, &cache)
-                            .map_err(|e| e.to_string())?;
-                        cursor = poll["cursor"].as_u64().unwrap_or(cursor as u64) as usize;
-                        if let Some(evts) = poll["events"].as_array() {
-                            for ev in evts {
+                        .map_err(|e| e.to_string())
+                    }
+                })
+                .await;
+
+            let (run_id, thread_id) = match start_res {
+                Ok(v) => (
+                    v["runId"].as_str().unwrap_or("").to_owned(),
+                    v["threadId"].as_str().unwrap_or("").to_owned(),
+                ),
+                Err(e) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.agent_running = false;
+                        if let Some(m) = this.agent_messages.iter_mut().find(|m| m.id == assistant_msg_id) {
+                            m.content = format!("启动失败：{e}");
+                            m.is_error = Some(true);
+                        }
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+
+            let _ = this.update(cx, |this, cx| {
+                this.agent_active_run_id = Some(run_id.clone());
+                if !thread_id.is_empty() {
+                    this.agent_thread_id = Some(thread_id.clone());
+                }
+                cx.notify();
+            });
+
+            let mut cursor = 0usize;
+            let mut streamed = String::new();
+            let mut final_err: Option<String> = None;
+
+            for _ in 0..800 {
+                let poll = cx
+                    .background_executor()
+                    .spawn({
+                        let host = host.clone();
+                        let run_id = run_id.clone();
+                        let token = token.clone();
+                        let cache = cache.clone();
+                        async move {
+                            host.invoke(
+                                "agentPollRun",
+                                json!({ "runId": &run_id, "cursor": cursor }),
+                                &token,
+                                &cache,
+                            )
+                            .map_err(|e| e.to_string())
+                        }
+                    })
+                    .await;
+
+                let Ok(poll_val) = poll else {
+                    final_err = poll.err();
+                    break;
+                };
+                cursor = poll_val["cursor"].as_u64().unwrap_or(cursor as u64) as usize;
+                let done = poll_val["done"].as_bool() == Some(true);
+
+                if let Some(evts) = poll_val["events"].as_array() {
+                    if !evts.is_empty() {
+                        let evts_owned = evts.clone();
+                        let run_id_c = run_id.clone();
+                        let _ = this.update(cx, |this, cx| {
+                            for ev in &evts_owned {
                                 match ev["type"].as_str() {
                                     Some("text_delta") => {
                                         if let Some(d) = ev["delta"].as_str() {
-                                            reply.push_str(d);
+                                            streamed.push_str(d);
+                                            if let Some(m) = this
+                                                .agent_messages
+                                                .iter_mut()
+                                                .find(|m| m.id == assistant_msg_id)
+                                            {
+                                                m.content = streamed.clone();
+                                            }
                                         }
+                                    }
+                                    Some("tool_start") => {
+                                        let tool = ev["name"]
+                                            .as_str()
+                                            .or_else(|| ev["toolName"].as_str())
+                                            .unwrap_or("tool");
+                                        this.agent_messages.push(AgentDisplayMessage {
+                                            id: format!("t-{}", this.agent_messages.len()),
+                                            role: "tool".into(),
+                                            content: format!("正在执行工具：{tool}"),
+                                            tool_name: Some(tool.to_owned()),
+                                            is_error: None,
+                                        });
+                                    }
+                                    Some("approval_required") => {
+                                        this.agent_pending_gate = Some(AgentPendingGate {
+                                            run_id: run_id_c.clone(),
+                                            gate_id: ev["gateId"].as_str().unwrap_or("").to_owned(),
+                                            tool_name: ev["toolName"].as_str().unwrap_or("").to_owned(),
+                                            reason: ev["reason"]
+                                                .as_str()
+                                                .unwrap_or("需要人工确认敏感操作")
+                                                .to_owned(),
+                                            is_publish: ev["isPublish"].as_bool().unwrap_or(false),
+                                        });
+                                    }
+                                    Some("gate_resolved") => {
+                                        this.agent_pending_gate = None;
                                     }
                                     Some("assistant_end") => {
                                         if let Some(c) = ev["content"].as_str() {
                                             if !c.is_empty() {
-                                                reply = c.to_owned();
+                                                streamed = c.to_owned();
+                                                if let Some(m) = this
+                                                    .agent_messages
+                                                    .iter_mut()
+                                                    .find(|m| m.id == assistant_msg_id)
+                                                {
+                                                    m.content = streamed.clone();
+                                                }
                                             }
                                         }
                                     }
                                     Some("error") => {
-                                        return Err(ev["message"].as_str().unwrap_or("AI 执行出错").to_owned());
+                                        final_err = Some(
+                                            ev["message"]
+                                                .as_str()
+                                                .unwrap_or("AI 执行出错")
+                                                .to_owned(),
+                                        );
                                     }
                                     _ => {}
                                 }
                             }
-                        }
-                        if poll["done"].as_bool() == Some(true) {
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(250));
+                            cx.notify();
+                        });
                     }
-                    Ok::<(String, String), String>((thread_id, reply))
-                })
-                .await;
+                }
+
+                if done || final_err.is_some() {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(160)).await;
+            }
+
             let _ = this.update(cx, |this, cx| {
                 this.agent_running = false;
-                match started {
-                    Ok((tid, reply)) => {
-                        if !tid.is_empty() {
-                            this.agent_thread_id = Some(tid);
-                        }
-                        this.agent_messages.push(AgentDisplayMessage {
-                            id: format!("a-{}", this.agent_messages.len()),
-                            role: "assistant".into(),
-                            content: if reply.is_empty() { "已完成操作".into() } else { reply },
-                            ..Default::default()
-                        });
+                this.agent_active_run_id = None;
+                this.agent_pending_gate = None;
+                if let Some(err) = final_err {
+                    if let Some(m) = this
+                        .agent_messages
+                        .iter_mut()
+                        .find(|m| m.id == assistant_msg_id)
+                    {
+                        m.content = format!("执行提示：{err}");
+                        m.is_error = Some(true);
                     }
-                    Err(e) => {
-                        this.agent_messages.push(AgentDisplayMessage {
-                            id: format!("e-{}", this.agent_messages.len()),
-                            role: "assistant".into(),
-                            content: format!("执行提示：{e}"),
-                            is_error: Some(true),
-                            ..Default::default()
-                        });
+                } else if streamed.is_empty() {
+                    if let Some(m) = this
+                        .agent_messages
+                        .iter_mut()
+                        .find(|m| m.id == assistant_msg_id)
+                    {
+                        m.content = "已完成操作".into();
                     }
                 }
                 cx.notify();
@@ -2638,7 +3263,17 @@ impl FingerBoxApp {
             ),
         ];
 
-        let mut nav = div().flex_1().flex().flex_col().gap(px(14.)).p(px(12.));
+        let mut nav = div()
+            .id("sidebar-nav-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(if collapsed { 6. } else { 14. }))
+            .p(px(if collapsed { 8. } else { 12. }));
+
+        let mut rendered_groups = 0usize;
         for (title, items) in groups {
             let visible: Vec<NavTab> = items
                 .iter()
@@ -2648,6 +3283,17 @@ impl FingerBoxApp {
             if visible.is_empty() {
                 continue;
             }
+            if collapsed && rendered_groups > 0 {
+                nav = nav.child(
+                    div()
+                        .mx(px(8.))
+                        .my(px(2.))
+                        .h(px(1.))
+                        .bg(theme::border_glass()),
+                );
+            }
+            rendered_groups += 1;
+
             let mut sec = div().flex().flex_col().gap(px(3.));
             if !collapsed {
                 sec = sec.child(
@@ -2662,15 +3308,22 @@ impl FingerBoxApp {
             }
             for tab in visible {
                 let active = self.active_tab == tab;
+                let icon_color = if active {
+                    theme::primary()
+                } else {
+                    theme::ink_muted()
+                };
                 sec = sec.child(
                     div()
                         .id(SharedString::from(format!("nav-tab-{}", tab.key())))
                         .h(px(36.))
-                        .px(px(12.))
-                        .rounded(px(10.))
+                        .w_full()
+                        .px(px(if collapsed { 0. } else { 11. }))
+                        .rounded(px(9.))
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .when(collapsed, |s| s.justify_center())
+                        .gap(px(9.))
                         .cursor_pointer()
                         .text_size(px(13.))
                         .when(active, |s| {
@@ -2683,21 +3336,17 @@ impl FingerBoxApp {
                         })
                         .when(!active, |s| {
                             s.text_color(theme::ink_secondary())
-                                .hover(|h| h.bg(rgba(0xFFFFFFAA)).text_color(theme::ink()))
+                                .hover(|h| h.bg(rgba(0xFFFFFFCC)).text_color(theme::ink()))
                         })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.select_tab(tab, window, cx);
                         }))
                         .child(
-                            div()
-                                .w(px(6.))
-                                .h(px(6.))
-                                .rounded_full()
-                                .bg(if active {
-                                    theme::primary()
-                                } else {
-                                    rgba(0x94A3B866).into()
-                                }),
+                            svg()
+                                .path(tab.icon_path())
+                                .size(px(if collapsed { 17. } else { 16. }))
+                                .flex_shrink_0()
+                                .text_color(icon_color),
                         )
                         .when(!collapsed, |el| el.child(tab.label())),
                 );
@@ -2706,7 +3355,8 @@ impl FingerBoxApp {
         }
 
         div()
-            .w(px(if collapsed { 66. } else { 216. }))
+            .w(px(if collapsed { 60. } else { 212. }))
+            .flex_shrink_0()
             .h_full()
             .bg(theme::bg_sidebar())
             .border_r_1()
@@ -2716,20 +3366,41 @@ impl FingerBoxApp {
             .child(nav)
             .child(
                 div()
-                    .p(px(12.))
+                    .p(px(if collapsed { 8. } else { 10. }))
                     .border_t_1()
                     .border_color(theme::border_glass())
                     .child(
                         div()
                             .id("sidebar-collapse")
+                            .h(px(34.))
+                            .w_full()
+                            .px(px(if collapsed { 0. } else { 10. }))
+                            .rounded(px(8.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(7.))
+                            .cursor_pointer()
+                            .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme::ink_secondary())
+                            .hover(|s| s.bg(rgba(0xE2E8F088)).text_color(theme::ink()))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.sidebar_collapsed = !this.sidebar_collapsed;
                                 cx.notify();
                             }))
-                            .child(glass_btn(
-                                "sidebar-collapse-in",
-                                if collapsed { "»" } else { "« 收起侧栏" },
-                            )),
+                            .child(
+                                svg()
+                                    .path(if collapsed {
+                                        "icons/panel-left-open.svg"
+                                    } else {
+                                        "icons/panel-left-close.svg"
+                                    })
+                                    .size(px(16.))
+                                    .flex_shrink_0()
+                                    .text_color(theme::ink_muted()),
+                            )
+                            .when(!collapsed, |el| el.child("收起侧栏")),
                     ),
             )
     }
@@ -2815,10 +3486,13 @@ impl Render for FingerBoxApp {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .overflow_y_scroll()
+                            .overflow_scroll()
                             .p(px(24.))
                             .child(main_body),
-                    ),
+                    )
+                    .when(self.ai_drawer_open, |el| {
+                        el.child(self.render_ai_agent_panel(cx))
+                    }),
             )
             .when_some(self.render_overlays(window, cx), |el, overlays| el.child(overlays))
             .child(self.render_toasts())

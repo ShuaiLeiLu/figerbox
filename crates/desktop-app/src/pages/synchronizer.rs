@@ -78,7 +78,7 @@ impl FingerBoxApp {
                     .items_center()
                     .justify_between()
                     .child(page_header(
-                        "纯 Rust CDP 多窗口同步器",
+                        "多窗口同步器",
                         "点击、滚轮、输入、标签页零插件原生同步 · 主控操作实时广播至所有被控窗口",
                     ))
                     .child(if active && !paused {

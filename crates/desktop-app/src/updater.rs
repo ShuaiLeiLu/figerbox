@@ -284,15 +284,25 @@ impl AppUpdater {
     }
 
     fn preferred_artifact_kind(&self) -> Option<&'static str> {
-        if self.platform != "linux" {
-            return None;
+        match self.platform.as_str() {
+            "linux" => {
+                let install_dir = self.exe_path.parent();
+                let system_install = install_dir.is_some_and(|dir| {
+                    let s = dir.to_string_lossy();
+                    s.starts_with("/opt/") || s.starts_with("/usr/") || !dir_is_writable(dir)
+                }) || is_dpkg_owned(&self.exe_path);
+                Some(if system_install { "deb" } else { "tar.gz" })
+            }
+            "windows" => Some("nsis"),
+            "darwin" => {
+                let in_bundle = self
+                    .exe_path
+                    .ancestors()
+                    .any(|p| p.extension().and_then(|e| e.to_str()) == Some("app"));
+                Some(if in_bundle { "dmg" } else { "tar.gz" })
+            }
+            _ => None,
         }
-        let install_dir = self.exe_path.parent();
-        let system_install = install_dir.is_some_and(|dir| {
-            let s = dir.to_string_lossy();
-            s.starts_with("/opt/") || s.starts_with("/usr/") || !dir_is_writable(dir)
-        }) || is_dpkg_owned(&self.exe_path);
-        Some(if system_install { "deb" } else { "tar.gz" })
     }
 
     pub fn download(&self, running_browsers: usize) -> Result<AppUpdateStatus, String> {
@@ -433,6 +443,20 @@ impl AppUpdater {
                     staged.display()
                 ));
             }
+        } else if art.kind == "nsis" {
+            if !cfg!(windows) {
+                return Err("当前平台不支持 Windows NSIS 安装包".into());
+            }
+            if !dir_is_writable(install_dir) {
+                return Err(format!(
+                    "当前安装目录不可写（{}），请以管理员权限运行或重新安装到用户目录",
+                    install_dir.display()
+                ));
+            }
+        } else if art.kind == "dmg" {
+            if !cfg!(target_os = "macos") {
+                return Err("当前平台不支持 macOS .dmg 镜像".into());
+            }
         } else if art.kind == "tar.gz" {
             if !dir_is_writable(install_dir) && !is_root() && !command_exists("pkexec") {
                 return Err(format!(
@@ -521,6 +545,8 @@ pub fn run_cli_if_requested() -> bool {
 
     let res: io::Result<()> = match kind.as_str() {
         "deb" => apply_deb(&staged),
+        "nsis" => apply_nsis(&staged, &install_dir),
+        "dmg" => apply_dmg(&staged, &exe_path),
         "tar.gz" => {
             if dir_is_writable(&install_dir) || is_root() {
                 apply_tar_gz(&staged, &install_dir)
@@ -536,9 +562,100 @@ pub fn run_cli_if_requested() -> bool {
         }
         let _ = fs::write(&err_log, err.to_string());
     } else if env::var("FINGERBOX_UPDATE_NO_RELAUNCH").as_deref() != Ok("1") {
+        #[cfg(target_os = "macos")]
+        if kind == "dmg" {
+            if let Some(bundle) = exe_path
+                .ancestors()
+                .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
+            {
+                let _ = Command::new("open").arg("-n").arg(bundle).spawn();
+                return true;
+            }
+        }
         let _ = Command::new(&exe_path).spawn();
     }
     true
+}
+
+#[cfg(windows)]
+fn apply_nsis(installer: &Path, install_dir: &Path) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    // NSIS requires `/D=<dir>` as the final unquoted argument even when the path contains spaces.
+    let status = Command::new(installer)
+        .raw_arg(format!("/S /D={}", install_dir.display()))
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "NSIS 安装程序返回错误码 {:?}",
+            status.code()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn apply_nsis(_installer: &Path, _install_dir: &Path) -> io::Result<()> {
+    Err(io::Error::other("非 Windows 平台不支持 NSIS 安装包"))
+}
+
+#[cfg(target_os = "macos")]
+fn apply_dmg(dmg_path: &Path, exe_path: &Path) -> io::Result<()> {
+    let app_bundle = exe_path
+        .ancestors()
+        .find(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
+        .ok_or_else(|| io::Error::other("未找到当前 .app 应用程序包"))?;
+    let parent = app_bundle
+        .parent()
+        .ok_or_else(|| io::Error::other("无法定位应用程序父目录"))?;
+    let mnt = env::temp_dir().join(format!("fingerbox-dmg-mnt-{}", std::process::id()));
+    let stage = parent.join(format!(".fingerbox-dmg-stage-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&mnt);
+    let _ = fs::remove_dir_all(&stage);
+    fs::create_dir_all(&mnt)?;
+    fs::create_dir_all(&stage)?;
+
+    let attach = Command::new("hdiutil")
+        .args(["attach", "-readonly", "-nobrowse", "-mountpoint"])
+        .arg(&mnt)
+        .arg(dmg_path)
+        .output()?;
+    if !attach.status.success() {
+        let _ = fs::remove_dir_all(&mnt);
+        let _ = fs::remove_dir_all(&stage);
+        return Err(io::Error::other("无法挂载 .dmg 更新镜像"));
+    }
+
+    let result = (|| -> io::Result<()> {
+        let src_app = fs::read_dir(&mnt)?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.is_dir() && p.extension().and_then(|e| e.to_str()) == Some("app"))
+            .ok_or_else(|| io::Error::other("更新镜像中未找到 .app 应用程序包"))?;
+        let new_app = stage.join("new.app");
+        let ditto = Command::new("ditto").arg(&src_app).arg(&new_app).status()?;
+        if !ditto.success() {
+            return Err(io::Error::other("复制新版 .app 失败"));
+        }
+        let backup = parent.join(".FingerBox.app.update-backup");
+        let _ = fs::remove_dir_all(&backup);
+        fs::rename(app_bundle, &backup)?;
+        if let Err(err) = fs::rename(&new_app, app_bundle) {
+            let _ = fs::rename(&backup, app_bundle);
+            return Err(err);
+        }
+        let _ = fs::remove_dir_all(&backup);
+        Ok(())
+    })();
+
+    let _ = Command::new("hdiutil").args(["detach"]).arg(&mnt).output();
+    let _ = fs::remove_dir_all(&mnt);
+    let _ = fs::remove_dir_all(&stage);
+    result
+}
+
+#[cfg(not(target_os = "macos"))]
+fn apply_dmg(_dmg_path: &Path, _exe_path: &Path) -> io::Result<()> {
+    Err(io::Error::other("非 macOS 平台不支持 .dmg 更新镜像"))
 }
 
 fn apply_deb(deb_path: &Path) -> io::Result<()> {

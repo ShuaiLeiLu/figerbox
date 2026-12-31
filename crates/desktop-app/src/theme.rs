@@ -370,6 +370,101 @@ pub fn v_divider() -> Div {
         .flex_shrink_0()
 }
 
+/// Compact 28px table-row primary action button (e.g. 打开 / 唤醒).
+pub fn row_primary_btn(id: impl Into<ElementId>, label: impl Into<SharedString>) -> impl IntoElement {
+    let label: SharedString = label.into();
+    div()
+        .id(id)
+        .h(px(28.))
+        .px(px(12.))
+        .rounded(px(7.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .bg(primary())
+        .text_color(rgb(0xFFFFFF))
+        .text_size(px(12.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .hover(|s| s.bg(primary_deep()))
+        .active(|s| s.opacity(0.88))
+        .child(label)
+}
+
+/// Compact 28px table-row soft danger button (e.g. 关闭 running browser).
+pub fn row_danger_btn(id: impl Into<ElementId>, label: impl Into<SharedString>) -> impl IntoElement {
+    let label: SharedString = label.into();
+    div()
+        .id(id)
+        .h(px(28.))
+        .px(px(11.))
+        .rounded(px(7.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .bg(danger_soft())
+        .border_1()
+        .border_color(rgba(0xDC262638))
+        .text_color(danger())
+        .text_size(px(12.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .hover(|s| s.bg(rgba(0xFEE2E2FF)).border_color(rgba(0xDC262670)))
+        .active(|s| s.opacity(0.86))
+        .child(label)
+}
+
+/// Borderless quiet 28px table-row secondary action (eliminates white-box visual noise).
+pub fn row_ghost_btn(id: impl Into<ElementId>, label: impl Into<SharedString>) -> impl IntoElement {
+    let label: SharedString = label.into();
+    div()
+        .id(id)
+        .h(px(28.))
+        .px(px(7.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .text_color(ink_secondary())
+        .text_size(px(12.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .hover(|s| s.bg(rgba(0xE2E8F099)).text_color(ink()))
+        .active(|s| s.opacity(0.82))
+        .child(label)
+}
+
+/// Borderless quiet 28px table-row danger action (e.g. 回收).
+pub fn row_ghost_danger_btn(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+) -> impl IntoElement {
+    let label: SharedString = label.into();
+    div()
+        .id(id)
+        .h(px(28.))
+        .px(px(7.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .text_color(ink_muted())
+        .text_size(px(12.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .hover(|s| s.bg(danger_soft()).text_color(danger()))
+        .active(|s| s.opacity(0.82))
+        .child(label)
+}
+
 /// Status badge pill.
 /// - Pass `pulse_id: Some(...)` ONLY for genuinely transient loading/busy work
 ///   (e.g. launching a window, downloading, active AI turn) so idle screens consume 0% GPU/CPU.

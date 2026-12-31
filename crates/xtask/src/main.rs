@@ -352,11 +352,29 @@ fn cmd_build_manifest(args: &[String]) -> Result<()> {
         if platform == "linux" && data.get("deb").is_some_and(Value::is_object) {
             push_one("deb", &data["deb"])?;
         }
+        if platform == "windows" && data.get("nsis").is_some_and(Value::is_object) {
+            push_one("nsis", &data["nsis"])?;
+        }
+        if platform == "darwin" && data.get("dmg").is_some_and(Value::is_object) {
+            push_one("dmg", &data["dmg"])?;
+        }
         push_one(&kind, &data)?;
     }
 
+    let kind_priority = |k: &str| -> u8 {
+        match k {
+            "deb" | "nsis" | "dmg" => 0,
+            "tar.gz" => 1,
+            _ => 2,
+        }
+    };
     artifacts.sort_by(|a, b| {
-        (&a.platform, &a.arch, &a.kind).cmp(&(&b.platform, &b.arch, &b.kind))
+        (&a.platform, &a.arch, kind_priority(&a.kind), &a.kind).cmp(&(
+            &b.platform,
+            &b.arch,
+            kind_priority(&b.kind),
+            &b.kind,
+        ))
     });
 
     let manifest = json!({
@@ -657,6 +675,9 @@ fn cmd_dist(args: &[String]) -> Result<()> {
     fs::copy(&host_bin, stage_dir.join("bin").join(format!("fingerbox-host{exe_ext}")))?;
     fs::copy("config/production.json", stage_dir.join("production.json"))?;
     fs::copy("build/icon.png", stage_dir.join("icon.png"))?;
+    if platform == "windows" && Path::new("build/icon.ico").is_file() {
+        fs::copy("build/icon.ico", stage_dir.join("icon.ico"))?;
+    }
 
     // Package portable tar.gz archive
     let archive_name = format!("fingerbox-{version}-{platform}-{arch}.tar.gz");
@@ -680,11 +701,19 @@ fn cmd_dist(args: &[String]) -> Result<()> {
         "sha256": sha256,
     });
 
-    // On Linux, also package a Debian .deb installer (/opt/fingerbox) compatible with
-    // existing .deb installations (v1.0.48+) and Ubuntu 24.04 AppArmor userns sandboxing.
+    // Native platform installers compatible with v1.0.48+ in-app updaters across all OSes:
+    // - Linux:   .deb (/opt/fingerbox + Ubuntu 24.04 AppArmor userns profile)
+    // - Windows: NSIS .exe (supports silent `/S /D=<installDir>` upgrade from v1.0.53/54+)
+    // - macOS:   .dmg with FingerBox.app bundle
     if platform == "linux" {
         let deb_meta = package_linux_deb(&stage_dir, &out_dir, &version, arch)?;
         installer_json["deb"] = deb_meta;
+    } else if platform == "windows" {
+        let nsis_meta = package_windows_nsis(&stage_dir, &out_dir, &version, arch)?;
+        installer_json["nsis"] = nsis_meta;
+    } else if platform == "darwin" {
+        let dmg_meta = package_macos_dmg(&stage_dir, &out_dir, &version, arch)?;
+        installer_json["dmg"] = dmg_meta;
     }
 
     fs::write(
@@ -877,6 +906,209 @@ fn package_linux_deb(stage_dir: &Path, out_dir: &Path, version: &str, arch: &str
         "file": deb_name,
         "bytes": deb_bytes,
         "sha256": deb_sha256,
+    }))
+}
+
+fn abs_plain_path(path: &Path) -> Result<PathBuf> {
+    if path.is_absolute() {
+        Ok(path.to_path_buf())
+    } else {
+        Ok(env::current_dir()?.join(path))
+    }
+}
+
+fn build_windows_nsis_script(
+    version: &str,
+    out_exe: &Path,
+    stage_dir: &Path,
+    icon_ico: Option<&Path>,
+) -> String {
+    let clean_ver = version.trim().trim_start_matches('v');
+    let out_str = out_exe.display().to_string().replace('/', "\\");
+    let stage_str = stage_dir.display().to_string().replace('/', "\\");
+    let icon_line = icon_ico
+        .map(|p| format!("Icon \"{}\"\n", p.display().to_string().replace('/', "\\")))
+        .unwrap_or_default();
+    format!(
+        "Unicode true\n\
+         !define APP_NAME \"FingerBox\"\n\
+         !define APP_VERSION \"{clean_ver}\"\n\
+         Name \"${{APP_NAME}} ${{APP_VERSION}}\"\n\
+         OutFile \"{out_str}\"\n\
+         InstallDir \"$LOCALAPPDATA\\Programs\\FingerBox\"\n\
+         InstallDirRegKey HKCU \"Software\\FingerBox\" \"InstallDir\"\n\
+         RequestExecutionLevel user\n\
+         SetCompressor /SOLID lzma\n\
+         {icon_line}\n\
+         Page directory\n\
+         Page instfiles\n\
+         UninstPage confirm\n\
+         UninstPage instfiles\n\
+         \n\
+         Section \"Install\"\n\
+         \x20 SetOverwrite on\n\
+         \x20 SetOutPath \"$INSTDIR\"\n\
+         \x20 File /r \"{stage_str}\\*.*\"\n\
+         \x20 WriteRegStr HKCU \"Software\\FingerBox\" \"InstallDir\" \"$INSTDIR\"\n\
+         \x20 WriteRegStr HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FingerBox\" \"DisplayName\" \"FingerBox\"\n\
+         \x20 WriteRegStr HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FingerBox\" \"DisplayVersion\" \"${{APP_VERSION}}\"\n\
+         \x20 WriteRegStr HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FingerBox\" \"InstallLocation\" \"$INSTDIR\"\n\
+         \x20 WriteRegStr HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FingerBox\" \"UninstallString\" \"$\\\"$INSTDIR\\Uninstall.exe$\\\"\"\n\
+         \x20 WriteRegStr HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FingerBox\" \"DisplayIcon\" \"$INSTDIR\\icon.ico\"\n\
+         \x20 WriteUninstaller \"$INSTDIR\\Uninstall.exe\"\n\
+         \x20 CreateDirectory \"$SMPROGRAMS\\FingerBox\"\n\
+         \x20 CreateShortcut \"$SMPROGRAMS\\FingerBox\\FingerBox.lnk\" \"$INSTDIR\\fingerbox.exe\" \"\" \"$INSTDIR\\icon.ico\"\n\
+         \x20 CreateShortcut \"$DESKTOP\\FingerBox.lnk\" \"$INSTDIR\\fingerbox.exe\" \"\" \"$INSTDIR\\icon.ico\"\n\
+         SectionEnd\n\
+         \n\
+         Section \"Uninstall\"\n\
+         \x20 Delete \"$DESKTOP\\FingerBox.lnk\"\n\
+         \x20 Delete \"$SMPROGRAMS\\FingerBox\\FingerBox.lnk\"\n\
+         \x20 RMDir \"$SMPROGRAMS\\FingerBox\"\n\
+         \x20 Delete \"$INSTDIR\\fingerbox.exe\"\n\
+         \x20 Delete \"$INSTDIR\\production.json\"\n\
+         \x20 Delete \"$INSTDIR\\icon.ico\"\n\
+         \x20 Delete \"$INSTDIR\\Uninstall.exe\"\n\
+         \x20 RMDir /r \"$INSTDIR\\bin\"\n\
+         \x20 RMDir \"$INSTDIR\"\n\
+         \x20 DeleteRegKey HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FingerBox\"\n\
+         \x20 DeleteRegKey HKCU \"Software\\FingerBox\"\n\
+         SectionEnd\n"
+    )
+}
+
+fn find_makensis() -> PathBuf {
+    for candidate in [
+        "makensis",
+        r"C:\Program Files (x86)\NSIS\makensis.exe",
+        r"C:\Program Files\NSIS\makensis.exe",
+    ] {
+        let p = PathBuf::from(candidate);
+        if candidate == "makensis" {
+            if Command::new(&p).arg("/VERSION").output().is_ok_and(|o| o.status.success()) {
+                return p;
+            }
+        } else if p.is_file() {
+            return p;
+        }
+    }
+    PathBuf::from("makensis")
+}
+
+fn package_windows_nsis(stage_dir: &Path, out_dir: &Path, version: &str, arch: &str) -> Result<Value> {
+    let clean_ver = version.trim().trim_start_matches('v');
+    let exe_name = format!("fingerbox-setup-{clean_ver}-{arch}.exe");
+    let exe_path = abs_plain_path(&out_dir.join(&exe_name))?;
+    let abs_stage = abs_plain_path(stage_dir)?;
+    let icon_ico = abs_stage.join("icon.ico");
+    let nsi_path = abs_plain_path(&out_dir.join(format!(".fingerbox-{clean_ver}-{arch}.nsi")))?;
+    let script = build_windows_nsis_script(
+        clean_ver,
+        &exe_path,
+        &abs_stage,
+        icon_ico.is_file().then_some(icon_ico.as_path()),
+    );
+    fs::write(&nsi_path, script)?;
+
+    let makensis = find_makensis();
+    let status = Command::new(&makensis)
+        .arg(&nsi_path)
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .with_context(|| format!("执行 makensis ({}) 打包 Windows NSIS 安装包失败", makensis.display()))?;
+    let _ = fs::remove_file(&nsi_path);
+    if !status.success() {
+        bail!("makensis 打包失败 (exit={:?})", status.code());
+    }
+
+    let (bytes, sha256) = sha256_file(&exe_path)?;
+    println!(
+        "Packaged Windows NSIS installer -> {} ({} bytes, sha256={sha256})",
+        exe_path.display(),
+        bytes
+    );
+    Ok(json!({
+        "file": exe_name,
+        "bytes": bytes,
+        "sha256": sha256,
+    }))
+}
+
+fn package_macos_dmg(stage_dir: &Path, out_dir: &Path, version: &str, arch: &str) -> Result<Value> {
+    let clean_ver = version.trim().trim_start_matches('v');
+    let dmg_stage = out_dir.join(format!(".dmg-stage-{clean_ver}-{arch}"));
+    let _ = fs::remove_dir_all(&dmg_stage);
+    let app_dir = dmg_stage.join("FingerBox.app");
+    let macos_dir = app_dir.join("Contents/MacOS");
+    let res_dir = app_dir.join("Contents/Resources");
+    fs::create_dir_all(&macos_dir)?;
+    fs::create_dir_all(res_dir.join("bin"))?;
+
+    fs::copy(stage_dir.join("fingerbox"), macos_dir.join("fingerbox"))?;
+    set_mode(&macos_dir.join("fingerbox"), 0o755)?;
+    let host_src = stage_dir.join("bin/fingerbox-host");
+    if host_src.is_file() {
+        fs::copy(&host_src, res_dir.join("bin/fingerbox-host"))?;
+        set_mode(&res_dir.join("bin/fingerbox-host"), 0o755)?;
+    }
+    if stage_dir.join("production.json").is_file() {
+        fs::copy(stage_dir.join("production.json"), res_dir.join("production.json"))?;
+    }
+    if stage_dir.join("icon.png").is_file() {
+        fs::copy(stage_dir.join("icon.png"), res_dir.join("icon.png"))?;
+    }
+    let plist = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n\
+         <dict>\n\
+           <key>CFBundleExecutable</key><string>fingerbox</string>\n\
+           <key>CFBundleIdentifier</key><string>com.fingerbox.browser</string>\n\
+           <key>CFBundleName</key><string>FingerBox</string>\n\
+           <key>CFBundleDisplayName</key><string>FingerBox</string>\n\
+           <key>CFBundlePackageType</key><string>APPL</string>\n\
+           <key>CFBundleShortVersionString</key><string>{clean_ver}</string>\n\
+           <key>CFBundleVersion</key><string>{clean_ver}</string>\n\
+           <key>LSMinimumSystemVersion</key><string>12.0</string>\n\
+           <key>NSHighResolutionCapable</key><true/>\n\
+         </dict>\n\
+         </plist>\n"
+    );
+    fs::write(app_dir.join("Contents/Info.plist"), plist)?;
+
+    #[cfg(unix)]
+    {
+        let _ = std::os::unix::fs::symlink("/Applications", dmg_stage.join("Applications"));
+    }
+
+    let dmg_name = format!("fingerbox-{clean_ver}-{arch}.dmg");
+    let dmg_path = out_dir.join(&dmg_name);
+    let _ = fs::remove_file(&dmg_path);
+    let status = Command::new("hdiutil")
+        .args(["create", "-volname", "FingerBox", "-srcfolder"])
+        .arg(&dmg_stage)
+        .args(["-ov", "-format", "UDZO"])
+        .arg(&dmg_path)
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .context("执行 hdiutil 打包 macOS .dmg 失败")?;
+    let _ = fs::remove_dir_all(&dmg_stage);
+    if !status.success() {
+        bail!("hdiutil 打包 .dmg 失败 (exit={:?})", status.code());
+    }
+
+    let (bytes, sha256) = sha256_file(&dmg_path)?;
+    println!(
+        "Packaged macOS DMG installer -> {} ({} bytes, sha256={sha256})",
+        dmg_path.display(),
+        bytes
+    );
+    Ok(json!({
+        "file": dmg_name,
+        "bytes": bytes,
+        "sha256": sha256,
     }))
 }
 
@@ -1092,6 +1324,64 @@ mod tests {
         assert!(listing.contains("./opt/fingerbox/bin/fingerbox-host"));
         assert!(listing.contains("./opt/fingerbox/runtime/fingerbox-chrome.apparmor"));
         assert!(listing.contains("./usr/share/applications/fingerbox.desktop"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn windows_nsis_script_and_manifest_prioritize_native_installers() {
+        let script = build_windows_nsis_script(
+            "1.0.58",
+            Path::new("C:/out/fingerbox-setup-1.0.58-amd64.exe"),
+            Path::new("C:/stage"),
+            Some(Path::new("C:/stage/icon.ico")),
+        );
+        assert!(script.contains("Unicode true"));
+        assert!(script.contains("RequestExecutionLevel user"));
+        assert!(script.contains(r#"OutFile "C:\out\fingerbox-setup-1.0.58-amd64.exe""#));
+        assert!(script.contains(r#"File /r "C:\stage\*.*""#));
+        assert!(script.contains("fingerbox.exe"));
+
+        let dir = scratch_dir("manifest-win");
+        let win_dir = dir.join("windows-amd64");
+        fs::create_dir_all(&win_dir).unwrap();
+        fs::write(
+            win_dir.join("installer.json"),
+            serde_json::to_vec_pretty(&json!({
+                "version": "1.0.58",
+                "platform": "windows",
+                "architecture": "amd64",
+                "kind": "tar.gz",
+                "file": "fingerbox-1.0.58-windows-amd64.tar.gz",
+                "bytes": 10000000,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "nsis": {
+                    "file": "fingerbox-setup-1.0.58-amd64.exe",
+                    "bytes": 9500000,
+                    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let out = dir.join("raw.json");
+        cmd_build_manifest(&[
+            "--inputs-dir".into(),
+            dir.display().to_string(),
+            "--repo".into(),
+            "ShuaiLeiLu/figerbox".into(),
+            "--tag".into(),
+            "v1.0.58".into(),
+            "--version".into(),
+            "1.0.58".into(),
+            "--out".into(),
+            out.display().to_string(),
+        ])
+        .unwrap();
+        let m: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+        let arts = m["artifacts"].as_array().unwrap();
+        assert_eq!(arts.len(), 2);
+        assert_eq!(arts[0]["kind"], "nsis");
+        assert_eq!(arts[1]["kind"], "tar.gz");
         let _ = fs::remove_dir_all(&dir);
     }
 }
