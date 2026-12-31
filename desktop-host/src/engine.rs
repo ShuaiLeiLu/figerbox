@@ -107,12 +107,32 @@ fn send_service_once(
 
 impl Host {
     pub(crate) fn settings(&self, session: &str, update: Option<Value>) -> io::Result<Value> {
-        let route = if update.is_some() {
-            "/configs/save"
-        } else {
-            "/configs/all"
-        };
-        self.service_request(session, route, update)
+        use std::sync::OnceLock;
+        use std::time::{Duration, Instant};
+        static SETTINGS_CACHE: OnceLock<Mutex<std::collections::HashMap<String, (Instant, Value)>>> =
+            OnceLock::new();
+        let cache = SETTINGS_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+
+        if update.is_none() {
+            if let Ok(guard) = cache.lock() {
+                if let Some((ts, val)) = guard.get(session) {
+                    if ts.elapsed() < Duration::from_secs(30) {
+                        return Ok(val.clone());
+                    }
+                }
+            }
+            let val = self.service_request(session, "/configs/all", None)?;
+            if let Ok(mut guard) = cache.lock() {
+                guard.insert(session.to_owned(), (Instant::now(), val.clone()));
+            }
+            return Ok(val);
+        }
+
+        let res = self.service_request(session, "/configs/save", update)?;
+        if let Ok(mut guard) = cache.lock() {
+            guard.remove(session);
+        }
+        Ok(res)
     }
 
     pub(crate) fn service_request(

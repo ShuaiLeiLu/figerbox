@@ -3,23 +3,76 @@ use crate::{
     Host, Request,
 };
 use fingerbox_host::native_launch::{NativeProxy, ProxyCredentials, Scheme};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    io,
+    fs, io,
     num::NonZeroU16,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const GEO_CACHE_TTL: Duration = Duration::from_secs(300);
+const GEO_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const GEO_REVALIDATE_AFTER: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Clone, Serialize, Deserialize)]
+struct PersistedGeoEntry {
+    saved_epoch_secs: u64,
+    result: crate::proxy::geo::IpGeoResult,
+}
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
 
 fn geo_cache() -> &'static Mutex<HashMap<String, (Instant, crate::proxy::geo::IpGeoResult)>> {
     static CACHE: OnceLock<Mutex<HashMap<String, (Instant, crate::proxy::geo::IpGeoResult)>>> =
         OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn disk_cache_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("proxy-geo-cache.json")
+}
+
+fn load_disk_geo_entry(data_dir: &Path, key: &str) -> Option<(u64, crate::proxy::geo::IpGeoResult)> {
+    let raw = fs::read(disk_cache_path(data_dir)).ok()?;
+    let map: HashMap<String, PersistedGeoEntry> = serde_json::from_slice(&raw).ok()?;
+    let entry = map.get(key)?;
+    let age = now_epoch_secs().saturating_sub(entry.saved_epoch_secs);
+    if age < GEO_CACHE_TTL.as_secs() {
+        Some((age, entry.result.clone()))
+    } else {
+        None
+    }
+}
+
+fn save_disk_geo_entry(data_dir: &Path, key: &str, result: &crate::proxy::geo::IpGeoResult) {
+    let path = disk_cache_path(data_dir);
+    let now = now_epoch_secs();
+    let mut map: HashMap<String, PersistedGeoEntry> = fs::read(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+        .unwrap_or_default();
+    map.retain(|_, v| now.saturating_sub(v.saved_epoch_secs) < GEO_CACHE_TTL.as_secs());
+    map.insert(
+        key.to_owned(),
+        PersistedGeoEntry {
+            saved_epoch_secs: now,
+            result: result.clone(),
+        },
+    );
+    if let Ok(bytes) = serde_json::to_vec(&map) {
+        let tmp = data_dir.join(".proxy-geo-cache.tmp");
+        if fs::write(&tmp, bytes).is_ok() {
+            let _ = fs::rename(&tmp, &path);
+        }
+    }
 }
 
 fn shared_runtime() -> io::Result<&'static tokio::runtime::Runtime> {
@@ -85,6 +138,17 @@ pub(super) fn lookup_with_data_dir_cached(
     cancelled: &dyn Fn() -> bool,
     allow_cache: bool,
 ) -> io::Result<crate::proxy::geo::IpGeoResult> {
+    lookup_with_options(data_dir, input, cancelled, allow_cache, Duration::from_secs(12))
+}
+
+pub(super) fn lookup_with_options(
+    data_dir: &Path,
+    input: Value,
+    cancelled: &dyn Fn() -> bool,
+    allow_cache: bool,
+    max_wait: Duration,
+) -> io::Result<crate::proxy::geo::IpGeoResult> {
+    let input_raw = input.clone();
     let input: Input = serde_json::from_value(input)?;
     let kind = input.proxy_type.to_ascii_lowercase();
     if !matches!(
@@ -124,10 +188,28 @@ pub(super) fn lookup_with_data_dir_cached(
         if let Ok(mut cache) = geo_cache().lock() {
             if let Some((ts, cached)) = cache.get(&cache_key) {
                 if ts.elapsed() < GEO_CACHE_TTL {
-                    return Ok(cached.clone());
+                    let should_refresh = ts.elapsed() >= GEO_REVALIDATE_AFTER;
+                    let result = cached.clone();
+                    drop(cache);
+                    if should_refresh {
+                        spawn_background_refresh(data_dir.to_path_buf(), input_raw);
+                    }
+                    return Ok(result);
                 }
             }
             cache.retain(|_, (ts, _)| ts.elapsed() < GEO_CACHE_TTL);
+        }
+        if let Some((age_secs, cached)) = load_disk_geo_entry(data_dir, &cache_key) {
+            if let Ok(mut cache) = geo_cache().lock() {
+                let backdated = Instant::now()
+                    .checked_sub(Duration::from_secs(age_secs.min(GEO_CACHE_TTL.as_secs())))
+                    .unwrap_or_else(Instant::now);
+                cache.insert(cache_key.clone(), (backdated, cached.clone()));
+            }
+            if age_secs >= GEO_REVALIDATE_AFTER.as_secs() {
+                spawn_background_refresh(data_dir.to_path_buf(), input_raw);
+            }
+            return Ok(cached);
         }
     }
 
@@ -179,11 +261,36 @@ pub(super) fn lookup_with_data_dir_cached(
             password: input.proxy_password,
         }
     };
-    let result = lookup_with_timeout(check_proxy_and_geo(&config), cancelled)?;
+    let result = match lookup_with_timeout(check_proxy_and_geo(&config), cancelled, max_wait) {
+        Ok(res) => res,
+        Err(err) => {
+            // If we cut off a soft non-blocking wait early, still warm the cache asynchronously
+            // so the very next launch is instant (0ms).
+            if allow_cache && max_wait < Duration::from_secs(10) && !cancelled() {
+                spawn_background_refresh(data_dir.to_path_buf(), input_raw);
+            }
+            return Err(err);
+        }
+    };
     if let Ok(mut cache) = geo_cache().lock() {
-        cache.insert(cache_key, (Instant::now(), result.clone()));
+        cache.insert(cache_key.clone(), (Instant::now(), result.clone()));
     }
+    save_disk_geo_entry(data_dir, &cache_key, &result);
     Ok(result)
+}
+
+pub(super) fn spawn_background_refresh(data_dir: PathBuf, input: Value) {
+    let _ = std::thread::Builder::new()
+        .name("geo-refresh".into())
+        .spawn(move || {
+            let _ = lookup_with_options(
+                &data_dir,
+                input,
+                &|| false,
+                false,
+                Duration::from_secs(12),
+            );
+        });
 }
 
 pub(super) fn lookup_ssh(
@@ -193,16 +300,18 @@ pub(super) fn lookup_ssh(
     lookup_with_timeout(
         crate::proxy::check_ssh_tunnel(port, std::time::Instant::now()),
         cancelled,
+        Duration::from_secs(12),
     )
 }
 
 fn lookup_with_timeout(
     check: impl std::future::Future<Output = anyhow::Result<crate::proxy::geo::IpGeoResult>>,
     cancelled: &dyn Fn() -> bool,
+    max_wait: Duration,
 ) -> io::Result<crate::proxy::geo::IpGeoResult> {
     let rt = shared_runtime()?;
     rt.block_on(async {
-        let mut pending = Box::pin(tokio::time::timeout(Duration::from_secs(12), check));
+        let mut pending = Box::pin(tokio::time::timeout(max_wait, check));
         loop {
             if cancelled() {
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "已取消代理检测"));

@@ -171,6 +171,12 @@ impl FingerBoxApp {
         cx: &mut Context<Self>,
     ) -> Self {
         let update_status = updater.status(0);
+        // Probe local installed Chromium kernels immediately (<1ms disk check, zero network)
+        // so the topbar shows "内核就绪" on frame 1 instead of flashing "配置内核".
+        let initial_kernel = host
+            .invoke("kernelStatus", json!({}), "", "")
+            .ok()
+            .and_then(|v| serde_json::from_value::<KernelStatus>(v).ok());
 
         let app = Self {
             api,
@@ -196,7 +202,7 @@ impl FingerBoxApp {
             login_totp_input: cx.new(|cx| InputState::new(window, cx).placeholder("6 位动态验证码")),
 
             overview: DashboardOverview::default(),
-            kernel: None,
+            kernel: initial_kernel,
             local_api_status_text: "127.0.0.1:54345".into(),
             update_status,
 
@@ -494,16 +500,29 @@ impl FingerBoxApp {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let ov = api.dashboard_overview().ok();
-                    let groups = api.list_groups().ok().map(|p| p.list).unwrap_or_default();
-                    let browsers = api.list_browsers(0, 50, &group, "", None).ok();
-                    let proxies = api.list_proxies("").ok().map(|p| p.list).unwrap_or_default();
-                    let kernel_val = host.invoke("kernelStatus", json!({}), &token, "").ok();
-                    let local_api_val = host.invoke("getLocalApiStatus", json!({}), &token, "").ok();
-                    let opened_val = host.invoke("nativeListOpened", json!({}), &token, "").ok();
-                    let sync_val = host.invoke("syncStatus", json!({}), &token, "").ok();
-                    let mem_val = host.invoke("memoryPoolStatus", json!({}), &token, "").ok();
-                    (ov, groups, browsers, proxies, kernel_val, local_api_val, opened_val, sync_val, mem_val)
+                    // Run remote API & local host queries concurrently instead of 9 serial round-trips.
+                    std::thread::scope(|s| {
+                        let t_ov = s.spawn(|| api.dashboard_overview().ok());
+                        let t_grp = s.spawn(|| api.list_groups().ok().map(|p| p.list).unwrap_or_default());
+                        let t_br = s.spawn(|| api.list_browsers(0, 50, &group, "", None).ok());
+                        let t_px = s.spawn(|| api.list_proxies("").ok().map(|p| p.list).unwrap_or_default());
+                        let t_kern = s.spawn(|| host.invoke("kernelStatus", json!({}), &token, "").ok());
+                        let local_api_val = host.invoke("getLocalApiStatus", json!({}), &token, "").ok();
+                        let opened_val = host.invoke("nativeListOpened", json!({}), &token, "").ok();
+                        let sync_val = host.invoke("syncStatus", json!({}), &token, "").ok();
+                        let mem_val = host.invoke("memoryPoolStatus", json!({}), &token, "").ok();
+                        (
+                            t_ov.join().ok().flatten(),
+                            t_grp.join().ok().unwrap_or_default(),
+                            t_br.join().ok().flatten(),
+                            t_px.join().ok().unwrap_or_default(),
+                            t_kern.join().ok().flatten(),
+                            local_api_val,
+                            opened_val,
+                            sync_val,
+                            mem_val,
+                        )
+                    })
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {

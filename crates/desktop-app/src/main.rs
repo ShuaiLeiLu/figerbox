@@ -81,6 +81,8 @@ fn main() {
                     WindowBounds::Windowed(bounds)
                 }),
                 window_min_size: Some(size(px(960.), px(620.))),
+                app_id: Some("fingerbox".into()),
+                icon: assets::window_icon(),
                 ..Default::default()
             };
 

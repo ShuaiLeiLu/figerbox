@@ -999,6 +999,19 @@ fn invoke_with_kernel(
             return Err(io::Error::other("启动计划缺少待检测的代理"));
         }
         let allow_geo_cache = !plan.require_proxy_check && plan.network_guard.is_none();
+        let has_saved_fp_geo = !plan.last_ip.is_empty()
+            && plan
+                .fingerprint
+                .as_ref()
+                .is_some_and(|fp| !fp.time_zone.trim().is_empty());
+        // If the profile already has saved exit IP + timezone and neither strict proxy check nor
+        // network guard is enabled, never block browser launch for 5-12s on overseas GeoIP APIs:
+        // use disk/memory cache (0ms) or wait at most 1.5s, warming the cache in the background.
+        let geo_max_wait = if allow_geo_cache && has_saved_fp_geo {
+            Duration::from_millis(1500)
+        } else {
+            Duration::from_secs(12)
+        };
         let mut ext_options = WindowOptions::default();
         let (proxy_result, ext_result) = thread::scope(|s| {
             let ext_handle = s.spawn(|| {
@@ -1019,12 +1032,13 @@ fn invoke_with_kernel(
                         .proxy_credentials
                         .as_ref()
                         .map_or(("", ""), |c| (c.username.as_str(), c.password.as_str()));
-                    crate::proxy_check::lookup_with_data_dir_cached(
+                    crate::proxy_check::lookup_with_options(
                         &host.data_dir,
                         json!({"proxyType":proxy.scheme,"host":proxy.host,"port":proxy.port,
                             "proxyUserName":username,"proxyPassword":password}),
                         &cancelled,
                         allow_geo_cache,
+                        geo_max_wait,
                     )
                 })
             } else {

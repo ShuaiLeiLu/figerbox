@@ -1743,6 +1743,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui_platform",
  "hex",
+ "image",
  "libc",
  "mimalloc",
  "reqwest",
