@@ -755,7 +755,7 @@ impl Host {
                 let _ = memory_governor::save_config(&self.data_dir, &request.params)?;
                 Ok(memory_governor::status(self, &request.session))
             }
-            "memoryPoolTogglePin" => {
+            "memoryPoolTogglePin" | "memoryPoolPin" => {
                 let wid = request.params["windowId"]
                     .as_str()
                     .or_else(|| request.params["id"].as_str())

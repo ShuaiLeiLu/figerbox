@@ -123,6 +123,7 @@ jobs:
           name: rust-release-${{ matrix.target }}
           path: |
             release/${{ matrix.target }}/*.tar.gz
+            release/${{ matrix.target }}/*.deb
             release/${{ matrix.target }}/installer.json
           if-no-files-found: error
           compression-level: 0
@@ -154,7 +155,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-assets
-          find staged-artifacts -type f -name '*.tar.gz' -exec cp -v {} release-assets/ \;
+          find staged-artifacts -type f \( -name '*.tar.gz' -o -name '*.deb' \) -exec cp -v {} release-assets/ \;
 
           if [[ -n "$UPDATE_SIGNING_KEY" && -n "$UPDATE_PUBLIC_KEY" ]]; then
             key_file=$(mktemp)

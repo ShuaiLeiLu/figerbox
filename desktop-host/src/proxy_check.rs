@@ -5,7 +5,36 @@ use crate::{
 use fingerbox_host::native_launch::{NativeProxy, ProxyCredentials, Scheme};
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
-use std::{io, num::NonZeroU16, path::Path, time::Duration};
+use std::{
+    collections::HashMap,
+    io,
+    num::NonZeroU16,
+    path::Path,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+const GEO_CACHE_TTL: Duration = Duration::from_secs(300);
+
+fn geo_cache() -> &'static Mutex<HashMap<String, (Instant, crate::proxy::geo::IpGeoResult)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, crate::proxy::geo::IpGeoResult)>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn shared_runtime() -> io::Result<&'static tokio::runtime::Runtime> {
+    static RT: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+    match RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())
+    }) {
+        Ok(rt) => Ok(rt),
+        Err(msg) => Err(io::Error::other(msg.clone())),
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,6 +76,15 @@ pub(super) fn lookup_with_data_dir(
     input: Value,
     cancelled: &dyn Fn() -> bool,
 ) -> io::Result<crate::proxy::geo::IpGeoResult> {
+    lookup_with_data_dir_cached(data_dir, input, cancelled, false)
+}
+
+pub(super) fn lookup_with_data_dir_cached(
+    data_dir: &Path,
+    input: Value,
+    cancelled: &dyn Fn() -> bool,
+    allow_cache: bool,
+) -> io::Result<crate::proxy::geo::IpGeoResult> {
     let input: Input = serde_json::from_value(input)?;
     let kind = input.proxy_type.to_ascii_lowercase();
     if !matches!(
@@ -70,9 +108,30 @@ pub(super) fn lookup_with_data_dir(
     // If a global Pre-Proxy chain (e.g. local Clash) is enabled and applies to this target proxy,
     // spin up a short-lived local Relay so IP/Geo verification traverses the exact same chain.
     let pre_cfg = crate::pre_proxy::load_config(data_dir);
-    let _temp_relay = if matches!(kind.as_str(), "http" | "https" | "socks5")
-        && pre_cfg.is_active_for_target(host)
-    {
+    let pre_active = matches!(kind.as_str(), "http" | "https" | "socks5")
+        && pre_cfg.is_active_for_target(host);
+    let cache_key = format!(
+        "{}|{}|{}|{}|{}|{}:{}",
+        kind,
+        host,
+        input.port,
+        input.proxy_user_name,
+        pre_active,
+        if pre_active { pre_cfg.host.as_str() } else { "" },
+        if pre_active { pre_cfg.port } else { 0 }
+    );
+    if allow_cache {
+        if let Ok(mut cache) = geo_cache().lock() {
+            if let Some((ts, cached)) = cache.get(&cache_key) {
+                if ts.elapsed() < GEO_CACHE_TTL {
+                    return Ok(cached.clone());
+                }
+            }
+            cache.retain(|_, (ts, _)| ts.elapsed() < GEO_CACHE_TTL);
+        }
+    }
+
+    let _temp_relay = if pre_active {
         let scheme = match kind.as_str() {
             "https" => Scheme::Https,
             "socks5" => Scheme::Socks5,
@@ -120,7 +179,11 @@ pub(super) fn lookup_with_data_dir(
             password: input.proxy_password,
         }
     };
-    lookup_with_timeout(check_proxy_and_geo(&config), cancelled)
+    let result = lookup_with_timeout(check_proxy_and_geo(&config), cancelled)?;
+    if let Ok(mut cache) = geo_cache().lock() {
+        cache.insert(cache_key, (Instant::now(), result.clone()));
+    }
+    Ok(result)
 }
 
 pub(super) fn lookup_ssh(
@@ -137,17 +200,15 @@ fn lookup_with_timeout(
     check: impl std::future::Future<Output = anyhow::Result<crate::proxy::geo::IpGeoResult>>,
     cancelled: &dyn Fn() -> bool,
 ) -> io::Result<crate::proxy::geo::IpGeoResult> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    let rt = shared_runtime()?;
     rt.block_on(async {
-        let mut pending = Box::pin(tokio::time::timeout(Duration::from_secs(40), check));
+        let mut pending = Box::pin(tokio::time::timeout(Duration::from_secs(12), check));
         loop {
             if cancelled() {
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "已取消代理检测"));
             }
             if let Ok(result) =
-                tokio::time::timeout(Duration::from_millis(150), pending.as_mut()).await
+                tokio::time::timeout(Duration::from_millis(50), pending.as_mut()).await
             {
                 return result
                     .map_err(|_| io::Error::other("代理检测超时"))?

@@ -132,7 +132,8 @@ pub async fn check_proxy_and_geo(cfg: &ProxyConfig) -> Result<IpGeoResult> {
     if cfg.is_direct() {
         let client = reqwest::Client::builder()
             .no_proxy()
-            .timeout(Duration::from_secs(12))
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(5))
             .build()?;
         return fetch_geo_with_client(&client, start).await;
     }
@@ -144,7 +145,8 @@ pub async fn check_proxy_and_geo(cfg: &ProxyConfig) -> Result<IpGeoResult> {
             if let Ok(proxy) = build_reqwest_proxy(scheme, cfg) {
                 if let Ok(client) = reqwest::Client::builder()
                     .proxy(proxy)
-                    .timeout(Duration::from_secs(12))
+                    .connect_timeout(Duration::from_secs(3))
+                    .timeout(Duration::from_secs(5))
                     .build()
                 {
                     if let Ok(geo) = fetch_geo_with_client(&client, start).await {
@@ -174,7 +176,8 @@ pub async fn check_proxy_and_geo(cfg: &ProxyConfig) -> Result<IpGeoResult> {
     )?;
     let client = reqwest::Client::builder()
         .proxy(proxy)
-        .timeout(Duration::from_secs(12))
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(5))
         .build()?;
     fetch_geo_with_client(&client, start)
         .await
@@ -185,7 +188,8 @@ pub async fn check_ssh_tunnel(port: u16, start: Instant) -> Result<IpGeoResult> 
     let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{port}"))?;
     let client = reqwest::Client::builder()
         .proxy(proxy)
-        .timeout(Duration::from_secs(12))
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(5))
         .build()?;
     fetch_geo_with_client(&client, start).await
 }
@@ -233,82 +237,93 @@ fn observed_country(value: &Value) -> String {
         .to_ascii_uppercase()
 }
 
-async fn fetch_geo_with_client(client: &reqwest::Client, start: Instant) -> Result<IpGeoResult> {
-    // Provider 1: ip-api.com (fast, returns timezone, lat/lon, country, city)
-    if let Ok(resp) = client
+async fn fetch_geo_ip_api(client: reqwest::Client, start: Instant) -> Option<IpGeoResult> {
+    let resp = client
         .get("http://ip-api.com/json/?fields=status,country,countryCode,city,lat,lon,timezone,query&lang=zh-CN")
         .send()
         .await
-    {
-        if let Ok(v) = resp.json::<Value>().await {
-            if let (Some("success"), Some(ip)) = (v["status"].as_str(), observed_ip(&v["query"])) {
-                let cc = observed_country(&v["countryCode"]);
-                let (lang, _) = country_code_to_lang(&cc);
-                return Ok(IpGeoResult {
-                    ip: ip.to_string(),
-                    country_name: v["country"].as_str().unwrap_or("").to_string(),
-                    country_code: cc,
-                    city: v["city"].as_str().unwrap_or("").to_string(),
-                    time_zone: v["timezone"].as_str().unwrap_or("America/New_York").to_string(),
-                    latitude: v["lat"].as_f64().unwrap_or(0.0),
-                    longitude: v["lon"].as_f64().unwrap_or(0.0),
-                    languages: lang.to_string(),
-                    latency_ms: start.elapsed().as_millis() as i64,
-                });
-            }
-        }
-    }
+        .ok()?;
+    let v = resp.json::<Value>().await.ok()?;
+    let (Some("success"), Some(ip)) = (v["status"].as_str(), observed_ip(&v["query"])) else {
+        return None;
+    };
+    let cc = observed_country(&v["countryCode"]);
+    let (lang, _) = country_code_to_lang(&cc);
+    Some(IpGeoResult {
+        ip: ip.to_string(),
+        country_name: v["country"].as_str().unwrap_or("").to_string(),
+        country_code: cc,
+        city: v["city"].as_str().unwrap_or("").to_string(),
+        time_zone: v["timezone"].as_str().unwrap_or("America/New_York").to_string(),
+        latitude: v["lat"].as_f64().unwrap_or(0.0),
+        longitude: v["lon"].as_f64().unwrap_or(0.0),
+        languages: lang.to_string(),
+        latency_ms: start.elapsed().as_millis() as i64,
+    })
+}
 
-    // Provider 2: ipwho.is (HTTPS fallback)
-    if let Ok(resp) = client.get("https://ipwho.is/").send().await {
-        if let Ok(v) = resp.json::<Value>().await {
-            if let (Some(true), Some(ip)) = (v["success"].as_bool(), observed_ip(&v["ip"])) {
-                let cc = observed_country(&v["country_code"]);
-                let (lang, _) = country_code_to_lang(&cc);
-                return Ok(IpGeoResult {
-                    ip: ip.to_string(),
-                    country_name: v["country"].as_str().unwrap_or("").to_string(),
-                    country_code: cc,
-                    city: v["city"].as_str().unwrap_or("").to_string(),
-                    time_zone: v["timezone"]["id"]
-                        .as_str()
-                        .unwrap_or("America/New_York")
-                        .to_string(),
-                    latitude: v["latitude"].as_f64().unwrap_or(0.0),
-                    longitude: v["longitude"].as_f64().unwrap_or(0.0),
-                    languages: lang.to_string(),
-                    latency_ms: start.elapsed().as_millis() as i64,
-                });
-            }
-        }
-    }
+async fn fetch_geo_ipwho(client: reqwest::Client, start: Instant) -> Option<IpGeoResult> {
+    let resp = client.get("https://ipwho.is/").send().await.ok()?;
+    let v = resp.json::<Value>().await.ok()?;
+    let (Some(true), Some(ip)) = (v["success"].as_bool(), observed_ip(&v["ip"])) else {
+        return None;
+    };
+    let cc = observed_country(&v["country_code"]);
+    let (lang, _) = country_code_to_lang(&cc);
+    Some(IpGeoResult {
+        ip: ip.to_string(),
+        country_name: v["country"].as_str().unwrap_or("").to_string(),
+        country_code: cc,
+        city: v["city"].as_str().unwrap_or("").to_string(),
+        time_zone: v["timezone"]["id"]
+            .as_str()
+            .unwrap_or("America/New_York")
+            .to_string(),
+        latitude: v["latitude"].as_f64().unwrap_or(0.0),
+        longitude: v["longitude"].as_f64().unwrap_or(0.0),
+        languages: lang.to_string(),
+        latency_ms: start.elapsed().as_millis() as i64,
+    })
+}
 
-    // Provider 3: ipinfo.io
-    if let Ok(resp) = client.get("https://ipinfo.io/json").send().await {
-        if let Ok(v) = resp.json::<Value>().await {
-            if let Some(ip) = observed_ip(&v["ip"]) {
-                let cc = observed_country(&v["country"]);
-                let (lang, _) = country_code_to_lang(&cc);
-                let (lat, lon) = v["loc"]
-                    .as_str()
-                    .and_then(|s| s.split_once(','))
-                    .map(|(a, b)| (a.parse().unwrap_or(0.0), b.parse().unwrap_or(0.0)))
-                    .unwrap_or((0.0, 0.0));
-                return Ok(IpGeoResult {
-                    ip: ip.to_string(),
-                    country_name: cc.clone(),
-                    country_code: cc,
-                    city: v["city"].as_str().unwrap_or("").to_string(),
-                    time_zone: v["timezone"]
-                        .as_str()
-                        .unwrap_or("America/New_York")
-                        .to_string(),
-                    latitude: lat,
-                    longitude: lon,
-                    languages: lang.to_string(),
-                    latency_ms: start.elapsed().as_millis() as i64,
-                });
-            }
+async fn fetch_geo_ipinfo(client: reqwest::Client, start: Instant) -> Option<IpGeoResult> {
+    let resp = client.get("https://ipinfo.io/json").send().await.ok()?;
+    let v = resp.json::<Value>().await.ok()?;
+    let ip = observed_ip(&v["ip"])?;
+    let cc = observed_country(&v["country"]);
+    let (lang, _) = country_code_to_lang(&cc);
+    let (lat, lon) = v["loc"]
+        .as_str()
+        .and_then(|s| s.split_once(','))
+        .map(|(a, b)| (a.parse().unwrap_or(0.0), b.parse().unwrap_or(0.0)))
+        .unwrap_or((0.0, 0.0));
+    Some(IpGeoResult {
+        ip: ip.to_string(),
+        country_name: cc.clone(),
+        country_code: cc,
+        city: v["city"].as_str().unwrap_or("").to_string(),
+        time_zone: v["timezone"]
+            .as_str()
+            .unwrap_or("America/New_York")
+            .to_string(),
+        latitude: lat,
+        longitude: lon,
+        languages: lang.to_string(),
+        latency_ms: start.elapsed().as_millis() as i64,
+    })
+}
+
+async fn fetch_geo_with_client(client: &reqwest::Client, start: Instant) -> Result<IpGeoResult> {
+    // Race all three GeoIP providers concurrently and take the fastest valid response.
+    let mut set = tokio::task::JoinSet::new();
+    set.spawn(fetch_geo_ip_api(client.clone(), start));
+    set.spawn(fetch_geo_ipwho(client.clone(), start));
+    set.spawn(fetch_geo_ipinfo(client.clone(), start));
+
+    while let Some(joined) = set.join_next().await {
+        if let Ok(Some(result)) = joined {
+            set.abort_all();
+            return Ok(result);
         }
     }
 

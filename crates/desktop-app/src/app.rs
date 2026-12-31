@@ -4,15 +4,18 @@
 
 use crate::{
     api::BackendClient,
-    assets::LOGO_SVG_PATH,
+    assets::LOGO_PNG_PATH,
     models::*,
     shell::{LocalAuthStore, WindowBehavior, APP_VERSION},
-    theme::{self, ambient_canvas, glass_btn, glossy_primary_btn, status_pill},
+    theme::{
+        self, ambient_canvas, ghost_btn, ghost_danger_btn, glass_btn, soft_accent_btn, status_pill,
+        v_divider,
+    },
     updater::AppUpdater,
 };
 use fingerbox_host::EmbeddedHost;
 use gpui::{
-    div, prelude::FluentBuilder as _, px, rgb, rgba, svg, Animation, AnimationExt, AppContext,
+    div, prelude::FluentBuilder as _, px, rgb, rgba, Animation, AnimationExt, AppContext,
     Context, Entity, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render,
     SharedString, StatefulInteractiveElement, Styled, Window,
 };
@@ -76,7 +79,6 @@ pub struct FingerBoxApp {
     pub login_require_2fa: bool,
     pub login_busy: bool,
     pub login_error: String,
-    pub login_server_input: Entity<InputState>,
     pub login_user_input: Entity<InputState>,
     pub login_name_input: Entity<InputState>,
     pub login_pass_input: Entity<InputState>,
@@ -168,7 +170,6 @@ impl FingerBoxApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let base_url = api.base_url();
         let update_status = updater.status(0);
 
         let app = Self {
@@ -185,11 +186,6 @@ impl FingerBoxApp {
             login_require_2fa: false,
             login_busy: false,
             login_error: String::new(),
-            login_server_input: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("https://your-server/fingerbox")
-                    .default_value(base_url)
-            }),
             login_user_input: cx.new(|cx| InputState::new(window, cx).placeholder("请输入用户名")),
             login_name_input: cx.new(|cx| InputState::new(window, cx).placeholder("团队/个人昵称")),
             login_pass_input: cx.new(|cx| {
@@ -334,7 +330,6 @@ impl FingerBoxApp {
     // ── Auth actions ────────────────────────────────────────────────────────
 
     pub fn submit_login_or_register(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let server = self.login_server_input.read(cx).value().to_string();
         let username = self.login_user_input.read(cx).value().trim().to_owned();
         let password = self.login_pass_input.read(cx).value().to_string();
         let name = self.login_name_input.read(cx).value().trim().to_owned();
@@ -344,10 +339,7 @@ impl FingerBoxApp {
             cx.notify();
             return;
         }
-        if !server.trim().is_empty() {
-            self.api.set_base_url(&server);
-            self.auth_store.server_url = self.api.base_url();
-        }
+        self.auth_store.server_url = self.api.base_url();
         self.login_busy = true;
         self.login_error.clear();
         cx.notify();
@@ -643,14 +635,25 @@ impl FingerBoxApp {
                             }
                             return Ok(prog);
                         }
-                        std::thread::sleep(Duration::from_millis(250));
+                        std::thread::sleep(Duration::from_millis(80));
                     }
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.opening_browser_ids.remove(&id);
                 match res {
-                    Ok(_) => {
+                    Ok(prog) => {
+                        if let Some(arr) = prog["opened"].as_array() {
+                            for item in arr {
+                                if let Ok(info) = serde_json::from_value::<OpenedWindowInfo>(item.clone()) {
+                                    if !info.id.is_empty()
+                                        && !this.opened_windows.iter().any(|w| w.id == info.id)
+                                    {
+                                        this.opened_windows.push(info);
+                                    }
+                                }
+                            }
+                        }
                         this.notify("浏览器窗口已启动", "success", cx);
                         this.refresh_all_bg(cx);
                     }
@@ -1057,13 +1060,16 @@ impl FingerBoxApp {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    host.invoke("memoryPoolPin", json!({ "windowId": id }), &token, "")
+                    host.invoke("memoryPoolTogglePin", json!({ "windowId": id }), &token, "")
                         .map_err(|e| e.to_string())
                 })
                 .await;
             let _ = this.update(cx, |this, cx| match res {
                 Ok(v) => {
                     let pinned = v["pinned"].as_bool().unwrap_or(false);
+                    if let Ok(ids) = serde_json::from_value::<Vec<String>>(v["pinnedWindowIds"].clone()) {
+                        this.memory_pool.config.pinned_window_ids = ids;
+                    }
                     this.notify(
                         if pinned { "已钉选窗口（防自动休眠）" } else { "已取消钉选" },
                         "info",
@@ -2267,7 +2273,7 @@ impl FingerBoxApp {
         .detach();
     }
 
-    pub fn send_agent_prompt(&mut self, cx: &mut Context<Self>) {
+    pub fn send_agent_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(prompt_ent) = &self.agent_prompt_input else {
             return;
         };
@@ -2275,6 +2281,9 @@ impl FingerBoxApp {
         if prompt.is_empty() || self.agent_running {
             return;
         }
+        self.agent_prompt_input = Some(cx.new(|cx| {
+            InputState::new(window, cx).placeholder("例如：打开 1 号窗口并访问 amazon.com 截图")
+        }));
         self.agent_messages.push(AgentDisplayMessage {
             id: format!("u-{}", self.agent_messages.len()),
             role: "user".into(),
@@ -2372,21 +2381,30 @@ impl FingerBoxApp {
     // ── Chrome: Glossy TopBar + Collapsible Sidebar + Toast Stack ───────────
 
     fn render_topbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let user_label = self
+        let (user_name, user_role, user_initial) = self
             .user
             .as_ref()
             .map(|u| {
-                format!(
-                    "{} · {}",
-                    if u.name.is_empty() { &u.username } else { &u.name },
-                    u.role_badge()
-                )
+                let name = if u.name.is_empty() {
+                    u.username.clone()
+                } else {
+                    u.name.clone()
+                };
+                let initial = name
+                    .chars()
+                    .next()
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_else(|| "U".to_owned());
+                (name, u.role_badge().to_owned(), initial)
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| ("成员".into(), String::new(), "U".into()));
         let kernel_ok = self.kernel.as_ref().is_some_and(|k| k.ready);
+        let has_update = matches!(self.update_status.state.as_str(), "available" | "ready")
+            || (!self.update_status.available_version.is_empty()
+                && self.update_status.available_version != self.update_status.current_version);
 
         div()
-            .h(px(54.))
+            .h(px(52.))
             .w_full()
             .px(px(18.))
             .bg(theme::bg_topbar())
@@ -2403,32 +2421,43 @@ impl FingerBoxApp {
                     .gap(px(10.))
                     .child(
                         div()
-                            .w(px(30.))
-                            .h(px(30.))
-                            .rounded(px(8.))
-                            .shadow(theme::shadow_glow_primary())
-                            .child(svg().path(LOGO_SVG_PATH).w(px(30.)).h(px(30.))),
+                            .w(px(28.))
+                            .h(px(28.))
+                            .rounded(px(7.))
+                            .overflow_hidden()
+                            .child(gpui::img(LOGO_PNG_PATH).w(px(28.)).h(px(28.))),
                     )
                     .child(
                         div()
-                            .text_size(px(15.5))
+                            .text_size(px(15.))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(theme::ink())
                             .child("FingerBox"),
-                    )
-                    .child(status_pill(
-                        format!("Rust GPUI v{APP_VERSION}"),
-                        theme::primary(),
-                        theme::primary_soft(),
-                        None,
-                    )),
+                    ),
             )
-            // Right Actions
+            // Right Actions: 3 clean visual zones (Runtime Status | Tools | Account)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(6.))
+                    // Zone 1: Runtime Status (compact quiet pills)
+                    .child(
+                        div()
+                            .id("top-kernel")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.kernel_modal_open = true;
+                                cx.notify();
+                            }))
+                            .child(if kernel_ok {
+                                theme::live_pill("内核就绪", theme::success(), theme::success_soft())
+                                    .h(px(28.))
+                            } else {
+                                status_pill("配置内核", theme::warning(), theme::warning_soft(), None)
+                                    .h(px(28.))
+                            }),
+                    )
                     .child(
                         div()
                             .id("top-mem")
@@ -2446,45 +2475,66 @@ impl FingerBoxApp {
                                     theme::violet(),
                                     theme::violet_soft(),
                                 )
+                                .h(px(28.))
                             } else {
-                                status_pill(
-                                    format!("常驻 {} 窗", self.opened_windows.len()),
-                                    theme::ink_secondary(),
-                                    theme::surface_subtle(),
-                                    None,
-                                )
+                                div()
+                                    .h(px(28.))
+                                    .px(px(10.))
+                                    .rounded_full()
+                                    .bg(theme::surface_subtle())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(11.5))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme::ink_secondary())
+                                    .hover(|s| s.bg(rgba(0xE2E8F099)).text_color(theme::ink()))
+                                    .child(format!("运行 {} 窗", self.opened_windows.len()))
                             }),
                     )
-                    .child(
-                        div()
-                            .id("top-kernel")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.kernel_modal_open = true;
-                                cx.notify();
-                            }))
-                            .child(if kernel_ok {
-                                theme::live_pill("内核就绪", theme::success(), theme::success_soft())
-                            } else {
-                                status_pill("配置内核", theme::warning(), theme::warning_soft(), None)
-                            }),
-                    )
+                    .child(v_divider())
+                    // Zone 2: Tools (restrained soft-accent AI + borderless ghost actions)
                     .child(
                         div()
                             .id("top-ai")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_ai_drawer(window, cx);
                             }))
-                            .child(glossy_primary_btn("top-ai-in", "✨ AI Agent")),
+                            .child(soft_accent_btn(
+                                "top-ai-in",
+                                "AI Agent",
+                                self.ai_drawer_open,
+                            )),
                     )
                     .child(
                         div()
                             .id("top-upd")
+                            .h(px(30.))
+                            .px(px(10.))
+                            .rounded(px(7.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(5.))
+                            .cursor_pointer()
+                            .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme::ink_secondary())
+                            .hover(|s| s.bg(rgba(0xE2E8F088)).text_color(theme::ink()))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.update_modal_open = true;
                                 cx.notify();
                             }))
-                            .child(glass_btn("top-upd-in", "更新")),
+                            .child("更新")
+                            .when(has_update, |el| {
+                                el.child(
+                                    div()
+                                        .w(px(6.))
+                                        .h(px(6.))
+                                        .rounded_full()
+                                        .bg(theme::primary()),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -2492,20 +2542,54 @@ impl FingerBoxApp {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_feedback_modal(window, cx);
                             }))
-                            .child(glass_btn("top-fb-in", "反馈")),
+                            .child(ghost_btn("top-fb-in", "反馈")),
                     )
+                    .child(v_divider())
+                    // Zone 3: Account avatar + name/role + quiet logout
                     .child(
                         div()
-                            .px(px(10.))
-                            .py(px(5.))
-                            .rounded_full()
-                            .bg(theme::surface_subtle())
-                            .border_1()
-                            .border_color(theme::border_glass())
-                            .text_size(px(12.))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme::ink_secondary())
-                            .child(user_label),
+                            .h(px(30.))
+                            .px(px(6.))
+                            .rounded(px(8.))
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .child(
+                                div()
+                                    .w(px(24.))
+                                    .h(px(24.))
+                                    .rounded_full()
+                                    .bg(theme::primary_soft())
+                                    .border_1()
+                                    .border_color(theme::border_primary_soft())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(11.5))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(theme::primary())
+                                    .child(user_initial),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme::ink())
+                                    .child(user_name),
+                            )
+                            .when(!user_role.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded(px(5.))
+                                        .bg(theme::surface_subtle())
+                                        .text_size(px(10.5))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(theme::ink_muted())
+                                        .child(user_role),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -2513,7 +2597,7 @@ impl FingerBoxApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.logout(cx);
                             }))
-                            .child(glass_btn("top-logout-in", "退出")),
+                            .child(ghost_danger_btn("top-logout-in", "退出")),
                     ),
             )
     }
@@ -2717,7 +2801,7 @@ impl Render for FingerBoxApp {
                             .child(main_body),
                     ),
             )
-            .child(self.render_overlays(window, cx))
+            .when_some(self.render_overlays(window, cx), |el, overlays| el.child(overlays))
             .child(self.render_toasts())
     }
 }

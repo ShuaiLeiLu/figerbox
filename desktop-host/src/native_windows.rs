@@ -977,7 +977,12 @@ fn invoke_with_kernel(
         && plan.fingerprint.as_ref().is_some_and(|fp| {
             fp.is_ip_create_time_zone || fp.is_ip_create_language || fp.is_ip_create_position
         });
-    if !windows.entries.contains_key(id) {
+    let was_closed = !windows.entries.contains_key(id);
+    if was_closed {
+        // Release the global windows mutex during network pre-flight (SSH tunnel, proxy GeoIP,
+        // and team extension sync) so monitor/list/close operations on other windows never stall,
+        // and run proxy check + extension sync in parallel.
+        drop(windows);
         if let Some(proxy) = plan.window_options.proxy.as_ref().filter(|p| p.scheme == Scheme::Ssh) {
             progress("正在连接 SSH 隧道".into());
             let tunnel = crate::proxy_relay::SshTunnel::start(proxy, plan.proxy_credentials.as_ref(), &cancelled)?;
@@ -985,46 +990,117 @@ fn invoke_with_kernel(
             plan.proxy_credentials = None;
             ssh_tunnel = Some(tunnel);
         }
-        if let Some(proxy) = plan.window_options.proxy.as_ref().filter(|_| plan.require_proxy_check || plan.network_guard.is_some() || needs_geo_for_fp) {
-            let result = if let Some(tunnel) = &ssh_tunnel {
-                crate::proxy_check::lookup_ssh(tunnel.port(), &cancelled)
+        let proxy_for_check = plan
+            .window_options
+            .proxy
+            .as_ref()
+            .filter(|_| plan.require_proxy_check || plan.network_guard.is_some() || needs_geo_for_fp);
+        if proxy_for_check.is_none() && (plan.require_proxy_check || guard.enabled()) {
+            return Err(io::Error::other("启动计划缺少待检测的代理"));
+        }
+        let allow_geo_cache = !plan.require_proxy_check && plan.network_guard.is_none();
+        let mut ext_options = WindowOptions::default();
+        let (proxy_result, ext_result) = thread::scope(|s| {
+            let ext_handle = s.spawn(|| {
+                crate::extension::prepare_for_profile(
+                    host,
+                    &request.session,
+                    id,
+                    &mut ext_options,
+                    &cancelled,
+                )
+            });
+            let proxy_res = if let Some(proxy) = proxy_for_check {
+                progress("正在检测代理与扩展".into());
+                Some(if let Some(tunnel) = &ssh_tunnel {
+                    crate::proxy_check::lookup_ssh(tunnel.port(), &cancelled)
+                } else {
+                    let (username, password) = plan
+                        .proxy_credentials
+                        .as_ref()
+                        .map_or(("", ""), |c| (c.username.as_str(), c.password.as_str()));
+                    crate::proxy_check::lookup_with_data_dir_cached(
+                        &host.data_dir,
+                        json!({"proxyType":proxy.scheme,"host":proxy.host,"port":proxy.port,
+                            "proxyUserName":username,"proxyPassword":password}),
+                        &cancelled,
+                        allow_geo_cache,
+                    )
+                })
             } else {
-                let (username, password) = plan.proxy_credentials.as_ref()
-                    .map_or(("", ""), |c| (c.username.as_str(), c.password.as_str()));
-                crate::proxy_check::lookup_with_data_dir(&host.data_dir, json!({"proxyType":proxy.scheme,"host":proxy.host,"port":proxy.port,
-                    "proxyUserName":username,"proxyPassword":password}), &cancelled)
+                progress("正在准备窗口扩展".into());
+                None
             };
-            if cancelled() {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "已取消启动"));
+            let ext_res = ext_handle
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("扩展准备线程异常退出")));
+            (proxy_res, ext_res)
+        });
+        if cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "已取消启动"));
+        }
+        if let Err(err) = ext_result {
+            if err.kind() == io::ErrorKind::Interrupted {
+                return Err(err);
             }
+            eprintln!("无法准备窗口扩展: {err}");
+        } else {
+            plan.window_options
+                .extension_paths
+                .extend(ext_options.extension_paths);
+            plan.window_options
+                .pin_extensions
+                .extend(ext_options.pin_extensions);
+            plan.window_options
+                .unpin_extensions
+                .extend(ext_options.unpin_extensions);
+        }
+        if let (Some(proxy), Some(result)) = (proxy_for_check, proxy_result) {
             match result {
-                Err(e) if plan.require_proxy_check => return Err(io::Error::other(format!("代理连接检测失败，已按环境设置停止打开：{e}"))),
+                Err(e) if plan.require_proxy_check => {
+                    return Err(io::Error::other(format!(
+                        "代理连接检测失败，已按环境设置停止打开：{e}"
+                    )))
+                }
                 Err(_) => (),
                 Ok(geo) => {
                     proxy_checked = true;
-                    guard.verify(&geo.ip, &geo.country_code).map_err(io::Error::other)?;
+                    guard
+                        .verify(&geo.ip, &geo.country_code)
+                        .map_err(io::Error::other)?;
                     if plan.network_guard.is_some() {
                         let payload = json!({
                             "id":id, "ip":geo.ip, "countryCode":geo.country_code, "countryName":geo.country_name,
                             "expected":guard, "proxy":proxy, "proxyAuthTag":plan.proxy_auth_tag
                         });
-                        let saved = host.service_request(&request.session, "/browser/event/last-ip",
-                            Some(with_ordinary_settings(payload, use_ordinary_settings)))?;
+                        let saved = host.service_request(
+                            &request.session,
+                            "/browser/event/last-ip",
+                            Some(with_ordinary_settings(payload, use_ordinary_settings)),
+                        )?;
                         if saved["id"].as_str() != Some(id) {
                             return Err(io::Error::other("服务端未确认此窗口的网络信息"));
                         }
                         if let Some(previous) = &mut guard.previous_ip {
-                            *previous = saved["ip"].as_str().ok_or_else(|| io::Error::other("网络回执缺少 IP"))?.to_owned();
+                            *previous = saved["ip"]
+                                .as_str()
+                                .ok_or_else(|| io::Error::other("网络回执缺少 IP"))?
+                                .to_owned();
                         }
                         if let Some(previous) = &mut guard.previous_country {
-                            *previous = saved["countryCode"].as_str().ok_or_else(|| io::Error::other("网络回执缺少地区"))?.to_owned();
+                            *previous = saved["countryCode"]
+                                .as_str()
+                                .ok_or_else(|| io::Error::other("网络回执缺少地区"))?
+                                .to_owned();
                         }
                     }
                     resolved_geo = Some(geo);
                 }
             }
-        } else if plan.require_proxy_check || guard.enabled() {
-            return Err(io::Error::other("启动计划缺少待检测的代理"));
+        }
+        windows = host.windows.lock().unwrap();
+        if windows.entries.contains_key(id) {
+            return Err(io::Error::other("窗口已在其他操作中启动，请刷新列表"));
         }
     }
     if cancelled() {
@@ -1052,13 +1128,6 @@ fn invoke_with_kernel(
         );
     }
     if !windows.entries.contains_key(id) {
-        progress("正在准备窗口扩展".into());
-        if let Err(err) = crate::extension::prepare_for_profile(host, &request.session, id, &mut plan.window_options, &cancelled) {
-            if err.kind() == io::ErrorKind::Interrupted {
-                return Err(err);
-            }
-            eprintln!("无法准备窗口扩展: {err}");
-        }
         let pure_stealth = plan.window_options.disable_builtin_extensions
             || std::env::var("FINGERBOX_PURE_STEALTH")
                 .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"));

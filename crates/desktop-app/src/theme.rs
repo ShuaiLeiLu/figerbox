@@ -184,34 +184,35 @@ pub fn glass_card() -> Div {
         .shadow(shadow_card())
 }
 
-/// Vibrant glossy primary pill button with specular top highlight & hover sheen.
+/// Clean primary button with uniform 32px height and 8px radius.
 pub fn glossy_primary_btn(id: impl Into<ElementId>, label: impl Into<SharedString>) -> impl IntoElement {
     let label: SharedString = label.into();
     div()
         .id(id)
-        .h(px(34.))
-        .px(px(16.))
-        .rounded_full()
+        .h(px(32.))
+        .px(px(14.))
+        .rounded(px(8.))
         .flex()
         .items_center()
         .justify_center()
+        .flex_shrink_0()
+        .whitespace_nowrap()
         .gap(px(6.))
         .cursor_pointer()
         .bg(linear_gradient(
             180.,
-            linear_color_stop(rgb(0x38BDF8), 0.0),
+            linear_color_stop(rgb(0x3B82F6), 0.0),
             linear_color_stop(rgb(0x2563EB), 1.0),
         ))
         .border_1()
-        .border_color(rgba(0xBAE6FD88))
-        .shadow(shadow_glow_primary())
+        .border_color(rgba(0x1D4ED866))
         .text_color(rgb(0xFFFFFF))
-        .text_size(px(13.))
+        .text_size(px(12.5))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .hover(|s| {
             s.bg(linear_gradient(
                 180.,
-                linear_color_stop(rgb(0x60C8FA), 0.0),
+                linear_color_stop(rgb(0x2563EB), 0.0),
                 linear_color_stop(rgb(0x1D4ED8), 1.0),
             ))
         })
@@ -219,60 +220,154 @@ pub fn glossy_primary_btn(id: impl Into<ElementId>, label: impl Into<SharedStrin
         .child(label)
 }
 
-/// Pearl glass secondary button with subtle border and specular hover lift.
+/// Crisp secondary button with uniform 32px height and 8px radius.
 pub fn glass_btn(id: impl Into<ElementId>, label: impl Into<SharedString>) -> impl IntoElement {
     let label: SharedString = label.into();
     div()
         .id(id)
-        .h(px(34.))
-        .px(px(14.))
-        .rounded(px(10.))
+        .h(px(32.))
+        .px(px(12.))
+        .rounded(px(8.))
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(6.))
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .gap(px(5.))
         .cursor_pointer()
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(rgba(0xFFFFFFFA), 0.0),
-            linear_color_stop(rgba(0xF1F5F9F0), 1.0),
-        ))
+        .bg(rgb(0xFFFFFF))
         .border_1()
         .border_color(border_glass())
         .text_color(ink())
-        .text_size(px(13.))
+        .text_size(px(12.5))
         .font_weight(gpui::FontWeight::MEDIUM)
         .hover(|s| {
-            s.bg(surface_glass_hover())
-                .border_color(rgba(0x3B82F677))
-                .text_color(primary())
+            s.bg(surface_subtle())
+                .border_color(rgba(0x94A3B8CC))
+                .text_color(ink())
         })
         .active(|s| s.opacity(0.85))
         .child(label)
 }
 
-/// Compact glossy danger button.
+/// Compact danger button with uniform 32px height and 8px radius.
 pub fn danger_btn(id: impl Into<ElementId>, label: impl Into<SharedString>) -> impl IntoElement {
     let label: SharedString = label.into();
     div()
         .id(id)
         .h(px(32.))
-        .px(px(13.))
-        .rounded(px(10.))
+        .px(px(12.))
+        .rounded(px(8.))
         .flex()
         .items_center()
         .justify_center()
+        .flex_shrink_0()
+        .whitespace_nowrap()
         .gap(px(5.))
         .cursor_pointer()
         .bg(danger_soft())
         .border_1()
-        .border_color(rgba(0xDC262640))
+        .border_color(rgba(0xDC262638))
         .text_color(danger())
         .text_size(px(12.5))
         .font_weight(gpui::FontWeight::MEDIUM)
-        .hover(|s| s.bg(rgba(0xFEE2E2FF)).border_color(rgba(0xDC262677)))
+        .hover(|s| s.bg(rgba(0xFEE2E2FF)).border_color(rgba(0xDC262670)))
         .active(|s| s.opacity(0.86))
         .child(label)
+}
+
+/// Borderless quiet ghost button for topbar & secondary chrome controls.
+pub fn ghost_btn(id: impl Into<ElementId>, label: impl Into<SharedString>) -> impl IntoElement {
+    let label: SharedString = label.into();
+    div()
+        .id(id)
+        .h(px(30.))
+        .px(px(10.))
+        .rounded(px(7.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .gap(px(5.))
+        .cursor_pointer()
+        .text_color(ink_secondary())
+        .text_size(px(12.5))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .hover(|s| s.bg(rgba(0xE2E8F088)).text_color(ink()))
+        .active(|s| s.opacity(0.82))
+        .child(label)
+}
+
+/// Borderless quiet danger button (e.g. logout) that reveals subtle red tint only on hover.
+pub fn ghost_danger_btn(id: impl Into<ElementId>, label: impl Into<SharedString>) -> impl IntoElement {
+    let label: SharedString = label.into();
+    div()
+        .id(id)
+        .h(px(30.))
+        .px(px(10.))
+        .rounded(px(7.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .text_color(ink_muted())
+        .text_size(px(12.5))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .hover(|s| s.bg(danger_soft()).text_color(danger()))
+        .active(|s| s.opacity(0.82))
+        .child(label)
+}
+
+/// Restrained soft-accent chip button for topbar utilities (e.g. AI Agent drawer toggle).
+pub fn soft_accent_btn(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> impl IntoElement {
+    let label: SharedString = label.into();
+    let el = div()
+        .id(id)
+        .h(px(30.))
+        .px(px(11.))
+        .rounded(px(7.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .gap(px(5.))
+        .cursor_pointer()
+        .border_1()
+        .text_size(px(12.5))
+        .font_weight(gpui::FontWeight::SEMIBOLD);
+    if active {
+        el.bg(primary())
+            .border_color(primary())
+            .text_color(rgb(0xFFFFFF))
+            .hover(|s| s.bg(primary_deep()))
+            .active(|s| s.opacity(0.88))
+            .child(label)
+    } else {
+        el.bg(primary_soft())
+            .border_color(border_primary_soft())
+            .text_color(primary())
+            .hover(|s| s.bg(rgba(0xDBEAFEFA)).border_color(rgba(0x2563EB66)))
+            .active(|s| s.opacity(0.86))
+            .child(label)
+    }
+}
+
+/// Subtle 1px vertical hairline divider for grouping topbar zones.
+pub fn v_divider() -> Div {
+    div()
+        .w(px(1.))
+        .h(px(16.))
+        .mx(px(2.))
+        .bg(rgba(0xCBD5E1AA))
+        .flex_shrink_0()
 }
 
 /// Status badge pill.
@@ -294,6 +389,9 @@ pub fn status_pill(
         .border_color(fg.opacity(0.24))
         .flex()
         .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .whitespace_nowrap()
         .gap(px(6.))
         .text_size(px(11.5))
         .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -329,6 +427,9 @@ pub fn live_pill(label: impl Into<SharedString>, fg: Hsla, bg: Hsla) -> Div {
         .border_color(fg.opacity(0.24))
         .flex()
         .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .whitespace_nowrap()
         .gap(px(6.))
         .text_size(px(11.5))
         .font_weight(gpui::FontWeight::SEMIBOLD)

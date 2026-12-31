@@ -16,26 +16,40 @@ impl FingerBoxApp {
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .when(self.profile_modal.is_some(), |el| {
-                el.child(self.render_profile_modal(window, cx))
-            })
-            .when(self.batch_create_modal.is_some(), |el| {
-                el.child(self.render_batch_create_modal(cx))
-            })
-            .when(self.kernel_modal_open, |el| {
-                el.child(self.render_kernel_modal(cx))
-            })
-            .when(self.update_modal_open, |el| {
-                el.child(self.render_update_modal(cx))
-            })
-            .when(self.feedback_modal.is_some(), |el| {
-                el.child(self.render_feedback_modal(cx))
-            })
-            .when(self.ai_drawer_open, |el| {
-                el.child(self.render_ai_agent_drawer(cx))
-            })
+    ) -> Option<gpui::Div> {
+        let has_overlay = self.profile_modal.is_some()
+            || self.batch_create_modal.is_some()
+            || self.kernel_modal_open
+            || self.update_modal_open
+            || self.feedback_modal.is_some()
+            || self.ai_drawer_open;
+        if !has_overlay {
+            return None;
+        }
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .size_full()
+                .when(self.profile_modal.is_some(), |el| {
+                    el.child(self.render_profile_modal(window, cx))
+                })
+                .when(self.batch_create_modal.is_some(), |el| {
+                    el.child(self.render_batch_create_modal(cx))
+                })
+                .when(self.kernel_modal_open, |el| {
+                    el.child(self.render_kernel_modal(cx))
+                })
+                .when(self.update_modal_open, |el| {
+                    el.child(self.render_update_modal(cx))
+                })
+                .when(self.feedback_modal.is_some(), |el| {
+                    el.child(self.render_feedback_modal(cx))
+                })
+                .when(self.ai_drawer_open, |el| {
+                    el.child(self.render_ai_agent_drawer(cx))
+                }),
+        )
     }
 
     fn modal_backdrop(id: &'static str, card: gpui::Div) -> impl IntoElement {
@@ -43,6 +57,8 @@ impl FingerBoxApp {
             .id(id)
             .absolute()
             .inset_0()
+            .size_full()
+            .p(px(24.))
             .bg(rgba(0x0F172A66))
             .flex()
             .items_center()
@@ -357,7 +373,7 @@ impl FingerBoxApp {
                             .text_size(px(17.))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(theme::ink())
-                            .child("客户端签名在线更新"),
+                            .child("客户端版本与更新"),
                     )
                     .child(status_pill(
                         format!("v{}", st.current_version),
@@ -372,7 +388,7 @@ impl FingerBoxApp {
                     .text_size(px(13.))
                     .text_color(theme::ink_secondary())
                     .child(if st.message.is_empty() {
-                        "点击“检查更新”校验 Ed25519 签名清单".to_owned()
+                        "点击“检查更新”获取最新版本".to_owned()
                     } else {
                         st.message.clone()
                     }),
@@ -507,7 +523,14 @@ impl FingerBoxApp {
     }
 
     fn render_ai_agent_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut msg_list = div().flex_1().flex().flex_col().gap(px(10.)).overflow_hidden();
+        let mut msg_list = div()
+            .id("ai-msg-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(10.));
         if self.agent_messages.is_empty() {
             msg_list = msg_list.child(
                 div()
@@ -518,7 +541,7 @@ impl FingerBoxApp {
                     .border_color(theme::border_primary_soft())
                     .text_size(px(12.5))
                     .text_color(theme::ink_secondary())
-                    .child("我是内置在纯 Rust 引擎中的 AI Agent 助手，可直接调用本机 CDP / MCP 工具操控浏览器窗口、抓图、填表与执行自动化流程。"),
+                    .child("我是 FingerBox 内置的 AI Agent 助手，可直接调用本机浏览器自动化与 MCP 工具操控窗口、抓图、填表与执行流程。"),
             );
         } else {
             for msg in &self.agent_messages {
@@ -547,9 +570,18 @@ impl FingerBoxApp {
             .id("ai-drawer-backdrop")
             .absolute()
             .inset_0()
+            .size_full()
             .bg(rgba(0x0F172A40))
             .flex()
-            .justify_end()
+            .child(
+                div()
+                    .id("ai-drawer-dismiss")
+                    .flex_1()
+                    .h_full()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_ai_drawer(window, cx);
+                    })),
+            )
             .child(
                 glass_card()
                     .w(px(440.))
@@ -612,8 +644,8 @@ impl FingerBoxApp {
                                 .child(
                                     div()
                                         .id("ai-send")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.send_agent_prompt(cx);
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.send_agent_prompt(window, cx);
                                         }))
                                         .child(glossy_primary_btn("ai-send-in", "发送")),
                                 ),

@@ -634,8 +634,9 @@ fn cmd_dist(args: &[String]) -> Result<()> {
     // 1. Ensure crisp icons exist
     cmd_generate_icons(&[])?;
 
-    // 2. Build pure-Rust desktop-app and fingerbox-host binaries
+    // 2. Build pure-Rust desktop-app and fingerbox-host binaries (baking version into binary)
     let status = Command::new("cargo")
+        .env("FINGERBOX_VERSION_OVERRIDE", &version)
         .args(["build", "--release", "-p", "fingerbox-desktop", "-p", "fingerbox-host"])
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
@@ -669,7 +670,7 @@ fn cmd_dist(args: &[String]) -> Result<()> {
     }
 
     let (bytes, sha256) = sha256_file(&archive_path)?;
-    let installer_json = json!({
+    let mut installer_json = json!({
         "version": version,
         "platform": platform,
         "architecture": arch,
@@ -678,6 +679,14 @@ fn cmd_dist(args: &[String]) -> Result<()> {
         "bytes": bytes,
         "sha256": sha256,
     });
+
+    // On Linux, also package a Debian .deb installer (/opt/fingerbox) compatible with
+    // existing .deb installations (v1.0.48+) and Ubuntu 24.04 AppArmor userns sandboxing.
+    if platform == "linux" {
+        let deb_meta = package_linux_deb(&stage_dir, &out_dir, &version, arch)?;
+        installer_json["deb"] = deb_meta;
+    }
+
     fs::write(
         out_dir.join("installer.json"),
         serde_json::to_string_pretty(&installer_json)? + "\n",
@@ -688,6 +697,187 @@ fn cmd_dist(args: &[String]) -> Result<()> {
         bytes
     );
     Ok(())
+}
+
+fn build_linux_apparmor_profile() -> &'static str {
+    "# Allow FingerBox managed Chromium kernels to use unprivileged user\n\
+     # namespaces under Ubuntu 23.10+ AppArmor restrictions.\n\
+     \n\
+     abi <abi/4.0>,\n\
+     include <tunables/global>\n\
+     \n\
+     profile fingerbox-chrome /{home/*/.config/FingerBox,root/.config/FingerBox,opt/fingerbox}/**/{chrome,chromium,chrome-wrapper} flags=(unconfined) {\n\
+     \x20 userns,\n\
+     \n\
+     \x20 include if exists <local/fingerbox-chrome>\n\
+     }\n"
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn set_mode(_path: &Path, _mode: u32) -> Result<()> {
+    Ok(())
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let target = dst.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir_all(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+fn dir_size_bytes(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                total += dir_size_bytes(&p);
+            } else if let Ok(meta) = p.metadata() {
+                total += meta.len();
+            }
+        }
+    }
+    total
+}
+
+fn package_linux_deb(stage_dir: &Path, out_dir: &Path, version: &str, arch: &str) -> Result<Value> {
+    let deb_arch = match arch {
+        "amd64" | "x64" => "amd64",
+        "arm64" | "aarch64" => "arm64",
+        other => bail!("不支持的 Debian 架构: {other}"),
+    };
+    let deb_root = out_dir.join(format!(".deb-stage-{version}-{deb_arch}"));
+    let _ = fs::remove_dir_all(&deb_root);
+
+    let debian_dir = deb_root.join("DEBIAN");
+    let opt_dir = deb_root.join("opt/fingerbox");
+    let runtime_dir = opt_dir.join("runtime");
+    let apps_dir = deb_root.join("usr/share/applications");
+    let icon_dir = deb_root.join("usr/share/icons/hicolor/512x512/apps");
+    let usr_bin_dir = deb_root.join("usr/bin");
+
+    fs::create_dir_all(&debian_dir)?;
+    fs::create_dir_all(&runtime_dir)?;
+    fs::create_dir_all(&apps_dir)?;
+    fs::create_dir_all(&icon_dir)?;
+    fs::create_dir_all(&usr_bin_dir)?;
+
+    copy_dir_all(stage_dir, &opt_dir)?;
+    set_mode(&opt_dir.join("fingerbox"), 0o755)?;
+    let host_bin = opt_dir.join("bin/fingerbox-host");
+    if host_bin.is_file() {
+        set_mode(&host_bin, 0o755)?;
+    }
+
+    let apparmor_path = runtime_dir.join("fingerbox-chrome.apparmor");
+    fs::write(&apparmor_path, build_linux_apparmor_profile())?;
+    set_mode(&apparmor_path, 0o644)?;
+
+    let icon_src = stage_dir.join("icon.png");
+    if icon_src.is_file() {
+        fs::copy(&icon_src, icon_dir.join("fingerbox.png"))?;
+        set_mode(&icon_dir.join("fingerbox.png"), 0o644)?;
+    }
+
+    let desktop_entry = "[Desktop Entry]\n\
+        Type=Application\n\
+        Name=FingerBox\n\
+        Exec=/opt/fingerbox/fingerbox\n\
+        Icon=fingerbox\n\
+        Categories=Utility;\n\
+        Terminal=false\n\
+        StartupWMClass=fingerbox\n";
+    let desktop_path = apps_dir.join("fingerbox.desktop");
+    fs::write(&desktop_path, desktop_entry)?;
+    set_mode(&desktop_path, 0o644)?;
+
+    #[cfg(unix)]
+    {
+        let _ = std::os::unix::fs::symlink("/opt/fingerbox/fingerbox", usr_bin_dir.join("fingerbox"));
+    }
+
+    let installed_kb = (dir_size_bytes(&deb_root) / 1024).max(1);
+    let clean_ver = version.trim().trim_start_matches('v');
+    let control = format!(
+        "Package: fingerbox\n\
+         Version: {clean_ver}\n\
+         Section: utils\n\
+         Priority: optional\n\
+         Architecture: {deb_arch}\n\
+         Installed-Size: {installed_kb}\n\
+         Maintainer: FingerBox\n\
+         Depends: libc6, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, xz-utils, libnss3, libgbm1, libasound2 | libasound2t64\n\
+         Description: FingerBox\n\
+         \x20 100% Pure Rust multi-profile anti-detect fingerprint browser.\n"
+    );
+    fs::write(debian_dir.join("control"), control)?;
+
+    let postinst = "#!/bin/sh\n\
+        set -e\n\
+        if [ \"$1\" = \"configure\" ] && [ -e /etc/apparmor.d/abi/4.0 ] && [ -d /etc/apparmor.d ] && [ -f /opt/fingerbox/runtime/fingerbox-chrome.apparmor ]; then\n\
+        \x20 install -m 0644 /opt/fingerbox/runtime/fingerbox-chrome.apparmor /etc/apparmor.d/fingerbox-chrome\n\
+        \x20 if command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ]; then\n\
+        \x20   apparmor_parser -r -T -W /etc/apparmor.d/fingerbox-chrome || true\n\
+        \x20 fi\n\
+        fi\n";
+    let postinst_path = debian_dir.join("postinst");
+    fs::write(&postinst_path, postinst)?;
+    set_mode(&postinst_path, 0o755)?;
+
+    let postrm = "#!/bin/sh\n\
+        set -e\n\
+        if [ \"$1\" = \"remove\" ] || [ \"$1\" = \"purge\" ]; then\n\
+        \x20 if [ -f /etc/apparmor.d/fingerbox-chrome ]; then\n\
+        \x20   if command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ]; then\n\
+        \x20     apparmor_parser -R /etc/apparmor.d/fingerbox-chrome || true\n\
+        \x20   fi\n\
+        \x20   rm -f /etc/apparmor.d/fingerbox-chrome\n\
+        \x20 fi\n\
+        fi\n";
+    let postrm_path = debian_dir.join("postrm");
+    fs::write(&postrm_path, postrm)?;
+    set_mode(&postrm_path, 0o755)?;
+
+    let deb_name = format!("fingerbox-{clean_ver}-linux-{deb_arch}.deb");
+    let deb_path = out_dir.join(&deb_name);
+    let status = Command::new("dpkg-deb")
+        .args(["--root-owner-group", "-b"])
+        .arg(&deb_root)
+        .arg(&deb_path)
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .context("执行 dpkg-deb 打包 Linux .deb 失败")?;
+    let _ = fs::remove_dir_all(&deb_root);
+    if !status.success() {
+        bail!("dpkg-deb 打包失败 (exit={:?})", status.code());
+    }
+
+    let (deb_bytes, deb_sha256) = sha256_file(&deb_path)?;
+    println!(
+        "Packaged Linux Debian installer -> {} ({} bytes, sha256={deb_sha256})",
+        deb_path.display(),
+        deb_bytes
+    );
+    Ok(json!({
+        "file": deb_name,
+        "bytes": deb_bytes,
+        "sha256": deb_sha256,
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -827,7 +1017,12 @@ mod tests {
                 "kind": "tar.gz",
                 "file": "fingerbox-1.2.3-linux-amd64.tar.gz",
                 "bytes": 12345,
-                "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "deb": {
+                    "file": "fingerbox-1.2.3-linux-amd64.deb",
+                    "bytes": 23456,
+                    "sha256": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+                }
             }))
             .unwrap(),
         )
@@ -851,11 +1046,52 @@ mod tests {
 
         let manifest: Value = serde_json::from_slice(&fs::read(&out_path).unwrap()).unwrap();
         assert_eq!(manifest["version"], "1.2.3");
-        assert_eq!(manifest["artifacts"].as_array().unwrap().len(), 1);
+        let artifacts = manifest["artifacts"].as_array().unwrap();
+        assert_eq!(artifacts.len(), 2);
+        assert_eq!(artifacts[0]["kind"], "deb");
         assert_eq!(
-            manifest["artifacts"][0]["url"],
+            artifacts[0]["url"],
+            "https://github.com/ShuaiLeiLu/figerbox/releases/download/v1.2.3/fingerbox-1.2.3-linux-amd64.deb"
+        );
+        assert_eq!(artifacts[1]["kind"], "tar.gz");
+        assert_eq!(
+            artifacts[1]["url"],
             "https://github.com/ShuaiLeiLu/figerbox/releases/download/v1.2.3/fingerbox-1.2.3-linux-amd64.tar.gz"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn package_linux_deb_creates_valid_debian_package() {
+        if Command::new("dpkg-deb").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = scratch_dir("deb");
+        let stage = dir.join("stage");
+        fs::create_dir_all(stage.join("bin")).unwrap();
+        fs::write(stage.join("fingerbox"), b"#!/bin/sh\necho ok\n").unwrap();
+        fs::write(stage.join("bin/fingerbox-host"), b"#!/bin/sh\necho host\n").unwrap();
+        fs::write(stage.join("production.json"), b"{}").unwrap();
+        fs::write(stage.join("icon.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+
+        let meta = package_linux_deb(&stage, &dir, "1.0.56", "arm64").unwrap();
+        assert_eq!(meta["file"], "fingerbox-1.0.56-linux-arm64.deb");
+        assert!(meta["bytes"].as_u64().unwrap() > 100);
+        assert_eq!(meta["sha256"].as_str().unwrap().len(), 64);
+
+        let deb_path = dir.join("fingerbox-1.0.56-linux-arm64.deb");
+        let contents = Command::new("dpkg-deb")
+            .args(["-c"])
+            .arg(&deb_path)
+            .output()
+            .unwrap();
+        assert!(contents.status.success());
+        let listing = String::from_utf8_lossy(&contents.stdout);
+        assert!(listing.contains("./opt/fingerbox/fingerbox"));
+        assert!(listing.contains("./opt/fingerbox/bin/fingerbox-host"));
+        assert!(listing.contains("./opt/fingerbox/runtime/fingerbox-chrome.apparmor"));
+        assert!(listing.contains("./usr/share/applications/fingerbox.desktop"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

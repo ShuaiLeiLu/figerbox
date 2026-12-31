@@ -369,7 +369,7 @@ impl FingerBoxApp {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(theme::ink())
                                     .child(format!(
-                                        "FingerBox v{}（100% Pure Rust GPUI 原生版）",
+                                        "FingerBox v{}",
                                         crate::shell::APP_VERSION
                                     )),
                             )

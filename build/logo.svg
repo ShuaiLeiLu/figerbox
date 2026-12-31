@@ -1,51 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="fb_bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0EA5E9" />
-      <stop offset="48%" stop-color="#2563EB" />
-      <stop offset="100%" stop-color="#1E1B4B" />
-    </linearGradient>
-    <linearGradient id="fb_gloss" x1="12" y1="5" x2="46" y2="34" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34" />
-      <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.06" />
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
-    </linearGradient>
-    <linearGradient id="fb_rim" x1="10" y1="4" x2="54" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#E0F2FE" stop-opacity="0.78" />
-      <stop offset="50%" stop-color="#93C5FD" stop-opacity="0.22" />
-      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.40" />
-    </linearGradient>
-    <linearGradient id="fb_core" x1="32" y1="29" x2="32" y2="45" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#A5F3FC" />
-      <stop offset="100%" stop-color="#38BDF8" />
+    <linearGradient id="fb_bg" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#1D4ED8" />
     </linearGradient>
   </defs>
 
-  <!-- Minimalist Apple-grade Squircle Box -->
-  <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#fb_bg)" />
-  <rect x="4.75" y="4.75" width="54.5" height="54.5" rx="15.25" stroke="url(#fb_rim)" stroke-width="1.5" />
+  <!-- Clean minimalist rounded square -->
+  <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#fb_bg)" />
 
-  <!-- Subtle diagonal specular glass sheen -->
-  <path d="M20 4.75H44C52.4 4.75 59.25 11.6 59.25 20V24.5C47 29.5 23 31 4.75 25V20C4.75 11.6 11.6 4.75 20 4.75Z" fill="url(#fb_gloss)" />
-
-  <!-- 3 ultra-clean concentric geometric strokes: Box aperture + Biometric ridge + Core pulse -->
-  <path
-    d="M18 37V29C18 21.27 24.27 15 32 15C39.73 15 46 21.27 46 29V36C46 41.6 42.6 46 37.8 47.9"
-    stroke="#FFFFFF"
-    stroke-width="3.4"
-    stroke-linecap="round"
-    stroke-opacity="0.96"
-  />
-  <path
-    d="M25 43.5V29C25 25.13 28.13 22 32 22C35.87 22 39 25.13 39 29V35.5C39 38.4 37.9 40.9 36.2 42.6"
-    stroke="#E0F2FE"
-    stroke-width="3.2"
-    stroke-linecap="round"
-  />
-  <path
-    d="M32 30.5V43.5"
-    stroke="url(#fb_core)"
-    stroke-width="3.6"
-    stroke-linecap="round"
-  />
+  <!-- Simple geometric F + Box mark (3 crisp primitives) -->
+  <rect x="19" y="17" width="26" height="7" rx="3.5" fill="#FFFFFF" />
+  <rect x="19" y="17" width="7" height="30" rx="3.5" fill="#FFFFFF" />
+  <rect x="19" y="29.5" width="19" height="7" rx="3.5" fill="#FFFFFF" />
+  <rect x="38" y="40" width="7" height="7" rx="3.5" fill="#BFDBFE" />
 </svg>

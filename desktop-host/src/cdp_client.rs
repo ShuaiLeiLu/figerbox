@@ -20,7 +20,7 @@ pub fn wait_for_cdp(
     let version_url = format!("{http_endpoint}/json/version");
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_millis(800))
+        .timeout(Duration::from_millis(500))
         .build()
         .map_err(io::Error::other)?;
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -42,7 +42,7 @@ pub fn wait_for_cdp(
         if Instant::now() >= deadline {
             return Err(io::Error::other("等待 Chromium 调试接口超时"));
         }
-        thread::sleep(Duration::from_millis(120));
+        thread::sleep(Duration::from_millis(40));
     }
 }
 

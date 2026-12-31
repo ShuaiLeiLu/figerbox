@@ -1,13 +1,13 @@
-//! Glossy Login & Registration experience with Saved Accounts quick-switch,
-//! custom server address, and 2FA TOTP step.
+//! Glossy Login & Registration experience with Saved Accounts quick-switch
+//! and 2FA TOTP step.
 
 use crate::{
     app::FingerBoxApp,
-    assets::LOGO_SVG_PATH,
+    assets::LOGO_PNG_PATH,
     theme::{self, glass_card, glossy_primary_btn, ink, ink_muted, ink_secondary, primary},
 };
 use gpui::{
-    div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, rgb, rgba, svg,
+    div, img, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, rgb, rgba,
     Animation, AnimationExt, Context, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window,
 };
@@ -63,8 +63,9 @@ impl FingerBoxApp {
                                     .w(px(62.))
                                     .h(px(62.))
                                     .rounded(px(16.))
+                                    .overflow_hidden()
                                     .shadow(theme::shadow_glow_primary())
-                                    .child(svg().path(LOGO_SVG_PATH).w(px(62.)).h(px(62.))),
+                                    .child(img(LOGO_PNG_PATH).w(px(62.)).h(px(62.))),
                             )
                             .child(
                                 div()
@@ -77,7 +78,7 @@ impl FingerBoxApp {
                                 div()
                                     .text_size(px(12.5))
                                     .text_color(ink_muted())
-                                    .child("100% Pure Rust 原生高性能指纹浏览器工作台"),
+                                    .child("多环境隔离指纹浏览器工作台"),
                             ),
                     )
                     // Mode Tabs (Login / Register)
@@ -184,19 +185,6 @@ impl FingerBoxApp {
                             .flex()
                             .flex_col()
                             .gap(px(12.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(4.))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .text_color(ink_secondary())
-                                            .child("服务端地址"),
-                                    )
-                                    .child(Input::new(&self.login_server_input).cleanable(true)),
-                            )
                             .child(
                                 div()
                                     .flex()

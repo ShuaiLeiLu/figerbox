@@ -47,7 +47,7 @@ impl FingerBoxApp {
                                 .map(|u| if u.name.is_empty() { u.username.as_str() } else { u.name.as_str() })
                                 .unwrap_or("成员")
                         ),
-                        "纯 Rust GPUI 引擎实时驱动 · 多环境隔离、代理桥接与 CDP 自动化总览",
+                        "多环境隔离、代理桥接与自动化工作台总览",
                     ))
                     .child(
                         div()

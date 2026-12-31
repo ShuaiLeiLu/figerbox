@@ -14,6 +14,7 @@ use fingerbox_host::{
 };
 use rustix::fs::{self as at, AtFlags, FileType, Mode, OFlags};
 use std::{
+    collections::HashSet,
     ffi::{CStr, OsStr},
     fs::File,
     io::{self, Read, Write},
@@ -23,15 +24,21 @@ use std::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::{ffi::OsStrExt, fs::MetadataExt, net::UnixStream, process::ExitStatusExt},
     },
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, ChildStderr, Command, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
-        mpsc, OnceLock,
+        mpsc, Mutex, OnceLock,
     },
     thread,
     time::{Duration, Instant},
 };
+
+#[cfg(target_os = "linux")]
+fn sandbox_fallback_kernels() -> &'static Mutex<HashSet<PathBuf>> {
+    static KERNELS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    KERNELS.get_or_init(|| Mutex::new(HashSet::new()))
+}
 
 pub(super) fn profile_in_use(path: &Path) -> bool {
     match directory(path, false) {
@@ -295,6 +302,8 @@ pub(super) struct ProfileProcess {
     child: Child,
     profile: File,
     stderr: Option<ChildStderr>,
+    #[cfg(target_os = "linux")]
+    kernel_path: PathBuf,
     #[cfg(target_os = "linux")]
     fallback_command: Option<Command>,
 }
@@ -594,6 +603,15 @@ impl ProfileProcess {
         if options.manual_tab_env.is_some() && tab_registration::register(&profile).is_err() {
             command.env_remove(fingerbox_host::window_options::MANUAL_TAB_ENV);
         }
+        #[cfg(target_os = "linux")]
+        let cached_no_sandbox = sandbox_fallback_kernels()
+            .lock()
+            .ok()
+            .is_some_and(|set| set.contains(kernel));
+        #[cfg(target_os = "linux")]
+        if cached_no_sandbox && !command.get_args().any(|arg| arg == "--no-sandbox") {
+            command.arg("--no-sandbox");
+        }
         let (child, stderr) = spawn_with_stderr(&mut command)?;
         #[cfg(target_os = "linux")]
         let fallback_command =
@@ -602,6 +620,8 @@ impl ProfileProcess {
             child,
             profile,
             stderr,
+            #[cfg(target_os = "linux")]
+            kernel_path: kernel.to_path_buf(),
             #[cfg(target_os = "linux")]
             fallback_command,
         })
@@ -812,6 +832,9 @@ impl ProfileProcess {
                 #[cfg(target_os = "linux")]
                 if is_sandbox_failure(&stderr_text) {
                     if let Some(mut fallback) = self.fallback_command.take() {
+                        if let Ok(mut set) = sandbox_fallback_kernels().lock() {
+                            set.insert(self.kernel_path.clone());
+                        }
                         remove_stale_singleton_files(&self.profile, Some(pid));
                         self.stderr = None;
                         if cancelled() {
@@ -856,7 +879,7 @@ impl ProfileProcess {
             if Instant::now() >= until {
                 return Err(io::Error::other("等待本机内核取得资料目录超时"));
             }
-            thread::sleep(Duration::from_millis(50));
+            thread::sleep(Duration::from_millis(20));
         }
     }
 

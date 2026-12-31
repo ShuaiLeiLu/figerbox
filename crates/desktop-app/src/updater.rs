@@ -273,17 +273,26 @@ impl AppUpdater {
         if compare_semver(&manifest.version, &self.current_ver)? <= 0 {
             return Ok((manifest, None));
         }
-        let art = manifest
-            .artifacts
-            .iter()
-            .find(|a| a.platform == self.platform && a.arch == self.arch)
-            .cloned()
-            .ok_or_else(|| format!("缺少适配当前系统架构的安装包 ({}/{})", self.platform, self.arch))?;
-        if art.bytes == 0 || art.bytes > MAX_ARTIFACT_BYTES || art.sha256.len() != 64 {
-            return Err("更新包元数据校验失败".into());
-        }
-        validate_url(&art.url)?;
+        let preferred = self.preferred_artifact_kind();
+        let art = select_artifact(
+            &manifest.artifacts,
+            &self.platform,
+            &self.arch,
+            preferred,
+        )?;
         Ok((manifest, Some(art)))
+    }
+
+    fn preferred_artifact_kind(&self) -> Option<&'static str> {
+        if self.platform != "linux" {
+            return None;
+        }
+        let install_dir = self.exe_path.parent();
+        let system_install = install_dir.is_some_and(|dir| {
+            let s = dir.to_string_lossy();
+            s.starts_with("/opt/") || s.starts_with("/usr/") || !dir_is_writable(dir)
+        }) || is_dpkg_owned(&self.exe_path);
+        Some(if system_install { "deb" } else { "tar.gz" })
     }
 
     pub fn download(&self, running_browsers: usize) -> Result<AppUpdateStatus, String> {
@@ -408,7 +417,35 @@ impl AppUpdater {
         }
         verify_file_sha256(&staged, art.bytes, &art.sha256)?;
 
-        // Copy current pure-Rust binary to a temp helper and spawn it detached.
+        let install_dir = self
+            .exe_path
+            .parent()
+            .ok_or_else(|| "无法定位安装目录".to_owned())?;
+
+        // Pre-flight permission & elevation check BEFORE quitting the running app.
+        if art.kind == "deb" {
+            if !cfg!(target_os = "linux") {
+                return Err("当前平台不支持 .deb 安装包".into());
+            }
+            if !is_root() && !command_exists("pkexec") {
+                return Err(format!(
+                    "安装 .deb 更新包需要管理员权限（未找到 pkexec），请手动执行：sudo dpkg -i \"{}\"",
+                    staged.display()
+                ));
+            }
+        } else if art.kind == "tar.gz" {
+            if !dir_is_writable(install_dir) && !is_root() && !command_exists("pkexec") {
+                return Err(format!(
+                    "当前安装目录不可写（{}）且未找到 pkexec 提权工具，请使用管理员权限或改用用户目录便携版更新",
+                    install_dir.display()
+                ));
+            }
+        } else {
+            return Err(format!("暂不支持就地安装的更新包类型：{}", art.kind));
+        }
+
+        // Copy current pure-Rust binary to a temp helper and spawn it detached as the regular user
+        // (elevating via pkexec only for the privileged install step so relaunch preserves desktop env).
         let helper_path = env::temp_dir().join(format!(
             "fingerbox-updater-{}{}",
             std::process::id(),
@@ -416,10 +453,8 @@ impl AppUpdater {
         ));
         fs::copy(&self.exe_path, &helper_path)
             .map_err(|e| format!("无法准备更新助手：{e}"))?;
-        let install_dir = self
-            .exe_path
-            .parent()
-            .ok_or_else(|| "无法定位安装目录".to_owned())?;
+        ensure_executable(&helper_path)
+            .map_err(|e| format!("无法设置更新助手可执行权限：{e}"))?;
         let err_log = self.data_dir.join("updates").join("last-install-error.txt");
 
         Command::new(&helper_path)
@@ -442,11 +477,27 @@ impl AppUpdater {
     }
 }
 
-/// Runs when invoked as `fingerbox --apply-staged-update <pid> <staged> <kind> <install_dir> <exe> <err_log>`
+/// Runs when invoked as:
+/// - `fingerbox --version`
+/// - `fingerbox --install-tar-root <staged> <install_dir>` (privileged helper invoked via `pkexec`)
+/// - `fingerbox --apply-staged-update <pid> <staged> <kind> <install_dir> <exe> <err_log>`
 pub fn run_cli_if_requested() -> bool {
     let args: Vec<String> = env::args().collect();
     if args.get(1).map(String::as_str) == Some("--version") {
         println!("{}", crate::shell::APP_VERSION);
+        return true;
+    }
+    if args.get(1).map(String::as_str) == Some("--install-tar-root") {
+        if args.len() < 4 {
+            eprintln!("missing arguments for --install-tar-root");
+            std::process::exit(2);
+        }
+        let staged = PathBuf::from(&args[2]);
+        let install_dir = PathBuf::from(&args[3]);
+        if let Err(err) = apply_tar_gz(&staged, &install_dir) {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
         return true;
     }
     if args.get(1).map(String::as_str) != Some("--apply-staged-update") {
@@ -469,10 +520,20 @@ pub fn run_cli_if_requested() -> bool {
     }
 
     let res: io::Result<()> = match kind.as_str() {
-        "tar.gz" => apply_tar_gz(&staged, &install_dir),
+        "deb" => apply_deb(&staged),
+        "tar.gz" => {
+            if dir_is_writable(&install_dir) || is_root() {
+                apply_tar_gz(&staged, &install_dir)
+            } else {
+                apply_tar_gz_elevated(&staged, &install_dir)
+            }
+        }
         _ => Err(io::Error::other(format!("暂不支持就地安装的更新包类型：{kind}"))),
     };
     if let Err(err) = res {
+        if let Some(p) = err_log.parent() {
+            let _ = fs::create_dir_all(p);
+        }
         let _ = fs::write(&err_log, err.to_string());
     } else if env::var("FINGERBOX_UPDATE_NO_RELAUNCH").as_deref() != Ok("1") {
         let _ = Command::new(&exe_path).spawn();
@@ -480,40 +541,178 @@ pub fn run_cli_if_requested() -> bool {
     true
 }
 
+fn apply_deb(deb_path: &Path) -> io::Result<()> {
+    let output = if is_root() {
+        Command::new("dpkg").arg("-i").arg(deb_path).output()?
+    } else {
+        Command::new("pkexec")
+            .arg("dpkg")
+            .arg("-i")
+            .arg(deb_path)
+            .output()?
+    };
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(io::Error::other(if stderr.is_empty() {
+            format!("dpkg 安装更新失败（exit={:?}），已保留原版本", output.status.code())
+        } else {
+            format!("dpkg 安装更新失败：{stderr}")
+        }));
+    }
+    Ok(())
+}
+
+fn apply_tar_gz_elevated(archive: &Path, install_dir: &Path) -> io::Result<()> {
+    let helper = env::current_exe()?;
+    let output = Command::new("pkexec")
+        .arg(&helper)
+        .arg("--install-tar-root")
+        .arg(archive)
+        .arg(install_dir)
+        .output()?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(io::Error::other(if stderr.is_empty() {
+            format!("管理员权限安装更新失败（exit={:?}）", output.status.code())
+        } else {
+            format!("管理员权限安装更新失败：{stderr}")
+        }));
+    }
+    Ok(())
+}
+
 fn apply_tar_gz(archive: &Path, install_dir: &Path) -> io::Result<()> {
     let f = File::open(archive)?;
     let gz = flate2::read::GzDecoder::new(f);
     let mut tar = tar::Archive::new(gz);
-    let tmp = install_dir
-        .parent()
-        .unwrap_or(install_dir)
-        .join(format!(".fingerbox-stage-{}", std::process::id()));
-    fs::create_dir_all(&tmp)?;
-    tar.unpack(&tmp)?;
-    // Copy extracted entries over install_dir
-    let entries: Vec<_> = fs::read_dir(&tmp)?.filter_map(|e| e.ok()).collect();
-    let src_root = if entries.len() == 1 && entries[0].path().is_dir() {
-        entries[0].path()
-    } else {
-        tmp.clone()
-    };
-    copy_dir_recursive(&src_root, install_dir)?;
+    // Stage extraction inside system temp dir (always writable even when install_dir is /opt/fingerbox).
+    let tmp = env::temp_dir().join(format!("fingerbox-stage-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
-    Ok(())
+    fs::create_dir_all(&tmp)?;
+    let unpack_res = (|| -> io::Result<()> {
+        tar.unpack(&tmp)?;
+        let entries: Vec<_> = fs::read_dir(&tmp)?.filter_map(|e| e.ok()).collect();
+        let src_root = if entries.len() == 1 && entries[0].path().is_dir() {
+            entries[0].path()
+        } else {
+            tmp.clone()
+        };
+        copy_dir_recursive(&src_root, install_dir)?;
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&tmp);
+    unpack_res
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
+        let src_path = entry.path();
         let target = dst.join(entry.file_name());
-        if entry.path().is_dir() {
-            copy_dir_recursive(&entry.path(), &target)?;
+        if src_path.is_dir() {
+            copy_dir_recursive(&src_path, &target)?;
         } else {
-            fs::copy(entry.path(), &target)?;
+            // Write to sibling temp file then rename so running/busy binaries on Linux do not fail with ETXTBSY.
+            let tmp_target = dst.join(format!(
+                ".{}.upd-{}",
+                entry.file_name().to_string_lossy(),
+                std::process::id()
+            ));
+            fs::copy(&src_path, &tmp_target)?;
+            if let Ok(meta) = fs::metadata(&src_path) {
+                let _ = fs::set_permissions(&tmp_target, meta.permissions());
+            }
+            fs::rename(&tmp_target, &target)?;
         }
     }
     Ok(())
+}
+
+fn dir_is_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".fingerbox-write-probe-{}", std::process::id()));
+    match File::create(&probe) {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn is_root() -> bool {
+    #[cfg(unix)]
+    {
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+fn command_exists(name: &str) -> bool {
+    env::var_os("PATH").is_some_and(|paths| {
+        env::split_paths(&paths).any(|dir| dir.join(name).is_file())
+    })
+}
+
+fn is_dpkg_owned(exe_path: &Path) -> bool {
+    if !cfg!(target_os = "linux") || exe_path.as_os_str().is_empty() {
+        return false;
+    }
+    Command::new("dpkg")
+        .arg("-S")
+        .arg(exe_path)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn ensure_executable(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(path)?.permissions();
+        perms.set_mode(perms.mode() | 0o755);
+        fs::set_permissions(path, perms)?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
+fn select_artifact(
+    artifacts: &[UpdateArtifact],
+    platform: &str,
+    arch: &str,
+    preferred_kind: Option<&str>,
+) -> Result<UpdateArtifact, String> {
+    let mut fallback: Option<UpdateArtifact> = None;
+    for art in artifacts {
+        if art.platform != platform || art.arch != arch {
+            continue;
+        }
+        if art.file.is_empty()
+            || art.file.contains('/')
+            || art.file.contains('\\')
+            || art.file.contains("..")
+        {
+            return Err("更新包文件名无效".into());
+        }
+        if art.bytes == 0 || art.bytes > MAX_ARTIFACT_BYTES || art.sha256.len() != 64 {
+            return Err("更新包元数据校验失败".into());
+        }
+        validate_url(&art.url)?;
+        if preferred_kind == Some(art.kind.as_str()) {
+            return Ok(art.clone());
+        }
+        if fallback.is_none() {
+            fallback = Some(art.clone());
+        }
+    }
+    fallback.ok_or_else(|| format!("缺少适配当前系统架构的安装包 ({platform}/{arch})"))
 }
 
 fn process_alive(pid: u32) -> bool {
@@ -533,8 +732,19 @@ fn process_alive(pid: u32) -> bool {
 
 fn resolve_update_config(resources_dir: &Path) -> UpdateConfig {
     let mut cfg = UpdateConfig {
-        channel: DEFAULT_CHANNEL.into(),
-        ..Default::default()
+        manifest_url: option_env!("FINGERBOX_UPDATE_MANIFEST_URL")
+            .unwrap_or("")
+            .trim()
+            .to_owned(),
+        public_key: option_env!("FINGERBOX_UPDATE_PUBLIC_KEY")
+            .unwrap_or("")
+            .trim()
+            .to_owned(),
+        channel: option_env!("FINGERBOX_UPDATE_CHANNEL")
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or(DEFAULT_CHANNEL)
+            .trim()
+            .to_owned(),
     };
     if let Ok(raw) = fs::read_to_string(resources_dir.join("production.json")) {
         if let Ok(parsed) = serde_json::from_str::<UpdateConfig>(&raw) {
@@ -644,5 +854,56 @@ fn verify_file_sha256(path: &Path, expected_bytes: u64, expected_hex: &str) -> R
         Ok(())
     } else {
         Err("更新包 SHA-256 摘要不匹配".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_artifact(kind: &str, file: &str) -> UpdateArtifact {
+        UpdateArtifact {
+            platform: "linux".into(),
+            arch: "arm64".into(),
+            kind: kind.into(),
+            file: file.into(),
+            url: format!("https://github.com/ShuaiLeiLu/figerbox/releases/download/v1.0.56/{file}"),
+            bytes: 1024,
+            sha256: "a".repeat(64),
+        }
+    }
+
+    #[test]
+    fn select_artifact_prefers_deb_for_system_install_and_tar_gz_for_portable() {
+        let list = vec![
+            sample_artifact("deb", "fingerbox-1.0.56-linux-arm64.deb"),
+            sample_artifact("tar.gz", "fingerbox-1.0.56-linux-arm64.tar.gz"),
+        ];
+        assert_eq!(
+            select_artifact(&list, "linux", "arm64", Some("deb"))
+                .unwrap()
+                .kind,
+            "deb"
+        );
+        assert_eq!(
+            select_artifact(&list, "linux", "arm64", Some("tar.gz"))
+                .unwrap()
+                .kind,
+            "tar.gz"
+        );
+        // Fallback if preferred kind is absent
+        let tar_only = vec![sample_artifact("tar.gz", "fingerbox-1.0.56-linux-arm64.tar.gz")];
+        assert_eq!(
+            select_artifact(&tar_only, "linux", "arm64", Some("deb"))
+                .unwrap()
+                .kind,
+            "tar.gz"
+        );
+    }
+
+    #[test]
+    fn select_artifact_rejects_path_traversal_filenames() {
+        let bad = vec![sample_artifact("tar.gz", "../evil.tar.gz")];
+        assert!(select_artifact(&bad, "linux", "arm64", Some("tar.gz")).is_err());
     }
 }

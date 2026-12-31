@@ -253,20 +253,41 @@ impl FingerBoxApp {
                                         .child(format!("{os_label} · C{core_ver}")),
                                 )
                                 // Status (Zero idle GPU redraws for static states!)
-                                .child(div().w(px(90.)).child(if is_opening {
-                                    status_pill(
-                                        "启动中",
-                                        theme::warning(),
-                                        theme::warning_soft(),
-                                        Some(("opening-pulse", idx).into()),
-                                    )
-                                } else if is_opened {
-                                    live_pill("运行中", theme::success(), theme::success_soft())
-                                } else if is_hibernated {
-                                    status_pill("已休眠", theme::violet(), theme::violet_soft(), None)
-                                } else {
-                                    status_pill("已关闭", theme::ink_muted(), theme::surface_subtle(), None)
-                                }))
+                                .child(
+                                    div()
+                                        .w(px(90.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(if is_opening {
+                                            status_pill(
+                                                "启动中",
+                                                theme::warning(),
+                                                theme::warning_soft(),
+                                                Some(("opening-pulse", idx).into()),
+                                            )
+                                        } else if is_opened {
+                                            live_pill(
+                                                "运行中",
+                                                theme::success(),
+                                                theme::success_soft(),
+                                            )
+                                        } else if is_hibernated {
+                                            status_pill(
+                                                "已休眠",
+                                                theme::violet(),
+                                                theme::violet_soft(),
+                                                None,
+                                            )
+                                        } else {
+                                            status_pill(
+                                                "已关闭",
+                                                theme::ink_muted(),
+                                                theme::surface_subtle(),
+                                                None,
+                                            )
+                                        }),
+                                )
                                 // Actions (including Tier-1 Freeze / Tier-2 Hibernate / Wake / Pin)
                                 .child(
                                     div()
@@ -369,24 +390,30 @@ impl FingerBoxApp {
             .into_any_element()
         };
 
-        // Group filter chips
+        // Group filter chips (only rendered when user actually has groups; soft-accent active state)
+        let has_groups = !self.groups.is_empty();
         let mut group_chips = div().flex().items_center().flex_wrap().gap(px(6.)).child(
             div()
                 .id("grp-all")
-                .px(px(12.))
-                .py(px(5.))
-                .rounded_full()
+                .h(px(28.))
+                .px(px(11.))
+                .rounded(px(7.))
+                .flex()
+                .items_center()
+                .justify_center()
                 .cursor_pointer()
                 .text_size(px(12.))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .when(self.browser_filter_group.is_empty(), |s| {
-                    s.bg(theme::primary()).text_color(rgb(0xFFFFFF))
+                    s.bg(theme::primary_soft())
+                        .border_1()
+                        .border_color(theme::border_primary_soft())
+                        .text_color(theme::primary())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                 })
                 .when(!self.browser_filter_group.is_empty(), |s| {
-                    s.bg(theme::surface_glass())
-                        .border_1()
-                        .border_color(theme::border_glass())
-                        .text_color(theme::ink_secondary())
+                    s.text_color(theme::ink_secondary())
+                        .hover(|h| h.bg(theme::surface_subtle()).text_color(theme::ink()))
                 })
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.browser_filter_group.clear();
@@ -400,18 +427,25 @@ impl FingerBoxApp {
             group_chips = group_chips.child(
                 div()
                     .id(("grp-chip", i))
-                    .px(px(12.))
-                    .py(px(5.))
-                    .rounded_full()
+                    .h(px(28.))
+                    .px(px(11.))
+                    .rounded(px(7.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .cursor_pointer()
                     .text_size(px(12.))
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .when(active, |s| s.bg(theme::primary()).text_color(rgb(0xFFFFFF)))
-                    .when(!active, |s| {
-                        s.bg(theme::surface_glass())
+                    .when(active, |s| {
+                        s.bg(theme::primary_soft())
                             .border_1()
-                            .border_color(theme::border_glass())
-                            .text_color(theme::ink_secondary())
+                            .border_color(theme::border_primary_soft())
+                            .text_color(theme::primary())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                    })
+                    .when(!active, |s| {
+                        s.text_color(theme::ink_secondary())
+                            .hover(|h| h.bg(theme::surface_subtle()).text_color(theme::ink()))
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.browser_filter_group = gid.clone();
@@ -435,7 +469,7 @@ impl FingerBoxApp {
                     .child(page_header(
                         format!("浏览器窗口（{}）", self.browsers_total),
                         format!(
-                            "运行中 {} · 已休眠 {}（累计节省 {} MB）· 虚拟滚动 120 FPS",
+                            "运行中 {} · 已休眠 {}（累计节省 {} MB）",
                             self.opened_windows.len(),
                             self.memory_pool.hibernated_count,
                             self.memory_pool.metrics.estimated_saved_mb
@@ -480,21 +514,26 @@ impl FingerBoxApp {
                             ),
                     ),
             )
-            // Search & Group filter bar
+            // Unified Table Card with Integrated Compact Toolbar
             .child(
                 glass_card()
-                    .p(px(14.))
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .gap(px(10.))
+                    // Integrated Search + Group Filter + Batch Actions Toolbar
                     .child(
                         div()
+                            .px(px(16.))
+                            .py(px(12.))
+                            .border_b_1()
+                            .border_color(theme::border_glass())
                             .flex()
                             .items_center()
+                            .flex_wrap()
                             .gap(px(10.))
                             .child(
                                 div()
-                                    .w(px(300.))
+                                    .w(px(280.))
                                     .child(Input::new(&self.browser_search_input).cleanable(true)),
                             )
                             .child(
@@ -505,6 +544,9 @@ impl FingerBoxApp {
                                     }))
                                     .child(glass_btn("btn-browser-search-in", "搜索")),
                             )
+                            .when(has_groups, |el| {
+                                el.child(theme::v_divider()).child(group_chips)
+                            })
                             .when(selected_count > 0, |el| {
                                 el.child(
                                     div()
@@ -552,14 +594,6 @@ impl FingerBoxApp {
                                 )
                             }),
                     )
-                    .child(group_chips),
-            )
-            // Virtualized Glossy Table Card
-            .child(
-                glass_card()
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
                     .child(
                         div()
                             .px(px(16.))
@@ -578,7 +612,7 @@ impl FingerBoxApp {
                             .child(div().flex_1().min_w(px(170.)).child("窗口名称 / 分组"))
                             .child(div().w(px(175.)).child("代理与出口 IP"))
                             .child(div().w(px(110.)).child("指纹内核"))
-                            .child(div().w(px(90.)).child("状态"))
+                            .child(div().w(px(90.)).flex().items_center().justify_center().child("状态"))
                             .child(div().w(px(360.)).flex().justify_end().child("操作")),
                     )
                     .child(table_body),
