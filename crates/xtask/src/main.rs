@@ -927,7 +927,10 @@ fn build_windows_nsis_script(
     let out_str = out_exe.display().to_string().replace('/', "\\");
     let stage_str = stage_dir.display().to_string().replace('/', "\\");
     let icon_line = icon_ico
-        .map(|p| format!("Icon \"{}\"\n", p.display().to_string().replace('/', "\\")))
+        .map(|p| {
+            let s = p.display().to_string().replace('/', "\\");
+            format!("Icon \"{s}\"\nUninstallIcon \"{s}\"\n")
+        })
         .unwrap_or_default();
     format!(
         "Unicode true\n\
@@ -942,7 +945,7 @@ fn build_windows_nsis_script(
          {icon_line}\n\
          Page directory\n\
          Page instfiles\n\
-         UninstPage confirm\n\
+         UninstPage uninstConfirm\n\
          UninstPage instfiles\n\
          \n\
          Section \"Install\"\n\
@@ -1337,6 +1340,8 @@ mod tests {
         );
         assert!(script.contains("Unicode true"));
         assert!(script.contains("RequestExecutionLevel user"));
+        assert!(script.contains("UninstPage uninstConfirm"));
+        assert!(script.contains(r#"UninstallIcon "C:\stage\icon.ico""#));
         assert!(script.contains(r#"OutFile "C:\out\fingerbox-setup-1.0.58-amd64.exe""#));
         assert!(script.contains(r#"File /r "C:\stage\*.*""#));
         assert!(script.contains("fingerbox.exe"));
