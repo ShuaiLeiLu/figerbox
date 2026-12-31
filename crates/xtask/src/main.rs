@@ -707,3 +707,155 @@ fn cmd_verify_kernel(args: &[String]) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn scratch_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = env::temp_dir().join(format!(
+            "fingerbox-xtask-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn parse_flags_supports_space_equals_and_boolean_flags() {
+        let args: Vec<String> = [
+            "--version",
+            "1.2.3",
+            "--channel=beta",
+            "--verify",
+            "--out",
+            "/tmp/out.json",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        let parsed = parse_flags(&args);
+        assert_eq!(parsed.get("version").map(String::as_str), Some("1.2.3"));
+        assert_eq!(parsed.get("channel").map(String::as_str), Some("beta"));
+        assert_eq!(parsed.get("verify").map(String::as_str), Some("1"));
+        assert_eq!(parsed.get("out").map(String::as_str), Some("/tmp/out.json"));
+    }
+
+    #[test]
+    fn ed25519_sign_and_verify_manifest_roundtrip_and_tamper_rejection() {
+        let dir = scratch_dir("ed25519");
+        let key_json = dir.join("keypair.json");
+        cmd_sign_manifest(&[
+            "--keygen".into(),
+            "--out".into(),
+            key_json.display().to_string(),
+        ])
+        .unwrap();
+
+        let kp: Value = serde_json::from_slice(&fs::read(&key_json).unwrap()).unwrap();
+        let pub_hex = kp["publicKeyHex"].as_str().unwrap().to_owned();
+        let priv_pem = kp["privateKeyPem"].as_str().unwrap().to_owned();
+        assert_eq!(pub_hex.len(), 64);
+
+        let pem_path = dir.join("priv.pem");
+        let manifest_path = dir.join("manifest.json");
+        let env_path = dir.join("envelope.json");
+        fs::write(&pem_path, priv_pem).unwrap();
+        fs::write(
+            &manifest_path,
+            serde_json::to_vec(&json!({ "version": "2.0.0", "artifacts": [] })).unwrap(),
+        )
+        .unwrap();
+
+        cmd_sign_manifest(&[
+            "--sign".into(),
+            "--manifest".into(),
+            manifest_path.display().to_string(),
+            "--key".into(),
+            pem_path.display().to_string(),
+            "--key-id".into(),
+            "test-key".into(),
+            "--out".into(),
+            env_path.display().to_string(),
+        ])
+        .unwrap();
+
+        // Valid verification succeeds
+        cmd_sign_manifest(&[
+            "--verify".into(),
+            "--envelope".into(),
+            env_path.display().to_string(),
+            "--pubkey".into(),
+            pub_hex.clone(),
+        ])
+        .unwrap();
+
+        // Tampered payload must be rejected
+        let mut tampered: Value = serde_json::from_slice(&fs::read(&env_path).unwrap()).unwrap();
+        tampered["payload"] =
+            json!(B64.encode(br#"{"version":"9.9.9","artifacts":[]}"#));
+        let tampered_path = dir.join("tampered.json");
+        fs::write(&tampered_path, serde_json::to_vec(&tampered).unwrap()).unwrap();
+        assert!(cmd_sign_manifest(&[
+            "--verify".into(),
+            "--envelope".into(),
+            tampered_path.display().to_string(),
+            "--pubkey".into(),
+            pub_hex,
+        ])
+        .is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_manifest_aggregates_installers_and_computes_urls() {
+        let dir = scratch_dir("manifest");
+        let sub = dir.join("linux-amd64");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(
+            sub.join("installer.json"),
+            serde_json::to_vec(&json!({
+                "version": "1.2.3",
+                "platform": "linux",
+                "architecture": "amd64",
+                "kind": "tar.gz",
+                "file": "fingerbox-1.2.3-linux-amd64.tar.gz",
+                "bytes": 12345,
+                "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let out_path = dir.join("raw-manifest.json");
+        cmd_build_manifest(&[
+            "--inputs-dir".into(),
+            dir.display().to_string(),
+            "--repo".into(),
+            "ShuaiLeiLu/figerbox".into(),
+            "--tag".into(),
+            "v1.2.3".into(),
+            "--version".into(),
+            "1.2.3".into(),
+            "--channel".into(),
+            "stable".into(),
+            "--out".into(),
+            out_path.display().to_string(),
+        ])
+        .unwrap();
+
+        let manifest: Value = serde_json::from_slice(&fs::read(&out_path).unwrap()).unwrap();
+        assert_eq!(manifest["version"], "1.2.3");
+        assert_eq!(manifest["artifacts"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            manifest["artifacts"][0]["url"],
+            "https://github.com/ShuaiLeiLu/figerbox/releases/download/v1.2.3/fingerbox-1.2.3-linux-amd64.tar.gz"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

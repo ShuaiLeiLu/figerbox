@@ -826,7 +826,6 @@ pub fn build_chromium_args_str(
     let mut args: Vec<String> = vec![
         format!("--user-data-dir={}", user_data_dir),
         format!("--remote-debugging-port={}", debug_port),
-        "--remote-allow-origins=*".into(),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
         "--disable-background-mode".into(),
@@ -944,8 +943,14 @@ pub fn build_chromium_args_str(
     if !ui_lang.trim().is_empty() {
         args.push(format!("--lang={}", ui_lang.trim()));
     }
-    if !accept_lang.trim().is_empty() {
-        args.push(format!("--accept-lang={}", accept_lang.trim()));
+    let cleaned_accept: String = accept_lang
+        .split(',')
+        .map(|part| part.split(';').next().unwrap_or("").trim())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(",");
+    if !cleaned_accept.is_empty() {
+        args.push(format!("--accept-lang={cleaned_accept}"));
     }
 
     // WebRTC leak protection (BitBrowser modes: 0=proxy/replace, 2=disable, 3=disable_non_proxied_udp)
@@ -1016,10 +1021,6 @@ pub fn build_chromium_args_str(
         args.push("--touch-events=enabled".into());
         args.push("--enable-viewport".into());
         args.push("--use-mobile-user-agent".into());
-    }
-    // SSL feature disable flag (if specified)
-    if !fp.ssl_disable_features.trim().is_empty() {
-        args.push(format!("--cipher-suite-blacklist={}", fp.ssl_disable_features.trim()));
     }
 
     // URLs to open
@@ -1240,5 +1241,26 @@ mod tests {
         oversized.open_width = 1920;
         oversized.open_height = 1080;
         assert!(validate_fingerprint_compatibility(&oversized).is_err());
+    }
+
+    #[test]
+    fn build_chromium_args_omits_wildcard_remote_allow_origins_and_cleans_accept_lang() {
+        let mut profile: BrowserProfile = serde_json::from_value(json!({})).unwrap();
+        profile.browser_finger_print.is_ip_create_language = false;
+        profile.browser_finger_print.languages = "en-US,en;q=0.9,zh-CN;q=0.8".into();
+        profile.browser_finger_print.ssl_disable_features = "0x002f,0x0035".into();
+        let args = build_chromium_args_str(&profile, "/tmp/p1", 9222, None, None, None, &[]);
+        assert!(
+            !args.iter().any(|a| a.starts_with("--remote-allow-origins")),
+            "must not expose wildcard --remote-allow-origins=*: {args:?}"
+        );
+        assert!(args.iter().any(|a| a == "--accept-lang=en-US,en,zh-CN"));
+        assert_eq!(
+            args.iter()
+                .filter(|a| a.starts_with("--cipher-suite-blacklist="))
+                .count(),
+            1,
+            "cipher-suite-blacklist should only be emitted once"
+        );
     }
 }

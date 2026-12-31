@@ -59,10 +59,16 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - name: Run Rust unit & integration test gate
+        env:
+          RUSTFLAGS: -D warnings
         run: |
-          cargo test -p fingerbox-host -p xtask
-          cargo check -p bitbrowser-backend
+          cargo test -p fingerbox-host -p xtask -p bitbrowser-backend
+      - name: Run Clippy lint audit
+        run: |
+          cargo clippy -p fingerbox-host -p xtask -p bitbrowser-backend --tests -- -W clippy::all
 
   build-desktop:
     needs: [plan, test]

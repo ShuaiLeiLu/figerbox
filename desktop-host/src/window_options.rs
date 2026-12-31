@@ -63,6 +63,9 @@ pub struct WindowOptions {
     pub proxy_bypass_list: Option<String>,
     #[serde(skip)]
     pub debug_port: Option<u16>,
+    /// Skip loading built-in MV3 helper extensions (`AutoFillExt` / `BookmarkNewTabExt`)
+    /// for maximum zero-extension stealth on high-sensitivity targets.
+    pub disable_builtin_extensions: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -245,7 +248,6 @@ impl WindowOptions {
         ]);
         if let Some(port) = self.debug_port {
             command.arg(format!("--remote-debugging-port={port}"));
-            command.arg("--remote-allow-origins=*");
         }
         if let Some([left, top]) = self.position {
             command.arg(format!("--window-position={left},{top}"));

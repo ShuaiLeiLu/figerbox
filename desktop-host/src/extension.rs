@@ -332,8 +332,18 @@ fn crx_zip(package: &[u8]) -> io::Result<&[u8]> {
         .ok_or_else(|| io::Error::other("缺少扩展压缩数据"))
 }
 
+fn latest_store_prodversion() -> String {
+    crate::kernel::catalog()
+        .ok()
+        .and_then(|entries| entries.into_iter().next())
+        .map(|entry| entry.version)
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "158.0.8127.107".into())
+}
+
 pub fn fetch(store_url: &str, extensions: &Path) -> io::Result<Value> {
     let id = extension_id(store_url)?;
+    let prodversion = latest_store_prodversion();
     let client = reqwest::blocking::Client::builder()
         .https_only(true)
         .timeout(std::time::Duration::from_secs(90))
@@ -343,7 +353,7 @@ pub fn fetch(store_url: &str, extensions: &Path) -> io::Result<Value> {
         .get("https://clients2.google.com/service/update2/crx")
         .query(&[
             ("response", "redirect"),
-            ("prodversion", "148.0.7778.215"),
+            ("prodversion", prodversion.as_str()),
             ("acceptformat", "crx2,crx3"),
             ("x", &format!("id={id}&uc")),
         ])

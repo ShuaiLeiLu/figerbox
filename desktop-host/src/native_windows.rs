@@ -1059,7 +1059,10 @@ fn invoke_with_kernel(
             }
             eprintln!("无法准备窗口扩展: {err}");
         }
-        if !use_ordinary_settings {
+        let pure_stealth = plan.window_options.disable_builtin_extensions
+            || std::env::var("FINGERBOX_PURE_STEALTH")
+                .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"));
+        if !use_ordinary_settings && !pure_stealth {
             if let Ok(Some(autofill_dir)) = crate::fingerprint_launch::prepare_autofill_extension(
                 &host.data_dir,
                 id,
@@ -1071,7 +1074,7 @@ fn invoke_with_kernel(
                 plan.window_options.extension_paths.push(autofill_dir);
             }
         }
-        if request.method != "nativeOpenForRpa" {
+        if request.method != "nativeOpenForRpa" && !pure_stealth {
             if let Ok(bookmark_ext_dir) =
                 crate::fingerprint_launch::prepare_bookmark_new_tab_extension(&host.data_dir)
             {

@@ -1,5 +1,21 @@
 [
   {
+    "major": "158",
+    "version": "158.0.8127.107",
+    "sizeMb": 209,
+    "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/158.0.8127.107/ungoogled-chromium_158.0.8127.107-1.1_windows_x64.zip",
+    "sha256": {
+      "win32": "c075b5a28cb07cf1729bd3d85768c8839b839b4202d70e50a030ac41b367056f",
+      "linux": "c2a1f0aae7e04b66a9e3603275399a15c56fc701658fd9a563e0e075c8050963"
+    },
+    "unixArchives": {
+      "linux-x86_64": {
+        "url": "https://github.com/adryfish/fingerprint-chromium/releases/download/158.0.8127.107/ungoogled-chromium-158.0.8127.107-1-x86_64_linux.tar.xz",
+        "bytes": 167293320
+      }
+    }
+  },
+  {
     "major": "150",
     "version": "150.0.7871.186",
     "sizeMb": 184,

@@ -26,8 +26,35 @@ use std::sync::Arc;
 use tokio::sync::broadcast;
 use tracing::info;
 
+fn env_compat(primary: &str, legacy: &str) -> Option<String> {
+    std::env::var(primary)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| {
+            std::env::var(legacy)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        })
+}
+
+fn env_os_compat(primary: &str, legacy: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(primary)
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os(legacy).filter(|v| !v.is_empty()))
+}
+
+fn resolve_default_data_dir(base: &PathBuf) -> PathBuf {
+    // Preserve existing legacy BitBrowserLite installations transparently; new installs use FingerBox.
+    let legacy = base.join("BitBrowserLite");
+    if legacy.exists() {
+        legacy
+    } else {
+        base.join("FingerBox")
+    }
+}
+
 fn is_production() -> bool {
-    std::env::var("BIT_ENV").as_deref() == Ok("production")
+    env_compat("FINGERBOX_ENV", "BIT_ENV").as_deref() == Some("production")
 }
 
 #[tokio::main]
@@ -39,12 +66,13 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let mut port: u16 = std::env::var("BIT_BACKEND_PORT")
-        .ok()
+    let mut port: u16 = env_compat("FINGERBOX_BACKEND_PORT", "BIT_BACKEND_PORT")
         .and_then(|s| s.parse().ok())
         .unwrap_or(54545);
-    let mut data_dir_arg: Option<PathBuf> = std::env::var("BIT_DATA_DIR").ok().map(PathBuf::from);
-    let mut app_root_arg: Option<PathBuf> = std::env::var("BIT_APP_ROOT").ok().map(PathBuf::from);
+    let mut data_dir_arg: Option<PathBuf> =
+        env_compat("FINGERBOX_DATA_DIR", "BIT_DATA_DIR").map(PathBuf::from);
+    let mut app_root_arg: Option<PathBuf> =
+        env_compat("FINGERBOX_APP_ROOT", "BIT_APP_ROOT").map(PathBuf::from);
 
     let args: Vec<String> = std::env::args().collect();
     let mut i = 1;
@@ -72,14 +100,16 @@ async fn main() -> anyhow::Result<()> {
         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
     });
     let data_dir = data_dir_arg.unwrap_or_else(|| {
-        dirs::data_dir()
-            .unwrap_or_else(|| app_root.join("data"))
-            .join("BitBrowserLite")
+        let base = dirs::data_dir().unwrap_or_else(|| app_root.join("data"));
+        resolve_default_data_dir(&base)
     });
-    let database_url = if let Some(secret) = std::env::var_os("BIT_DATABASE_URL_FILE") {
+    let database_url = if let Some(secret) =
+        env_os_compat("FINGERBOX_DATABASE_URL_FILE", "BIT_DATABASE_URL_FILE")
+    {
         std::fs::read_to_string(secret).context("Read PostgreSQL connection secret")?
     } else {
-        std::env::var("BIT_DATABASE_URL").context("Set BIT_DATABASE_URL or BIT_DATABASE_URL_FILE")?
+        env_compat("FINGERBOX_DATABASE_URL", "BIT_DATABASE_URL")
+            .context("Set FINGERBOX_DATABASE_URL (or BIT_DATABASE_URL / *_FILE)")?
     };
     let db = Arc::new(Database::open(database_url.trim()).context("Initialize PostgreSQL database")?);
     let default_cache_dir = data_dir.join("BrowserCache");
@@ -90,7 +120,8 @@ async fn main() -> anyhow::Result<()> {
     let browser = BrowserManager::new(db.clone(), default_cache_dir.clone(), sse_tx.clone())
         .context("从 PostgreSQL 恢复原生窗口登记失败")?;
 
-    let bind_host = std::env::var("BIT_BIND_HOST").unwrap_or_else(|_| "0.0.0.0".into());
+    let bind_host = env_compat("FINGERBOX_BIND_HOST", "BIT_BIND_HOST")
+        .unwrap_or_else(|| "0.0.0.0".into());
     let bind_ip: [u8; 4] = if bind_host == "127.0.0.1" {
         [127, 0, 0, 1]
     } else {
@@ -144,4 +175,24 @@ async fn main() -> anyhow::Result<()> {
         .await?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod main_config_tests {
+    use super::*;
+
+    #[test]
+    fn resolve_default_data_dir_prefers_existing_legacy_and_uses_fingerbox_for_fresh() {
+        let base = std::env::temp_dir().join(format!(
+            "fingerbox-backend-dir-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        assert_eq!(resolve_default_data_dir(&base), base.join("FingerBox"));
+
+        std::fs::create_dir_all(base.join("BitBrowserLite")).unwrap();
+        assert_eq!(resolve_default_data_dir(&base), base.join("BitBrowserLite"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
