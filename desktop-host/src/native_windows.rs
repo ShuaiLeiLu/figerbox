@@ -49,6 +49,8 @@ struct Window {
     process: ProfileProcess,
     manual_tabs: Option<Arc<tab_control::Peer>>,
     cleanup: crate::profile_cleanup::BeforeLaunchCleanup,
+    #[cfg(windows)]
+    win_icon_ticks: u8,
     #[cfg(target_os = "macos")]
     macos_page_seen: bool,
     #[cfg(target_os = "macos")]
@@ -1327,6 +1329,8 @@ fn invoke_with_kernel(
             pending_receipt: None,
             manual_tabs,
             cleanup: plan.cleanup,
+            #[cfg(windows)]
+            win_icon_ticks: 0,
             #[cfg(target_os = "macos")]
             macos_page_seen: false,
             #[cfg(target_os = "macos")]
@@ -1382,6 +1386,10 @@ fn invoke_with_kernel(
             return Err(reason);
         }
     };
+    #[cfg(windows)]
+    {
+        let _ = window.process.apply_window_icon(&host.data_dir);
+    }
     if opened_here {
         if let Some(port) = debug_port {
             if let Ok((ws, http)) = crate::cdp_client::wait_for_cdp(port, &cancelled) {
@@ -1688,6 +1696,11 @@ pub(super) fn monitor(host: &Arc<Host>) {
         let mut receipts = Vec::new();
         host.windows.lock().unwrap().entries.retain(|id, w| match w.process.running() {
             Ok(true) => {
+                #[cfg(windows)]
+                if w.win_icon_ticks < 6 {
+                    let _ = w.process.apply_window_icon(&host.data_dir);
+                    w.win_icon_ticks = w.win_icon_ticks.saturating_add(1);
+                }
                 opened += 1;
                 true
             }

@@ -7,13 +7,88 @@ mod tab_registration;
 pub use crate::process_identity_windows::ProcessIdentity;
 pub use crate::window_options::WindowOptions;
 use std::{
-    fs::OpenOptions, io,
-    os::windows::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}},
+    ffi::c_void,
+    fs::OpenOptions,
+    io,
+    os::windows::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     process::{Child, Stdio},
-    ptr, thread,
+    ptr,
+    sync::OnceLock,
+    thread,
     time::{Duration, Instant},
 };
+
+const FINGERBOX_ICO_BYTES: &[u8] = include_bytes!("../../build/icon.ico");
+static FINGERBOX_ICONS: OnceLock<Option<(isize, isize)>> = OnceLock::new();
+
+fn load_fingerbox_icons(data_dir: &Path) -> Option<(isize, isize)> {
+    *FINGERBOX_ICONS.get_or_init(|| {
+        const IMAGE_ICON: u32 = 1;
+        const LR_LOADFROMFILE: u32 = 0x0010;
+        const SM_CXICON: i32 = 11;
+        const SM_CYICON: i32 = 12;
+        const SM_CXSMICON: i32 = 49;
+        const SM_CYSMICON: i32 = 50;
+
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetSystemMetrics(index: i32) -> i32;
+            fn LoadImageW(
+                hinst: *mut c_void,
+                name: *const u16,
+                img_type: u32,
+                cx: i32,
+                cy: i32,
+                flags: u32,
+            ) -> *mut c_void;
+        }
+
+        let ico_path = data_dir.join("fingerbox-window.ico");
+        let need_write = std::fs::metadata(&ico_path)
+            .map(|m| m.len() as usize != FINGERBOX_ICO_BYTES.len())
+            .unwrap_or(true);
+        if need_write {
+            if let Some(parent) = ico_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if std::fs::write(&ico_path, FINGERBOX_ICO_BYTES).is_err() {
+                return None;
+            }
+        }
+        let wide: Vec<u16> = ico_path.as_os_str().encode_wide().chain(Some(0)).collect();
+        unsafe {
+            let sm_w = GetSystemMetrics(SM_CXSMICON).max(16);
+            let sm_h = GetSystemMetrics(SM_CYSMICON).max(16);
+            let lg_w = GetSystemMetrics(SM_CXICON).max(32);
+            let lg_h = GetSystemMetrics(SM_CYICON).max(32);
+            let small = LoadImageW(
+                ptr::null_mut(),
+                wide.as_ptr(),
+                IMAGE_ICON,
+                sm_w,
+                sm_h,
+                LR_LOADFROMFILE,
+            ) as isize;
+            let big = LoadImageW(
+                ptr::null_mut(),
+                wide.as_ptr(),
+                IMAGE_ICON,
+                lg_w,
+                lg_h,
+                LR_LOADFROMFILE,
+            ) as isize;
+            if small == 0 && big == 0 {
+                None
+            } else {
+                Some((if small != 0 { small } else { big }, if big != 0 { big } else { small }))
+            }
+        }
+    })
+}
 
 fn stored_major(directory: &Path) -> io::Result<u32> {
     use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT};
@@ -256,6 +331,19 @@ impl ProfileProcess {
     pub fn place(&mut self, bounds: [i32; 4]) -> io::Result<bool> {
         Ok(self.running()? && visit_windows(self.child.id(), Action::Place(bounds))?)
     }
+
+    /// Apply FingerBox's multi-resolution `.ico` to every visible Chromium top-level
+    /// window (`Chrome_WidgetWin_1`) owned by this profile so the titlebar, Alt+Tab,
+    /// and Windows taskbar always show the FingerBox logo instead of a blank icon.
+    pub fn apply_window_icon(&mut self, data_dir: &Path) -> bool {
+        if !self.running().unwrap_or(false) {
+            return false;
+        }
+        let Some((small, big)) = load_fingerbox_icons(data_dir) else {
+            return false;
+        };
+        visit_windows(self.child.id(), Action::SetIcon { small, big }).unwrap_or(false)
+    }
 }
 
 pub fn ensure_cache_root(path: &Path, guards: &mut DirectoryGuards) -> io::Result<()> {
@@ -304,6 +392,7 @@ enum Action {
     Activate,
     Place([i32; 4]),
     Measure(*mut Option<[i32; 4]>),
+    SetIcon { small: isize, big: isize },
 }
 
 struct WindowVisit {
@@ -396,6 +485,45 @@ unsafe extern "system" fn inspect_window(window: HWND, data: LPARAM) -> i32 {
                     ) != 0;
                 }
                 Action::Place(_) => (),
+                Action::SetIcon { small, big } => {
+                    const WM_SETICON: u32 = 0x0080;
+                    const ICON_SMALL: usize = 0;
+                    const ICON_BIG: usize = 1;
+                    const ICON_SMALL2: usize = 2;
+                    let mut ignored = 0usize;
+                    if small != 0 {
+                        let _ = SendMessageTimeoutW(
+                            window,
+                            WM_SETICON,
+                            ICON_SMALL,
+                            small,
+                            SMTO_ABORTIFHUNG,
+                            300,
+                            &mut ignored,
+                        );
+                        let _ = SendMessageTimeoutW(
+                            window,
+                            WM_SETICON,
+                            ICON_SMALL2,
+                            small,
+                            SMTO_ABORTIFHUNG,
+                            300,
+                            &mut ignored,
+                        );
+                    }
+                    if big != 0 {
+                        let _ = SendMessageTimeoutW(
+                            window,
+                            WM_SETICON,
+                            ICON_BIG,
+                            big,
+                            SMTO_ABORTIFHUNG,
+                            300,
+                            &mut ignored,
+                        );
+                    }
+                    visit.found = true;
+                }
             }
         }
     }

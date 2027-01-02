@@ -340,7 +340,161 @@ impl FingerBoxApp {
             .detach();
         }
 
+        // Background watcher: polls local EmbeddedHost opened-window state every 1.2s so
+        // manually closing a browser window immediately flips Dashboard & Browsers status
+        // back to "已关闭 / 打开" without waiting for a manual refresh.
+        app.start_window_status_watcher(cx);
+
         app
+    }
+
+    fn start_window_status_watcher(&self, cx: &mut Context<Self>) {
+        let host = self.host.clone();
+        let api = Arc::clone(&self.api);
+        cx.spawn(async move |this, cx| {
+            let mut tick: u64 = 0;
+            let mut pending_remote_sync = false;
+            loop {
+                cx.background_executor().timer(Duration::from_millis(1200)).await;
+                tick = tick.wrapping_add(1);
+                let token = api.token();
+                if token.is_empty() {
+                    pending_remote_sync = false;
+                    continue;
+                }
+                let host_c = host.clone();
+                let token_c = token.clone();
+                let opened_res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        host_c.invoke("nativeListOpened", json!({}), &token_c, "").ok()
+                    })
+                    .await;
+                let Some(opened_val) = opened_res else {
+                    continue;
+                };
+                let Ok(new_list) =
+                    serde_json::from_value::<Vec<OpenedWindowInfo>>(opened_val["windows"].clone())
+                else {
+                    continue;
+                };
+                let mut should_sync_remote = false;
+                let updated = this.update(cx, |this, cx| {
+                    if this.user.is_none() {
+                        return;
+                    }
+                    let prev_ids: HashSet<String> =
+                        this.opened_windows.iter().map(|w| w.id.clone()).collect();
+                    let new_ids: HashSet<String> =
+                        new_list.iter().map(|w| w.id.clone()).collect();
+
+                    let closed_ids: Vec<String> =
+                        prev_ids.difference(&new_ids).cloned().collect();
+                    let opened_ids: Vec<String> =
+                        new_ids.difference(&prev_ids).cloned().collect();
+
+                    let mut changed = !closed_ids.is_empty() || !opened_ids.is_empty();
+
+                    // Immediately update local row statuses for any window that just opened/closed
+                    if !closed_ids.is_empty() {
+                        for b in &mut this.browsers {
+                            if closed_ids.iter().any(|id| id == &b.id) && b.status != 0 {
+                                b.status = 0;
+                            }
+                        }
+                        pending_remote_sync = true;
+                    }
+                    if !opened_ids.is_empty() {
+                        for b in &mut this.browsers {
+                            if opened_ids.iter().any(|id| id == &b.id) && b.status != 1 {
+                                b.status = 1;
+                            }
+                        }
+                        pending_remote_sync = true;
+                    }
+
+                    if changed || this.opened_windows.len() != new_list.len() {
+                        this.opened_windows = new_list;
+                        changed = true;
+                    }
+
+                    // Reconcile with backend after local change or if any row still shows
+                    // stale status == 1 while not running locally.
+                    let has_stale_remote = this
+                        .browsers
+                        .iter()
+                        .any(|b| b.status == 1 && !new_ids.contains(b.id.as_str()));
+                    if pending_remote_sync && closed_ids.is_empty() && opened_ids.is_empty() {
+                        pending_remote_sync = false;
+                        should_sync_remote = true;
+                    } else if has_stale_remote && tick % 3 == 0 {
+                        should_sync_remote = true;
+                    }
+
+                    if changed {
+                        cx.notify();
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+                if should_sync_remote {
+                    let _ = this.update(cx, |this, cx| {
+                        this.refresh_browsers_and_overview_bg(cx);
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn refresh_browsers_and_overview_bg(&mut self, cx: &mut Context<Self>) {
+        let api = Arc::clone(&self.api);
+        let host = self.host.clone();
+        let token = api.token();
+        if token.is_empty() || self.user.is_none() {
+            return;
+        }
+        let kw = self.browser_search_input.read(cx).value().trim().to_owned();
+        let group = self.browser_filter_group.clone();
+        let page = self.browser_page;
+        let page_size = self.browser_page_size;
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    std::thread::scope(|s| {
+                        let t_ov = s.spawn(|| api.dashboard_overview().ok());
+                        let t_br =
+                            s.spawn(|| api.list_browsers(page, page_size, &group, &kw, None).ok());
+                        let t_mem =
+                            s.spawn(|| host.invoke("memoryPoolStatus", json!({}), &token, "").ok());
+                        (
+                            t_ov.join().ok().flatten(),
+                            t_br.join().ok().flatten(),
+                            t_mem.join().ok().flatten(),
+                        )
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let (ov, br, mem) = res;
+                if let Some(o) = ov {
+                    this.overview = o;
+                }
+                if let Some(p) = br {
+                    this.browsers = p.list;
+                    this.browsers_total = p.total_num;
+                }
+                if let Some(mv) = mem {
+                    if let Ok(mp) = serde_json::from_value::<MemoryPoolStatus>(mv) {
+                        this.memory_pool = mp;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     // ── Toast notifications ─────────────────────────────────────────────────
@@ -505,7 +659,10 @@ impl FingerBoxApp {
         self.active_tab = tab;
         match tab {
             NavTab::Dashboard => self.refresh_all_bg(cx),
-            NavTab::Browsers => self.load_browsers(window, cx),
+            NavTab::Browsers => {
+                self.refresh_opened_windows(cx);
+                self.load_browsers(window, cx);
+            }
             NavTab::Synchronizer => self.refresh_opened_windows(cx),
             NavTab::Rpa => self.load_rpa_tasks(cx),
             NavTab::Groups => self.load_groups(cx),
@@ -805,17 +962,24 @@ impl FingerBoxApp {
         let host = self.host.clone();
         let token = self.api.token();
         let cache = self.auth_store.chosen_cache_dir.clone();
+        let id_c = id.clone();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    host.invoke("nativeCloseWindow", json!({ "id": id, "chosenCacheDir": &cache }), &token, &cache)
+                    host.invoke("nativeCloseWindow", json!({ "id": id_c, "chosenCacheDir": &cache }), &token, &cache)
                         .map_err(|e| e.to_string())
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match res {
                     Ok(_) => {
+                        this.opened_windows.retain(|w| w.id != id);
+                        for b in &mut this.browsers {
+                            if b.id == id {
+                                b.status = 0;
+                            }
+                        }
                         this.notify("窗口已关闭", "info", cx);
                         this.refresh_all_bg(cx);
                     }
@@ -842,6 +1006,14 @@ impl FingerBoxApp {
             let _ = this.update(cx, |this, cx| {
                 match res {
                     Ok(_) => {
+                        let closed_ids: HashSet<String> =
+                            this.opened_windows.iter().map(|w| w.id.clone()).collect();
+                        this.opened_windows.clear();
+                        for b in &mut this.browsers {
+                            if closed_ids.contains(&b.id) {
+                                b.status = 0;
+                            }
+                        }
                         this.notify("已关闭所有运行中的浏览器窗口", "info", cx);
                         this.refresh_all_bg(cx);
                     }
