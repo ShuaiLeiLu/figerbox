@@ -493,6 +493,23 @@ fn cmd_check_windows(args: &[String]) -> Result<()> {
             pe.header.coff_header.machine
         );
     }
+    if file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("fingerbox.exe"))
+    {
+        let subsystem = pe
+            .header
+            .optional_header
+            .map(|h| h.windows_fields.subsystem)
+            .unwrap_or(0);
+        if subsystem != goblin::pe::subsystem::IMAGE_SUBSYSTEM_WINDOWS_GUI {
+            bail!(
+                "{} 的 PE Subsystem 不是 WINDOWS_GUI (2)，而是 {subsystem}，启动时会弹出黑色控制台窗口！请检查 #![windows_subsystem = \"windows\"]",
+                file.display()
+            );
+        }
+    }
     if pe.libraries.is_empty() {
         bail!("PE 导入表为空: {}", file.display());
     }

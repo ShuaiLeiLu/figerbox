@@ -50,6 +50,8 @@ pub async fn spawn_ssh_socks5_tunnel(cfg: &ProxyConfig) -> Result<(u16, Child)> 
         return Err(anyhow!("SSH 代理地址无效"));
     }
     let mut cmd = Command::new("ssh");
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     cmd.kill_on_drop(true);
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

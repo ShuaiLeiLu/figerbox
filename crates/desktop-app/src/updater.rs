@@ -481,14 +481,21 @@ impl AppUpdater {
             .map_err(|e| format!("无法设置更新助手可执行权限：{e}"))?;
         let err_log = self.data_dir.join("updates").join("last-install-error.txt");
 
-        Command::new(&helper_path)
+        let mut helper_cmd = Command::new(&helper_path);
+        helper_cmd
             .arg("--apply-staged-update")
             .arg(std::process::id().to_string())
             .arg(&staged)
             .arg(&art.kind)
             .arg(install_dir)
             .arg(&self.exe_path)
-            .arg(&err_log)
+            .arg(&err_log);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            helper_cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        helper_cmd
             .spawn()
             .map_err(|e| format!("启动纯 Rust 更新助手失败：{e}"))?;
 
@@ -583,6 +590,7 @@ fn apply_nsis(installer: &Path, install_dir: &Path) -> io::Result<()> {
     // NSIS requires `/D=<dir>` as the final unquoted argument even when the path contains spaces.
     let status = Command::new(installer)
         .raw_arg(format!("/S /D={}", install_dir.display()))
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .status()?;
     if !status.success() {
         return Err(io::Error::other(format!(
@@ -840,7 +848,28 @@ fn process_alive(pid: u32) -> bool {
     {
         unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        const WAIT_TIMEOUT: u32 = 0x0000_0102;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+            fn WaitForSingleObject(handle: *mut c_void, ms: u32) -> u32;
+            fn CloseHandle(handle: *mut c_void) -> i32;
+        }
+        unsafe {
+            let handle = OpenProcess(SYNCHRONIZE, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let alive = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
+            let _ = CloseHandle(handle);
+            alive
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
         false
